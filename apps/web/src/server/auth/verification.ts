@@ -19,6 +19,7 @@ import {
   PASSWORD_RESET_TTL_SECONDS,
 } from "./tokens.ts";
 import { normaliseEmail } from "./accounts.ts";
+import { acceptPendingMemberships } from "../workspaces.ts";
 
 export interface RequestContext {
   readonly ipAddress?: string | null;
@@ -125,7 +126,13 @@ export async function requestPasswordReset(email: string): Promise<{
 }
 
 export type ResetPasswordResult =
-  | { readonly outcome: "reset"; readonly userId: string; readonly sessionsRevoked: number }
+  | {
+      readonly outcome: "reset";
+      readonly userId: string;
+      readonly sessionsRevoked: number;
+      /** Invitations this reset completed: see `acceptPendingMemberships`. */
+      readonly membershipsAccepted: number;
+    }
   | { readonly outcome: "invalid" };
 
 export async function resetPassword(
@@ -169,6 +176,11 @@ export async function resetPassword(
       WHERE user_id = ${row.userId} AND consumed_at IS NULL
     `;
 
+    // Setting a password through an emailed link proves control of the address, which
+    // is exactly what an invitation is waiting for. An invited shell account has no
+    // other way in, so this is the step that turns the invitation into access.
+    const membershipsAccepted = await acceptPendingMemberships(tx, rescope, row.userId);
+
     await recordAcrossUserWorkspaces(tx, rescope, row.userId, {
       action: "password.reset",
       subjectType: "User",
@@ -178,7 +190,7 @@ export async function resetPassword(
         : { request: context }),
     });
 
-    return { outcome: "reset", userId: row.userId } as const;
+    return { outcome: "reset", userId: row.userId, membershipsAccepted } as const;
   });
 
   if (outcome.outcome === "invalid") return outcome;
@@ -191,5 +203,10 @@ export async function resetPassword(
   // for.
   const sessionsRevoked = await revokeAllSessions(outcome.userId, "password_changed");
 
-  return { outcome: "reset", userId: outcome.userId, sessionsRevoked };
+  return {
+    outcome: "reset",
+    userId: outcome.userId,
+    sessionsRevoked,
+    membershipsAccepted: outcome.membershipsAccepted,
+  };
 }
