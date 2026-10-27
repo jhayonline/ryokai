@@ -3,10 +3,13 @@
 //! generator's conventions ever change, this is where it surfaces, rather than in a
 //! billing path weeks later.
 
+// A test fixture that fails to parse is a broken test, which is exactly what a panic
+// should report. The workspace forbids these in library code, not here.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use chrono::{DateTime, Utc};
 use ryokai_shared::domain::{
-    Environment, EnvironmentKind, EnvironmentStatus, MemberRole, Wallet, Workspace,
-    WorkspaceStatus,
+    Environment, EnvironmentKind, EnvironmentStatus, MemberRole, Wallet, Workspace, WorkspaceStatus,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -35,18 +38,37 @@ fn struct_fields_serialise_as_camel_case() {
 
     let encoded: Value = serde_json::to_value(&workspace).expect("serialises");
 
-    assert!(encoded.get("createdAt").is_some(), "snake_case leaked onto the wire");
+    assert!(
+        encoded.get("createdAt").is_some(),
+        "snake_case leaked onto the wire"
+    );
     assert!(encoded.get("created_at").is_none());
-    assert_eq!(encoded["deletedAt"], Value::Null, "absent optionals are null, not missing");
+    assert_eq!(
+        encoded["deletedAt"],
+        Value::Null,
+        "absent optionals are null, not missing"
+    );
     assert_eq!(encoded["createdAt"], json!("2026-10-27T09:00:00Z"));
 }
 
 #[test]
 fn enums_serialise_as_the_values_postgres_stores() {
-    assert_eq!(serde_json::to_value(WorkspaceStatus::Suspended).unwrap(), json!("suspended"));
-    assert_eq!(serde_json::to_value(MemberRole::Maintainer).unwrap(), json!("maintainer"));
-    assert_eq!(serde_json::to_value(EnvironmentKind::Preview).unwrap(), json!("preview"));
-    assert_eq!(serde_json::to_value(EnvironmentStatus::Sleeping).unwrap(), json!("sleeping"));
+    assert_eq!(
+        serde_json::to_value(WorkspaceStatus::Suspended).unwrap(),
+        json!("suspended")
+    );
+    assert_eq!(
+        serde_json::to_value(MemberRole::Maintainer).unwrap(),
+        json!("maintainer")
+    );
+    assert_eq!(
+        serde_json::to_value(EnvironmentKind::Preview).unwrap(),
+        json!("preview")
+    );
+    assert_eq!(
+        serde_json::to_value(EnvironmentStatus::Sleeping).unwrap(),
+        json!("sleeping")
+    );
 
     assert_eq!(MemberRole::Observer.as_str(), "observer");
     assert_eq!(MemberRole::Owner.to_string(), "owner");
@@ -67,7 +89,11 @@ fn money_crosses_the_wire_as_a_string() {
 
     let encoded: Value = serde_json::to_value(&wallet).expect("serialises");
 
-    assert_eq!(encoded["balancePesewas"], json!("4250"), "money must not be a JSON number");
+    assert_eq!(
+        encoded["balancePesewas"],
+        json!("4250"),
+        "money must not be a JSON number"
+    );
     assert_eq!(encoded["lowBalanceThresholdPesewas"], json!("1000"));
     assert_eq!(encoded["balanceReconciledAt"], Value::Null);
 }
@@ -87,7 +113,10 @@ fn money_round_trips_through_a_typescript_shaped_payload() {
 
     let wallet: Wallet = serde_json::from_value(from_api).expect("deserialises");
 
-    assert_eq!(wallet.balance_pesewas, -1250, "a negative balance must survive the round trip");
+    assert_eq!(
+        wallet.balance_pesewas, -1250,
+        "a negative balance must survive the round trip"
+    );
     assert_eq!(wallet.low_balance_threshold_pesewas, 500);
     assert!(wallet.balance_reconciled_at.is_some());
 }

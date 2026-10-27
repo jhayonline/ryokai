@@ -2,7 +2,6 @@
 // Run `bun run generate` at the repository root after changing the contract.
 // Source: packages/contracts/src/domain.ts
 
-
 #![allow(clippy::module_name_repetitions)]
 
 use chrono::{DateTime, Utc};

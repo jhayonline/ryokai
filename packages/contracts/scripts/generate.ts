@@ -16,9 +16,36 @@ import { emitRust, emitSchemaDoc, emitTypeScript } from "./emitters.ts";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 
+/**
+ * Generated Rust is piped through rustfmt before it is written.
+ *
+ * Without this, `cargo fmt` rewrites the file and `generate:check` then reports
+ * drift — two correct tools disagreeing forever. Formatting at the point of
+ * generation means the committed file satisfies both.
+ */
+async function rustfmt(source: string): Promise<string> {
+  const proc = Bun.spawn(["rustfmt", "--emit", "stdout", "--edition", "2024", "--quiet"], {
+    stdin: new TextEncoder().encode(source),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+  const [formatted, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+
+  if (exitCode !== 0) {
+    throw new Error(`rustfmt failed (exit ${exitCode}):\n${stderr}`);
+  }
+
+  return formatted;
+}
+
 const OUTPUTS = [
   { path: "packages/contracts/src/generated/domain.ts", content: emitTypeScript(contract) },
-  { path: "workers/shared/src/generated/domain.rs", content: emitRust(contract) },
+  { path: "workers/shared/src/generated/domain.rs", content: await rustfmt(emitRust(contract)) },
   { path: "db/SCHEMA.md", content: emitSchemaDoc(contract) },
 ] as const;
 
