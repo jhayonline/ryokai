@@ -92,6 +92,13 @@ pub struct Detection {
     /// Shown with the detection result. These exist because a silent assumption is
     /// what makes a developer distrust the whole feature.
     pub notes: Vec<String>,
+
+    /// Set when the build cannot succeed and we already know why.
+    ///
+    /// Failing in ten seconds with a sentence beats failing in two minutes with a
+    /// stack trace from inside someone else's tool. The developer's next action is the
+    /// same either way; only the time and the confusion differ.
+    pub blocker: Option<String>,
 }
 
 impl Detection {
@@ -102,7 +109,13 @@ impl Detection {
             build_env: BTreeMap::new(),
             start_command: None,
             notes: Vec::new(),
+            blocker: None,
         }
+    }
+
+    fn blocked(mut self, reason: &str) -> Self {
+        self.blocker = Some(reason.to_owned());
+        self
     }
 
     fn env(mut self, key: &str, value: &str) -> Self {
@@ -225,13 +238,13 @@ fn laravel(repo: &Repository) -> Detection {
 
     if !repo.has("composer.lock") {
         // The PHP buildpack runs `composer check-platform-reqs --lock`, which needs a
-        // lock file and produces a PHP stack trace without one. Said here because the
-        // Laravel skeleton gitignores composer.lock by default, so this is the first
-        // thing a new Laravel project hits — and a stack trace from inside composer's
-        // phar is not a message anyone can act on.
-        detection = detection.note(
-            "No composer.lock found. PHP builds need one committed: run `composer update` \
-             and commit the lock file.",
+        // lock file and throws a PHP stack trace without one. The Laravel skeleton
+        // gitignores composer.lock, so this is the first thing a new Laravel project
+        // hits — and two minutes of build time to reach an unreadable error is worse
+        // than ten seconds to reach a sentence.
+        detection = detection.blocked(
+            "No composer.lock in the repository. PHP builds need one committed: run \
+             `composer update` and commit composer.lock.",
         );
     }
 
@@ -543,32 +556,37 @@ mod tests {
     }
 
     #[test]
-    fn laravel_without_a_lock_file_says_so_up_front() {
+    fn laravel_without_a_lock_file_is_blocked_before_building() {
         // The Laravel skeleton gitignores composer.lock, so this is the first thing a
-        // new Laravel project hits. Without the note, the failure is a stack trace
-        // from inside composer's phar.
+        // new Laravel project hits. Left to run, it fails two minutes later with a
+        // stack trace from inside composer's phar.
         let detection = detect(&repo(&["artisan", "composer.json"]));
 
+        let blocker = detection.blocker.expect("expected a blocker");
+        assert!(blocker.contains("composer.lock"));
         assert!(
-            detection
-                .notes
-                .iter()
-                .any(|note| note.contains("composer.lock")),
-            "no note about the lock file: {:?}",
-            detection.notes
+            blocker.contains("composer update"),
+            "no action to take: {blocker}"
         );
     }
 
     #[test]
-    fn laravel_with_a_lock_file_does_not_warn_about_it() {
+    fn laravel_with_a_lock_file_builds() {
         let detection = detect(&repo(&["artisan", "composer.json", "composer.lock"]));
+        assert!(detection.blocker.is_none());
+    }
 
-        assert!(
-            !detection
-                .notes
-                .iter()
-                .any(|note| note.contains("composer.lock"))
-        );
+    #[test]
+    fn nothing_else_is_blocked_without_a_reason() {
+        for repository in [
+            repo(&["next.config.js", "package.json"]),
+            repo(&["manage.py", "app/wsgi.py"]),
+            repo(&["go.mod"]),
+            repo(&["index.html"]),
+            repo(&["Dockerfile"]),
+        ] {
+            assert!(detect(&repository).blocker.is_none());
+        }
     }
 
     #[test]

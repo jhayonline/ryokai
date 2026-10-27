@@ -178,6 +178,12 @@ async fn build(
         log.platform(store, note).await;
     }
 
+    // Before anything is created in the cluster: a build we already know will fail
+    // should cost the developer ten seconds, not a slot in the build queue.
+    if let Some(blocker) = detection.blocker {
+        anyhow::bail!("{blocker}");
+    }
+
     if detection.framework == Framework::Unknown {
         anyhow::bail!("we could not work out how to build this repository");
     }
