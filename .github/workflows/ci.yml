@@ -70,6 +70,60 @@ jobs:
       - name: tenant isolation
         run: bun test db/tests
 
+  web:
+    name: web end to end
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: ryokai
+          POSTGRES_PASSWORD: ryokai
+          POSTGRES_DB: ryokai
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ryokai -d ryokai"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL_OWNER: postgresql://ryokai:ryokai@127.0.0.1:5432/ryokai
+      DATABASE_URL: postgresql://ryokai_app:ryokai@127.0.0.1:5432/ryokai
+      REDIS_URL: redis://127.0.0.1:6379
+      APP_ORIGIN: http://localhost:3000
+      MAIL_TRANSPORT: log
+      TOKEN_SIGNING_KEY: dGVzdC1vbmx5LWtleS0zMi1ieXRlcy1sb25nLXh4eHg=
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: bun run db:migrate
+      - name: unit tests
+        run: bun test apps/web/src
+      - name: build
+        run: bun run --cwd apps/web build
+      - name: start the app
+        run: |
+          bun run --cwd apps/web start &
+          for _ in $(seq 1 60); do
+            curl -sf http://localhost:3000/api/health && break
+            sleep 1
+          done
+      - name: end to end
+        run: bun test apps/web/tests
+
   rust:
     name: rust
     runs-on: ubuntu-latest
