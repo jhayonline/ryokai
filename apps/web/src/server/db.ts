@@ -55,6 +55,28 @@ export async function withScope<T>(scope: Scope, run: (tx: Tx) => Promise<T>): P
 }
 
 /**
+ * Runs a callback in a transaction whose scope can change part-way through.
+ *
+ * Signing up needs this: the user does not exist until it is inserted, the workspace
+ * cannot be created until a user scope exists, and the membership cannot be created
+ * until a workspace scope exists. Three states, one transaction, so a failure at any
+ * point leaves no half-built account behind.
+ */
+export async function scopedTransaction<T>(
+  run: (tx: Tx, rescope: (scope: Scope) => Promise<void>) => Promise<T>,
+): Promise<T> {
+  return connection().begin(async (tx) => {
+    const rescope = async (scope: Scope): Promise<void> => {
+      await tx`SELECT set_config('ryokai.workspace_id', ${scope.workspaceId ?? ""}, true)`;
+      await tx`SELECT set_config('ryokai.user_id', ${scope.userId ?? ""}, true)`;
+    };
+
+    await rescope({});
+    return run(tx, rescope);
+  }) as Promise<T>;
+}
+
+/**
  * For the few queries that legitimately precede any tenant scope: finding a user by
  * email at sign-in, redeeming a verification token, rotating a refresh token. Those
  * tables are identity and credentials, not tenant data, and are not under a policy.
