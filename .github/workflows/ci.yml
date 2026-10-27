@@ -35,6 +35,41 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
 
+  database:
+    name: database
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: ryokai
+          POSTGRES_PASSWORD: ryokai
+          POSTGRES_DB: ryokai
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ryokai -d ryokai"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL_OWNER: postgresql://ryokai:ryokai@127.0.0.1:5432/ryokai
+      DATABASE_URL: postgresql://ryokai_app:ryokai@127.0.0.1:5432/ryokai
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - name: apply migrations
+        run: bun run db:migrate
+      - name: migrations are idempotent
+        run: bun run db:migrate
+      # Tenant isolation is a security boundary, so it is asserted on every push and
+      # not only when someone remembers to run it.
+      - name: tenant isolation
+        run: bun test db/tests
+
   rust:
     name: rust
     runs-on: ubuntu-latest
