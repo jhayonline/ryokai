@@ -54,6 +54,9 @@ describe("the application role", () => {
 
 describe("every tenant table", () => {
   test("has row-level security enabled and at least one policy", async () => {
+    // Every table added by a later migration belongs here too. A tenant table with
+    // row-level security switched off is indistinguishable from one with it on until
+    // somebody reads another workspace's rows.
     const tables = [
       "workspaces",
       "members",
@@ -62,6 +65,12 @@ describe("every tenant table", () => {
       "git_sources",
       "environments",
       "audit_log_entries",
+      "artifacts",
+      "runtime_profiles",
+      "process_specs",
+      "secret_bundles",
+      "revisions",
+      "replicas",
     ];
 
     const state = await owner<{ relname: string; relrowsecurity: boolean; policies: number }[]>`
