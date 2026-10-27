@@ -1,0 +1,82 @@
+# The local development cluster.
+#
+# Two nodes, deliberately: the server node is the control plane and the agent node is
+# where tenant workloads run. ARCHITECTURE.md §9 requires that separation on real
+# capacity — one customer's runaway process must not be able to starve the API server
+# — so the development cluster models it rather than pretending a single node is the
+# same shape.
+#
+#   deploy/cluster/cluster.sh up
+#
+# Flannel and k3s's own network policy controller are both off. k3s ships flannel,
+# which accepts NetworkPolicy objects and enforces none of them: the YAML applies
+# cleanly and the traffic flows anyway, which is the worst possible failure for a
+# tenant boundary. Cilium is installed in its place by bootstrap.sh, and the
+# enforcement test proves it before anything is built on top of it.
+
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+
+metadata:
+  name: ryokai
+
+servers: 1
+agents: 1
+
+# Set from versions.env by cluster.sh.
+image: rancher/k3s:v1.37.1-k3s1
+
+ports:
+  # The bundled Traefik, reachable from the host. High ports rather than 80/443 so
+  # this needs no root, and 9080/9443 rather than the obvious 8080/8443 because those
+  # are commonly taken by whatever else is being developed on the same machine.
+  - port: 9080:80
+    nodeFilters:
+      - loadbalancer
+  - port: 9443:443
+    nodeFilters:
+      - loadbalancer
+
+registries:
+  create:
+    name: ryokai-registry
+    host: "0.0.0.0"
+    hostPort: "5050"
+
+# No host filesystems are mounted into the nodes, and both omissions were learned the
+# hard way:
+#
+#   /sys/fs/cgroup — k3s-in-Docker manages its own cgroup namespace. Bind-mounting the
+#   host hierarchy over it leaves runc unable to create pod cgroups at all: every pod
+#   fails with "unable to apply cgroup configuration ... no such file or directory",
+#   including the CNI the mount was added for.
+#
+#   /sys/fs/bpf — mounting the host's into every node gives two Cilium agents one
+#   shared BPF filesystem, and they delete each other's endpoint programs. The agent
+#   logs "Detected unexpected endpoint BPF program removal" on a loop. Cilium mounts
+#   its own bpffs per node, which is what it should be.
+
+options:
+  k3s:
+    extraArgs:
+      - arg: --flannel-backend=none
+        nodeFilters:
+          - server:*
+      - arg: --disable-network-policy
+        nodeFilters:
+          - server:*
+      # The server is control plane only. Tenant pods are scheduled onto the agent,
+      # and this taint is what makes that true rather than merely intended.
+      - arg: --node-taint=ryokai.dev/control-plane=true:NoSchedule
+        nodeFilters:
+          - server:*
+      - arg: --node-label=ryokai.dev/pool=tenant
+        nodeFilters:
+          - agent:*
+  k3d:
+    wait: true
+    timeout: "300s"
+    disableLoadbalancer: false
+  kubeconfig:
+    updateDefaultKubeconfig: true
+    switchCurrentContext: true
