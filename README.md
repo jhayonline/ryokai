@@ -17,10 +17,11 @@ Kubernetes for the runtime, on infrastructure operated locally.
 
 ## Where it is
 
-**Phases 1 and 2 of 11 are complete.** There is a working multi-tenant control plane
-and a cluster that runs containers from a database row. What is missing is the part
-that turns a repository into that row: phase 3 builds images, and phase 4 joins the two
-into `GitHub → pick a repository → live URL`.
+**Phases 1 to 3 of 11 are complete.** A repository becomes a digest-pinned image, and
+a database row becomes a running container with a TLS URL. The two halves are not yet
+joined: nothing creates the revision that would put a freshly built image into
+production. That is phase 4, and it is the point at which
+`GitHub → pick a repository → live URL` works end to end.
 
 What works today:
 
@@ -33,9 +34,11 @@ What works today:
 | Audit | Every privileged action recorded, append-only at the database level |
 | Cluster | k3s with Cilium, cert-manager, a wildcard certificate, and separate control-plane and tenant node pools |
 | Runtime | A revision in Postgres becomes a namespace, quota, limits, four network policies, a Deployment, a Service and an Ingress — reachable over verified HTTPS |
+| Builds | Framework detection, Cloud Native Buildpacks in a sandboxed Job, a layer cache, a digest-pinned artifact, and the build log with secrets redacted before storage |
+| GitHub | App authentication, repository and branch listing, signed webhook receipt, push-to-deploy |
 
-Not there yet: building an image from source, the dashboard having any way to deploy,
-metering, the wallet, and scale-to-zero.
+Not there yet: releasing a built image into an environment, metering, the wallet,
+scale-to-zero, and managed databases.
 
 ## Running it
 
@@ -88,6 +91,11 @@ db/                Forward-only migrations, the migration runner, isolation test
 deploy/            Local compose file, and the cluster: k3d config, bootstrap, manifests
 docs/              Architecture and roadmap
 ```
+
+`workers/` holds the two workers: `conductor` reconciles the cluster towards the
+database, `forge` turns a repository into an image. Neither is reachable from the web
+tier, and between them they hold every credential that can change the cluster or
+create an artifact.
 
 `packages/contracts` is the thing to read first. The domain is described once in
 `src/domain.ts`, and the TypeScript types, the Rust types and `db/SCHEMA.md` are all

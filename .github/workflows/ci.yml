@@ -103,6 +103,12 @@ jobs:
       APP_ORIGIN: http://localhost:3000
       MAIL_TRANSPORT: log
       TOKEN_SIGNING_KEY: dGVzdC1vbmx5LWtleS0zMi1ieXRlcy1sb25nLXh4eHg=
+      # The GitHub routes are exercised without a real app: the webhook tests only
+      # need a secret to sign with, and the key only needs to look like a PEM.
+      GITHUB_APP_ID: "123456"
+      GITHUB_APP_SLUG: ryokai-ci
+      GITHUB_WEBHOOK_SECRET: ci-webhook-secret
+      GITHUB_APP_PRIVATE_KEY: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCmNpLW9ubHkKLS0tLS1FTkQgUFJJVkFURSBLRVktLS0tLQo=
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
