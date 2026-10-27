@@ -1,0 +1,235 @@
+//! Names the controller derives, and the rules they have to satisfy.
+//!
+//! Every value here ends up in a Kubernetes object name, a DNS label, or both, so the
+//! constraints are not ours: 63 characters, lowercase alphanumerics and hyphens, no
+//! hyphen at either end. Deriving them in one place with tests means a customer
+//! calling their project something long or unusual cannot produce an object the API
+//! server rejects at deploy time.
+
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+/// Longest a single DNS label may be.
+const MAX_LABEL: usize = 63;
+
+/// How much of each human-readable part survives into a hostname.
+const PART: usize = 16;
+
+/// Hex characters of environment-id digest appended to a hostname.
+const DIGEST: usize = 6;
+
+/// The namespace an environment's objects live in.
+///
+/// Derived from the id rather than the name, so renaming an environment is not a
+/// migration of every object inside it.
+#[must_use]
+pub fn namespace(environment_id: Uuid) -> String {
+    format!("ryokai-env-{environment_id}")
+}
+
+/// The hostname an environment is served on.
+///
+/// Readable, and bounded. The documented shape is
+/// `<environment>-<project>-<workspace>`, but three slugs of up to forty characters
+/// is twice what a DNS label allows, so each part is truncated and a short digest of
+/// the environment id is appended. The digest is what keeps two workspaces whose
+/// slugs share a prefix from colliding on one hostname.
+#[must_use]
+pub fn hostname(
+    environment: &str,
+    project: &str,
+    workspace: &str,
+    environment_id: Uuid,
+    base_domain: &str,
+) -> String {
+    let digest = short_digest(environment_id);
+
+    let label = format!(
+        "{}-{}-{}-{}",
+        clamp(environment, PART),
+        clamp(project, PART),
+        clamp(workspace, PART),
+        digest
+    );
+
+    debug_assert!(label.len() <= MAX_LABEL, "hostname label too long: {label}");
+
+    format!("{label}.{base_domain}")
+}
+
+/// Six hex characters of the environment id's digest.
+///
+/// Of the id rather than of the slugs: the slugs can change, and a hostname that moves
+/// when somebody renames their project breaks every DNS record pointed at it.
+fn short_digest(environment_id: Uuid) -> String {
+    let digest = Sha256::digest(environment_id.as_bytes());
+    digest
+        .iter()
+        .take(DIGEST / 2 + 1)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+        .chars()
+        .take(DIGEST)
+        .collect()
+}
+
+/// Truncates to a DNS-safe label fragment, never leaving a hyphen at the cut.
+fn clamp(value: &str, max: usize) -> String {
+    let sanitised: String = value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                c
+            } else if c.is_ascii_uppercase() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+
+    let trimmed = sanitised
+        .get(..max.min(sanitised.len()))
+        .unwrap_or(&sanitised)
+        .trim_matches('-')
+        .to_owned();
+
+    // A part that sanitised away entirely still needs to contribute something, or two
+    // environments differing only in that part would produce the same label.
+    if trimmed.is_empty() {
+        "x".to_owned()
+    } else {
+        trimmed
+    }
+}
+
+/// Name of the Deployment for one process type. Scoped by namespace, so the bare
+/// process name is unambiguous and readable in `kubectl get`.
+#[must_use]
+pub fn deployment(process_type: &str) -> String {
+    process_type.to_owned()
+}
+
+/// The Service in front of the web process.
+pub const SERVICE: &str = "web";
+
+/// The Secret holding the environment's variables.
+pub const SECRET: &str = "env-vars";
+
+/// The Ingress routing the environment's hostname.
+pub const INGRESS: &str = "web";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "3f2b1c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+
+    fn id() -> Uuid {
+        Uuid::parse_str(ID).expect("fixture uuid")
+    }
+
+    fn is_dns_label(label: &str) -> bool {
+        !label.is_empty()
+            && label.len() <= MAX_LABEL
+            && label
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    }
+
+    #[test]
+    fn namespace_is_derived_from_the_id_not_the_name() {
+        let ns = namespace(id());
+        assert_eq!(ns, format!("ryokai-env-{ID}"));
+        assert!(ns.len() <= MAX_LABEL);
+        assert!(is_dns_label(&ns));
+    }
+
+    #[test]
+    fn hostname_is_readable() {
+        let host = hostname("production", "checkout", "ama-studio", id(), "ryokai.test");
+        assert!(host.starts_with("production-checkout-ama-studio-"));
+        assert!(host.ends_with(".ryokai.test"));
+    }
+
+    #[test]
+    fn hostname_fits_a_dns_label_however_long_the_slugs_are() {
+        let host = hostname(
+            &"e".repeat(40),
+            &"p".repeat(40),
+            &"w".repeat(40),
+            id(),
+            "ryokai.test",
+        );
+
+        let label = host.split('.').next().expect("a label");
+        assert!(is_dns_label(label), "not a valid label: {label}");
+    }
+
+    #[test]
+    fn hostname_distinguishes_environments_that_truncate_the_same() {
+        let other = Uuid::parse_str("11111111-2222-4333-8444-555555555555").expect("fixture");
+
+        let a = hostname(
+            &"same".repeat(8),
+            "project",
+            "workspace",
+            id(),
+            "ryokai.test",
+        );
+        let b = hostname(
+            &"same".repeat(8),
+            "project",
+            "workspace",
+            other,
+            "ryokai.test",
+        );
+
+        assert_ne!(a, b, "two environments collided on one hostname");
+    }
+
+    #[test]
+    fn hostname_is_stable_for_the_same_environment() {
+        assert_eq!(
+            hostname("production", "checkout", "ama", id(), "ryokai.test"),
+            hostname("production", "checkout", "ama", id(), "ryokai.test")
+        );
+    }
+
+    #[test]
+    fn hostname_survives_names_that_are_not_dns_safe() {
+        let host = hostname(
+            "Prod/Env",
+            "Ama's Checkout",
+            "Kofi & Co.",
+            id(),
+            "ryokai.test",
+        );
+        let label = host.split('.').next().expect("a label");
+
+        assert!(is_dns_label(label), "not a valid label: {label}");
+    }
+
+    #[test]
+    fn hostname_handles_a_part_with_nothing_dns_safe_in_it() {
+        // An all-emoji project name sanitises to nothing. It still has to contribute
+        // a fragment, or two projects differing only there would share a hostname.
+        let host = hostname("production", "🎧🎧🎧", "ama", id(), "ryokai.test");
+        let label = host.split('.').next().expect("a label");
+
+        assert!(is_dns_label(label), "not a valid label: {label}");
+        assert!(
+            label.contains("-x-"),
+            "the empty part contributed nothing: {label}"
+        );
+    }
+
+    #[test]
+    fn digest_is_six_hex_characters() {
+        let digest = short_digest(id());
+        assert_eq!(digest.len(), DIGEST);
+        assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+}
