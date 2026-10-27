@@ -389,8 +389,7 @@ ryokai/
 │   ├── relay/            logs, metrics, live tail
 │   └── shared/           domain types, database access, queue client
 ├── packages/
-│   ├── contracts/        API schemas, generated TS types + Rust types
-│   └── ui/               dashboard component library
+│   └── contracts/        API schemas, generated TS types + Rust types
 ├── db/
 │   └── migrations/       SQL, forward-only
 ├── deploy/
@@ -398,6 +397,10 @@ ryokai/
 │   └── platform/         Helm charts for Ryokai's own services
 └── docs/                 ARCHITECTURE.md, ROADMAP.md, runbooks
 ```
+
+Components live inside `apps/web` until a second app needs them. A shared `packages/ui`
+with one consumer is indirection without a reason; it earns its place when the
+documentation site starts reusing the dashboard's pieces.
 
 **One schema, two languages.** The domain types live in `packages/contracts` as the source of truth and generate both TypeScript types and Rust structs. Hand-maintaining the same 30 types in two languages is how the API and the workers drift apart, and the drift shows up as a production bug in the metering path rather than a compile error.
 
