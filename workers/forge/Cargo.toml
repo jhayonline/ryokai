@@ -1,0 +1,35 @@
+# The build worker.
+#
+# Clones a repository, works out how to build it, runs the build as a Kubernetes Job,
+# streams the log, and records the artifact. It never evaluates the repository's own
+# code: detection reads files, and everything that executes customer code happens
+# inside the build Job.
+
+[package]
+name = "ryokai-forge"
+description = "Detects how a repository builds, and builds it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ryokai-shared = { path = "../shared" }
+
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+
+kube = { version = "2", features = ["client", "runtime", "rustls-tls"], default-features = false }
+k8s-openapi = { version = "0.26", features = ["v1_34"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "process"] }
+tokio-postgres = { version = "0.7", features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
+rustls = { version = "0.23", features = ["ring"] }
+
+[lints]
+workspace = true

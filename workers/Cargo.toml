@@ -1,5 +1,5 @@
 [workspace]
-members = ["shared", "conductor"]
+members = ["shared", "conductor", "forge"]
 resolver = "3"
 
 [workspace.package]

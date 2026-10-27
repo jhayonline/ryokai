@@ -1,0 +1,652 @@
+//! Working out how a repository builds.
+//!
+//! The whole proposition is that a developer picks a repository and does not configure
+//! anything, which makes this the most product-critical logic in the platform: a wrong
+//! answer is not a crash, it is a build that succeeds and produces something the
+//! developer did not ask for.
+//!
+//! So two rules shape it. The order is explicit and documented rather than
+//! a pile of heuristics — a repository matching several signals resolves the same way
+//! every time. And nothing here executes anything: detection reads file names and
+//! parses two or three known files, and every line of customer code runs inside the
+//! build Job instead.
+
+use ryokai_shared::domain::{Builder, Framework};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What detection was given: a file listing, plus the contents of the few files worth
+/// reading.
+#[derive(Debug, Default, Clone)]
+pub struct Repository {
+    files: BTreeSet<String>,
+    contents: BTreeMap<String, String>,
+}
+
+impl Repository {
+    #[must_use]
+    pub fn new(files: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            files: files.into_iter().collect(),
+            contents: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_file(mut self, path: &str, contents: &str) -> Self {
+        self.files.insert(path.to_owned());
+        self.contents.insert(path.to_owned(), contents.to_owned());
+        self
+    }
+
+    fn has(&self, path: &str) -> bool {
+        self.files.contains(path)
+    }
+
+    /// True when any file matches `<stem>.<ext>` for the extensions a JS config uses.
+    fn has_config(&self, stem: &str) -> bool {
+        ["js", "mjs", "cjs", "ts", "mts"]
+            .iter()
+            .any(|ext| self.has(&format!("{stem}.{ext}")))
+    }
+
+    fn read(&self, path: &str) -> Option<&str> {
+        self.contents.get(path).map(String::as_str)
+    }
+
+    /// Any path whose last two segments are `<something>/wsgi.py`.
+    fn wsgi_module(&self) -> Option<String> {
+        self.files.iter().find_map(|path| {
+            let rest = path.strip_suffix("/wsgi.py")?;
+            // Only a top-level Django project package, not something vendored deep in
+            // a dependency directory.
+            (!rest.contains('/')).then(|| rest.to_owned())
+        })
+    }
+}
+
+/// What to do with the repository, and what to tell the developer about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detection {
+    pub framework: Framework,
+    pub builder: Builder,
+
+    /// Buildpack configuration. Paketo is driven by `BP_*` variables at build time,
+    /// so this is how a framework's needs are expressed rather than a shell script.
+    pub build_env: BTreeMap<String, String>,
+
+    /// What the web process runs. None leaves the buildpack's own default, which is
+    /// usually right and always better than a guess.
+    pub start_command: Option<String>,
+
+    /// Shown with the detection result. These exist because a silent assumption is
+    /// what makes a developer distrust the whole feature.
+    pub notes: Vec<String>,
+}
+
+impl Detection {
+    fn new(framework: Framework, builder: Builder) -> Self {
+        Self {
+            framework,
+            builder,
+            build_env: BTreeMap::new(),
+            start_command: None,
+            notes: Vec::new(),
+        }
+    }
+
+    fn env(mut self, key: &str, value: &str) -> Self {
+        self.build_env.insert(key.to_owned(), value.to_owned());
+        self
+    }
+
+    fn start(mut self, command: &str) -> Self {
+        self.start_command = Some(command.to_owned());
+        self
+    }
+
+    fn note(mut self, note: &str) -> Self {
+        self.notes.push(note.to_owned());
+        self
+    }
+}
+
+/// Decides how a repository builds.
+///
+/// The order below is the contract. It is checked top to bottom and the first match
+/// wins, so a Next.js app that also has a Dockerfile is built by its Dockerfile, and a
+/// Laravel app that also has a package.json is still Laravel.
+#[must_use]
+pub fn detect(repo: &Repository) -> Detection {
+    // A developer who wrote a Dockerfile has already decided how this builds, and
+    // overriding them would be both wrong and infuriating.
+    if repo.has("Dockerfile") {
+        return Detection::new(Framework::Dockerfile, Builder::Dockerfile)
+            .note("Built from your Dockerfile. Buildpack detection was skipped.");
+    }
+
+    if repo.has_config("next.config") {
+        return node_based(repo, Framework::Nextjs)
+            .note("Next.js detected. `next build` runs at build time and `next start` serves it.");
+    }
+
+    if repo.has_config("nuxt.config") {
+        return node_based(repo, Framework::Nuxt).note("Nuxt detected.");
+    }
+
+    if repo.has("artisan") && repo.has("composer.json") {
+        return laravel(repo);
+    }
+
+    if repo.has("manage.py") {
+        return django(repo);
+    }
+
+    if repo.has("config/application.rb") {
+        return rails(repo);
+    }
+
+    if repo.has("go.mod") {
+        return Detection::new(Framework::Go, Builder::Buildpack)
+            .note("Go detected. The compiled binary is the only thing in the final image.");
+    }
+
+    if repo.has("package.json") {
+        // A package.json with no start script is a library, a toolchain, or the build
+        // step for something static — not a server. Treated as static when there is
+        // an index.html to serve, and reported as unknown otherwise rather than
+        // producing an image that starts and immediately exits.
+        if has_script(repo, "start") {
+            return node_based(repo, Framework::Node)
+                .note("Node.js detected from your `start` script.");
+        }
+
+        if let Some(detection) = static_site(repo) {
+            return detection.note(
+                "No `start` script found, so this is being served as a static site. \
+                 Add one if it should run a server.",
+            );
+        }
+
+        return Detection::new(Framework::Unknown, Builder::Buildpack).note(
+            "A package.json was found with no `start` script and nothing to serve. \
+             Tell us how to build and start this.",
+        );
+    }
+
+    if let Some(detection) = static_site(repo) {
+        return detection;
+    }
+
+    Detection::new(Framework::Unknown, Builder::Buildpack)
+        .note("Nothing recognisable was found. Add a Dockerfile, or tell us how to build this.")
+}
+
+/// The shared shape of every Node-based framework.
+fn node_based(repo: &Repository, framework: Framework) -> Detection {
+    let mut detection = Detection::new(framework, Builder::Buildpack);
+
+    // Buildpacks do not guess at npm scripts: a `build` script is only run when it is
+    // named. Most frameworks need it, and not running it produces an image that boots
+    // and serves nothing.
+    if has_script(repo, "build") {
+        detection = detection.env("BP_NODE_RUN_SCRIPTS", "build");
+    }
+
+    if let Some(procfile_web) = procfile_web(repo) {
+        detection = detection
+            .start(&procfile_web)
+            .note("Your Procfile's `web:` entry is being used as the start command.");
+    }
+
+    detection
+}
+
+fn laravel(repo: &Repository) -> Detection {
+    let mut detection = Detection::new(Framework::Laravel, Builder::Buildpack)
+        // Laravel serves from public/, and pointing a web server at the project root
+        // exposes .env, composer.json and the whole application source.
+        .env("BP_PHP_SERVER", "nginx")
+        .env("BP_PHP_WEB_DIR", "public")
+        .note("Laravel detected. nginx serves public/ in front of php-fpm.");
+
+    if repo.has("package.json") {
+        // The PHP buildpack does not run npm, so Vite or Mix assets are not built.
+        // Said plainly, because the failure is a working site with no styling, which
+        // is the kind of thing a developer blames the platform for.
+        detection = detection.note(
+            "This project also has a package.json. PHP builds do not run npm, so \
+             compiled assets must be committed or built by a Dockerfile.",
+        );
+    }
+
+    detection
+}
+
+fn django(repo: &Repository) -> Detection {
+    let mut detection =
+        Detection::new(Framework::Django, Builder::Buildpack).note("Django detected.");
+
+    if let Some(procfile_web) = procfile_web(repo) {
+        return detection
+            .start(&procfile_web)
+            .note("Your Procfile's `web:` entry is being used as the start command.");
+    }
+
+    // Derived from where wsgi.py actually is, rather than assumed from the repository
+    // name — the two differ often enough that guessing produces a start command that
+    // fails on the first request.
+    if let Some(module) = repo.wsgi_module() {
+        detection = detection
+            .start(&format!(
+                "gunicorn {module}.wsgi:application --bind 0.0.0.0:$PORT"
+            ))
+            .note(format!("Serving {module}.wsgi with gunicorn.").as_str());
+    } else {
+        detection = detection.note(
+            "No wsgi.py was found next to manage.py, so we could not work out the \
+             start command. Add a Procfile with a `web:` entry.",
+        );
+    }
+
+    detection
+}
+
+fn rails(repo: &Repository) -> Detection {
+    let detection = Detection::new(Framework::Rails, Builder::Buildpack).note("Rails detected.");
+
+    match procfile_web(repo) {
+        Some(command) => detection
+            .start(&command)
+            .note("Your Procfile's `web:` entry is being used as the start command."),
+        None => detection.start("bundle exec puma -p $PORT"),
+    }
+}
+
+/// A site with files to serve and no process to run.
+///
+/// Worth its own path rather than folding into Node: it needs no runtime, so it
+/// cannot cold-start and accrues no compute charge at all. That is a materially
+/// better deal than a sleeping container, and plenty of first projects are static.
+fn static_site(repo: &Repository) -> Option<Detection> {
+    // In the order a built site is usually found, so a repository with both source and
+    // output serves the output.
+    let roots = ["dist", "build", "public", "out", "_site", "."];
+
+    let root = roots.iter().find(|root| {
+        let candidate = if **root == "." {
+            "index.html".to_owned()
+        } else {
+            format!("{root}/index.html")
+        };
+        repo.has(&candidate)
+    })?;
+
+    Some(
+        Detection::new(Framework::Static, Builder::Buildpack)
+            .env("BP_WEB_SERVER", "nginx")
+            .env("BP_WEB_SERVER_ROOT", root)
+            .env("BP_WEB_SERVER_ENABLE_PUSH_STATE", "true")
+            .note(
+                format!("Static site detected, serving {root}. No server runs, so there is no compute charge.")
+                    .as_str(),
+            ),
+    )
+}
+
+/// Whether package.json declares a named script.
+///
+/// Parsed rather than grepped: `"prebuild"` contains `"build"`, and a repository with
+/// a prebuild and no build would otherwise be told to run one that does not exist.
+fn has_script(repo: &Repository, name: &str) -> bool {
+    let Some(raw) = repo.read("package.json") else {
+        return false;
+    };
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
+    };
+
+    parsed
+        .get("scripts")
+        .and_then(|scripts| scripts.get(name))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|command| !command.trim().is_empty())
+}
+
+/// The `web:` line from a Procfile, if there is one.
+fn procfile_web(repo: &Repository) -> Option<String> {
+    let contents = repo.read("Procfile")?;
+
+    contents.lines().find_map(|line| {
+        let (process, command) = line.split_once(':')?;
+        (process.trim() == "web").then(|| command.trim().to_owned())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    fn repo(files: &[&str]) -> Repository {
+        Repository::new(files.iter().map(|f| (*f).to_owned()))
+    }
+
+    const PKG_WITH_BUILD: &str = r#"{"scripts":{"build":"next build","start":"next start"}}"#;
+
+    #[test]
+    fn a_dockerfile_wins_over_every_other_signal() {
+        // The one absolute rule: a developer who wrote a Dockerfile has already made
+        // this decision, and second-guessing them is both wrong and infuriating.
+        let everything = repo(&[
+            "Dockerfile",
+            "next.config.js",
+            "artisan",
+            "composer.json",
+            "manage.py",
+            "go.mod",
+            "package.json",
+            "index.html",
+        ]);
+
+        let detection = detect(&everything);
+        assert_eq!(detection.framework, Framework::Dockerfile);
+        assert_eq!(detection.builder, Builder::Dockerfile);
+    }
+
+    #[test]
+    fn next_js_is_detected_from_its_config() {
+        for config in ["next.config.js", "next.config.mjs", "next.config.ts"] {
+            let detection = detect(&repo(&[config, "package.json"]));
+            assert_eq!(detection.framework, Framework::Nextjs, "missed {config}");
+        }
+    }
+
+    #[test]
+    fn a_build_script_is_run_only_when_it_exists() {
+        let with = Repository::new(["next.config.js".to_owned()])
+            .with_file("package.json", PKG_WITH_BUILD);
+        assert_eq!(
+            detect(&with).build_env.get("BP_NODE_RUN_SCRIPTS"),
+            Some(&"build".to_owned())
+        );
+
+        let without = Repository::new(["next.config.js".to_owned()])
+            .with_file("package.json", r#"{"scripts":{"start":"node server.js"}}"#);
+        assert!(
+            detect(&without)
+                .build_env
+                .get("BP_NODE_RUN_SCRIPTS")
+                .is_none()
+        );
+    }
+
+    // The reason package.json is parsed rather than searched: "prebuild" contains
+    // "build", and a grep would tell the buildpack to run a script that does not
+    // exist.
+    #[test]
+    fn a_prebuild_script_is_not_a_build_script() {
+        let repo = Repository::new(["next.config.js".to_owned()])
+            .with_file("package.json", r#"{"scripts":{"prebuild":"rm -rf dist"}}"#);
+
+        assert!(detect(&repo).build_env.get("BP_NODE_RUN_SCRIPTS").is_none());
+    }
+
+    #[test]
+    fn an_empty_script_does_not_count() {
+        let repo = Repository::new(["next.config.js".to_owned()])
+            .with_file("package.json", r#"{"scripts":{"build":"   "}}"#);
+
+        assert!(detect(&repo).build_env.get("BP_NODE_RUN_SCRIPTS").is_none());
+    }
+
+    #[test]
+    fn malformed_package_json_does_not_panic() {
+        let repo = Repository::new(["next.config.js".to_owned()])
+            .with_file("package.json", "{ this is not json");
+
+        // Still Next.js by its config; simply no script configuration.
+        assert_eq!(detect(&repo).framework, Framework::Nextjs);
+    }
+
+    #[test]
+    fn nuxt_is_detected() {
+        assert_eq!(
+            detect(&repo(&["nuxt.config.ts", "package.json"])).framework,
+            Framework::Nuxt
+        );
+    }
+
+    #[test]
+    fn laravel_needs_both_artisan_and_composer() {
+        assert_eq!(
+            detect(&repo(&["artisan", "composer.json"])).framework,
+            Framework::Laravel
+        );
+
+        // artisan alone could be anything; composer.json alone is any PHP project.
+        assert_ne!(detect(&repo(&["artisan"])).framework, Framework::Laravel);
+        assert_ne!(
+            detect(&repo(&["composer.json"])).framework,
+            Framework::Laravel
+        );
+    }
+
+    #[test]
+    fn laravel_serves_from_public() {
+        let detection = detect(&repo(&["artisan", "composer.json"]));
+
+        // Pointing a web server at the project root would expose .env and the whole
+        // application source.
+        assert_eq!(
+            detection.build_env.get("BP_PHP_WEB_DIR"),
+            Some(&"public".to_owned())
+        );
+        assert_eq!(
+            detection.build_env.get("BP_PHP_SERVER"),
+            Some(&"nginx".to_owned())
+        );
+    }
+
+    #[test]
+    fn laravel_says_plainly_that_npm_will_not_run() {
+        let detection = detect(&repo(&["artisan", "composer.json", "package.json"]));
+
+        // The failure this prevents is a working site with no styling, which a
+        // developer reasonably blames on the platform.
+        assert!(
+            detection.notes.iter().any(|note| note.contains("npm")),
+            "no note about assets: {:?}",
+            detection.notes
+        );
+    }
+
+    #[test]
+    fn laravel_beats_node() {
+        // A Laravel app with a package.json is Laravel, not Node.
+        let detection = Repository::new(
+            ["artisan", "composer.json", "package.json"]
+                .iter()
+                .map(|f| (*f).to_owned()),
+        )
+        .with_file("package.json", PKG_WITH_BUILD);
+
+        assert_eq!(detect(&detection).framework, Framework::Laravel);
+    }
+
+    #[test]
+    fn django_derives_its_wsgi_module_from_the_tree() {
+        let detection = detect(&repo(&["manage.py", "shop/wsgi.py", "shop/settings.py"]));
+
+        assert_eq!(detection.framework, Framework::Django);
+        assert_eq!(
+            detection.start_command.as_deref(),
+            Some("gunicorn shop.wsgi:application --bind 0.0.0.0:$PORT")
+        );
+    }
+
+    #[test]
+    fn django_ignores_a_wsgi_py_buried_in_a_dependency() {
+        // Guessing from the first match anywhere would pick up a vendored copy and
+        // produce a start command that fails on the first request.
+        let detection = detect(&repo(&["manage.py", "vendor/other/wsgi.py"]));
+
+        assert_eq!(detection.framework, Framework::Django);
+        assert!(detection.start_command.is_none());
+        assert!(detection.notes.iter().any(|note| note.contains("Procfile")));
+    }
+
+    #[test]
+    fn a_procfile_web_entry_overrides_the_derived_command() {
+        let repo = Repository::new(
+            ["manage.py", "shop/wsgi.py", "Procfile"]
+                .iter()
+                .map(|f| (*f).to_owned()),
+        )
+        .with_file(
+            "Procfile",
+            "release: python manage.py migrate\nweb: daphne shop.asgi:application\n",
+        );
+
+        assert_eq!(
+            detect(&repo).start_command.as_deref(),
+            Some("daphne shop.asgi:application")
+        );
+    }
+
+    #[test]
+    fn a_procfile_command_may_contain_colons() {
+        let repo = Repository::new(["go.mod".to_owned(), "Procfile".to_owned()])
+            .with_file("Procfile", "web: ./server --listen=0.0.0.0:$PORT");
+
+        // Split on the first colon only, or the command loses everything after it.
+        assert_eq!(
+            procfile_web(&repo).as_deref(),
+            Some("./server --listen=0.0.0.0:$PORT")
+        );
+    }
+
+    #[test]
+    fn rails_falls_back_to_puma() {
+        let detection = detect(&repo(&["config/application.rb", "Gemfile"]));
+
+        assert_eq!(detection.framework, Framework::Rails);
+        assert_eq!(
+            detection.start_command.as_deref(),
+            Some("bundle exec puma -p $PORT")
+        );
+    }
+
+    #[test]
+    fn go_is_detected_from_its_module_file() {
+        assert_eq!(
+            detect(&repo(&["go.mod", "main.go"])).framework,
+            Framework::Go
+        );
+    }
+
+    #[test]
+    fn plain_node_needs_a_start_script() {
+        let with = Repository::new(["package.json".to_owned()])
+            .with_file("package.json", r#"{"scripts":{"start":"node index.js"}}"#);
+        assert_eq!(detect(&with).framework, Framework::Node);
+    }
+
+    #[test]
+    fn a_package_json_with_no_start_script_is_served_statically_if_it_can_be() {
+        // A build toolchain with output and no server. Serving it beats producing an
+        // image that boots and immediately exits.
+        let repo = Repository::new(["package.json".to_owned(), "dist/index.html".to_owned()])
+            .with_file("package.json", r#"{"scripts":{"build":"vite build"}}"#);
+
+        let detection = detect(&repo);
+        assert_eq!(detection.framework, Framework::Static);
+        assert_eq!(
+            detection.build_env.get("BP_WEB_SERVER_ROOT"),
+            Some(&"dist".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_library_is_reported_as_unknown_rather_than_guessed_at() {
+        let repo = Repository::new(["package.json".to_owned(), "src/index.ts".to_owned()])
+            .with_file("package.json", r#"{"scripts":{"test":"vitest"}}"#);
+
+        let detection = detect(&repo);
+        assert_eq!(detection.framework, Framework::Unknown);
+        assert!(!detection.notes.is_empty(), "unknown with no explanation");
+    }
+
+    #[test]
+    fn a_static_site_serves_its_build_output_rather_than_its_source() {
+        let detection = detect(&repo(&["index.html", "dist/index.html"]));
+        assert_eq!(
+            detection.build_env.get("BP_WEB_SERVER_ROOT"),
+            Some(&"dist".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_plain_html_page_is_served_from_the_root() {
+        let detection = detect(&repo(&["index.html", "styles.css"]));
+
+        assert_eq!(detection.framework, Framework::Static);
+        assert_eq!(
+            detection.build_env.get("BP_WEB_SERVER_ROOT"),
+            Some(&".".to_owned())
+        );
+        assert!(
+            detection
+                .notes
+                .iter()
+                .any(|note| note.contains("no compute charge"))
+        );
+    }
+
+    #[test]
+    fn an_empty_repository_is_unknown_and_says_so() {
+        let detection = detect(&repo(&["README.md", ".gitignore"]));
+
+        assert_eq!(detection.framework, Framework::Unknown);
+        assert_eq!(detection.builder, Builder::Buildpack);
+        assert!(
+            detection
+                .notes
+                .iter()
+                .any(|note| note.contains("Dockerfile"))
+        );
+    }
+
+    #[test]
+    fn every_detection_explains_itself() {
+        // A silent assumption is what makes a developer distrust the whole feature.
+        let repositories = [
+            repo(&["Dockerfile"]),
+            repo(&["next.config.js"]),
+            repo(&["nuxt.config.ts"]),
+            repo(&["artisan", "composer.json"]),
+            repo(&["manage.py", "app/wsgi.py"]),
+            repo(&["config/application.rb"]),
+            repo(&["go.mod"]),
+            repo(&["index.html"]),
+            repo(&["README.md"]),
+        ];
+
+        for repository in repositories {
+            let detection = detect(&repository);
+            assert!(
+                !detection.notes.is_empty(),
+                "{:?} produced no explanation",
+                detection.framework
+            );
+        }
+    }
+
+    #[test]
+    fn detection_is_deterministic() {
+        // The order in the function body is the contract. Running it twice on the
+        // same input has to agree, whatever order the file set iterates in.
+        let repository = repo(&["package.json", "index.html", "go.mod", "manage.py"]);
+        assert_eq!(detect(&repository), detect(&repository));
+    }
+}

@@ -1672,6 +1672,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryokai-forge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "k8s-openapi",
+ "kube",
+ "rustls",
+ "ryokai-shared",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-postgres",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "ryokai-shared"
 version = "0.1.0"
 dependencies = [
