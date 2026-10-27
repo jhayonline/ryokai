@@ -1,0 +1,99 @@
+/**
+ * Audit log writes.
+ *
+ * `record` takes the transaction performing the change, not a connection, and that is
+ * the whole point: the entry commits with the change or not at all. An audit log
+ * written on a separate connection drifts — entries for changes that rolled back,
+ * changes with no entry because the write failed after the commit — and an audit log
+ * that is sometimes wrong is worse than none, because it is still believed.
+ */
+
+import type { Tx } from "./db.ts";
+
+/** Dotted and past tense, matching the CHECK constraint on the column. */
+export type AuditAction =
+  | "workspace.created"
+  | "workspace.updated"
+  | "member.invited"
+  | "member.role_changed"
+  | "member.removed"
+  | "project.created"
+  | "project.deleted"
+  | "environment.created"
+  | "environment.deleted"
+  | "password.changed"
+  | "password.reset"
+  | "email.verified"
+  | "session.revoked";
+
+export interface AuditEntry {
+  readonly workspaceId: string;
+  /** Null when the platform itself acted: a scheduled job, a provider webhook. */
+  readonly actorUserId?: string | null;
+  readonly action: AuditAction;
+  readonly subjectType: string;
+  readonly subjectId?: string | null;
+  readonly before?: unknown;
+  readonly after?: unknown;
+  readonly request?: RequestContext;
+}
+
+export interface RequestContext {
+  readonly ipAddress?: string | null;
+  readonly userAgent?: string | null;
+}
+
+/** Values never written to the audit log, whatever the shape of the object. */
+const REDACTED_KEYS = new Set([
+  "password",
+  "passwordHash",
+  "password_hash",
+  "token",
+  "tokenHash",
+  "token_hash",
+  "secret",
+  "value",
+  "apiKey",
+  "accessToken",
+  "refreshToken",
+]);
+
+/**
+ * Replaces sensitive values with a marker, recursively.
+ *
+ * The audit log records that a secret changed, never what it changed to. Redacting
+ * here rather than at each call site means a new handler cannot leak a value into the
+ * log by forgetting.
+ */
+export function redact(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redact);
+
+  if (typeof value === "object" && value !== null) {
+    const result: Record<string, unknown> = {};
+    for (const [key, nested] of Object.entries(value)) {
+      result[key] = REDACTED_KEYS.has(key) ? "[redacted]" : redact(nested);
+    }
+    return result;
+  }
+
+  return value;
+}
+
+export async function record(tx: Tx, entry: AuditEntry): Promise<void> {
+  await tx`
+    INSERT INTO audit_log_entries
+      (workspace_id, actor_user_id, action, subject_type, subject_id,
+       before, after, ip_address, user_agent)
+    VALUES (
+      ${entry.workspaceId},
+      ${entry.actorUserId ?? null},
+      ${entry.action},
+      ${entry.subjectType},
+      ${entry.subjectId ?? null},
+      ${entry.before === undefined ? null : JSON.stringify(redact(entry.before))},
+      ${entry.after === undefined ? null : JSON.stringify(redact(entry.after))},
+      ${entry.request?.ipAddress ?? null},
+      ${entry.request?.userAgent ?? null}
+    )
+  `;
+}
