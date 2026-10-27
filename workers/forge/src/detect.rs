@@ -124,12 +124,15 @@ pub fn detect(repo: &Repository) -> Detection {
             .note("Built from your Dockerfile. Buildpack detection was skipped.");
     }
 
-    if repo.has_config("next.config") {
+    // The dependency as well as the config file: next.config.* is optional, and a
+    // `create-next-app` project that never needed one would otherwise be detected as
+    // plain Node — which builds, starts, and serves nothing useful.
+    if repo.has_config("next.config") || depends_on(repo, "next") {
         return node_based(repo, Framework::Nextjs)
             .note("Next.js detected. `next build` runs at build time and `next start` serves it.");
     }
 
-    if repo.has_config("nuxt.config") {
+    if repo.has_config("nuxt.config") || depends_on(repo, "nuxt") {
         return node_based(repo, Framework::Nuxt).note("Nuxt detected.");
     }
 
@@ -293,6 +296,26 @@ fn static_site(repo: &Repository) -> Option<Detection> {
     )
 }
 
+/// Whether package.json declares a dependency, in either dependency list.
+///
+/// A framework can be a runtime dependency or a dev dependency depending on how the
+/// project was set up, and the distinction says nothing about what it is.
+fn depends_on(repo: &Repository, package: &str) -> bool {
+    let Some(raw) = repo.read("package.json") else {
+        return false;
+    };
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
+    };
+
+    ["dependencies", "devDependencies"].iter().any(|list| {
+        parsed
+            .get(list)
+            .and_then(|deps| deps.get(package))
+            .is_some()
+    })
+}
+
 /// Whether package.json declares a named script.
 ///
 /// Parsed rather than grepped: `"prebuild"` contains `"build"`, and a repository with
@@ -406,6 +429,42 @@ mod tests {
 
         // Still Next.js by its config; simply no script configuration.
         assert_eq!(detect(&repo).framework, Framework::Nextjs);
+    }
+
+    #[test]
+    fn next_js_is_detected_without_a_config_file() {
+        // next.config.* is optional, and plenty of projects never add one.
+        let repo = Repository::new(["package.json".to_owned()]).with_file(
+            "package.json",
+            r#"{"dependencies":{"next":"15.0.0","react":"19.0.0"},"scripts":{"start":"next start","build":"next build"}}"#,
+        );
+
+        let detection = detect(&repo);
+        assert_eq!(detection.framework, Framework::Nextjs);
+        assert_eq!(
+            detection.build_env.get("BP_NODE_RUN_SCRIPTS"),
+            Some(&"build".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_framework_in_dev_dependencies_still_counts() {
+        let repo = Repository::new(["package.json".to_owned()])
+            .with_file("package.json", r#"{"devDependencies":{"nuxt":"3.0.0"}}"#);
+
+        assert_eq!(detect(&repo).framework, Framework::Nuxt);
+    }
+
+    #[test]
+    fn a_package_merely_mentioning_next_is_not_next_js() {
+        // Substring matching on the file would catch "next-themes" or a script that
+        // says "next" and misdetect an unrelated project.
+        let repo = Repository::new(["package.json".to_owned()]).with_file(
+            "package.json",
+            r#"{"dependencies":{"next-themes":"0.3.0"},"scripts":{"start":"node server.js"}}"#,
+        );
+
+        assert_eq!(detect(&repo).framework, Framework::Node);
     }
 
     #[test]
