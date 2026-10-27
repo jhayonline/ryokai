@@ -38,6 +38,8 @@ pub fn decrypt(key: &[u8; 32], sealed: &[u8]) -> Result<BTreeMap<String, String>
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
     use super::*;
     use aes_gcm::AeadCore;
     use aes_gcm::aead::OsRng;

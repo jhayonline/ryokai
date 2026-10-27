@@ -103,6 +103,8 @@ pub fn quota_for(total: Size, pod_count: i32) -> BTreeMap<String, Quantity> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
     use super::*;
 
     #[test]

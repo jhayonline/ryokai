@@ -9,7 +9,6 @@
 use crate::desired::{Environment, Process};
 use crate::secrets;
 use anyhow::{Context, Result};
-use std::collections::BTreeMap;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
@@ -263,17 +262,28 @@ impl Store {
         Ok(())
     }
 
-    /// Workspace id for an environment, for closing out an environment that is gone.
-    pub async fn environment_workspace(&self, environment_id: Uuid) -> Result<Option<Uuid>> {
+    /// Whether a namespace for this environment may be deleted.
+    ///
+    /// True only when the row is gone or soft-deleted. An environment that exists and
+    /// is live but has no active revision — paused, or never deployed — is
+    /// deliberately not removable: deleting its namespace would take its persistent
+    /// volumes with it, and "paused" must never mean "data destroyed".
+    pub async fn environment_is_removable(&self, environment_id: Uuid) -> Result<bool> {
         let rows = self
             .client
             .query(
-                "SELECT workspace_id FROM environments WHERE id = $1",
+                "SELECT deleted_at FROM environments WHERE id = $1",
                 &[&environment_id],
             )
-            .await?;
+            .await
+            .context("checking whether an environment still exists")?;
 
-        Ok(rows.first().map(|row| row.get("workspace_id")))
+        match rows.first() {
+            None => Ok(true),
+            Some(row) => Ok(row
+                .get::<_, Option<chrono::DateTime<chrono::Utc>>>("deleted_at")
+                .is_some()),
+        }
     }
 }
 
@@ -298,13 +308,12 @@ pub fn phase_of(k8s_phase: &str, ready: bool, restarting: bool, deleting: bool) 
     }
 }
 
-#[must_use]
-pub fn env_vars_count(values: &Option<BTreeMap<String, String>>) -> usize {
-    values.as_ref().map_or(0, BTreeMap::len)
-}
-
 #[cfg(test)]
 mod tests {
+    // A fixture that fails to parse is a broken test, which a panic reports exactly
+    // right. The workspace forbids these in library code, not here.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
     use super::*;
 
     #[test]

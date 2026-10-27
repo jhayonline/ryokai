@@ -1,0 +1,317 @@
+//! The reconcile loop.
+//!
+//! One pass reads every environment this region should be running, makes the cluster
+//! match each one, reads the pods back, and then removes namespaces belonging to
+//! environments that have gone away. It is deliberately a full sweep rather than an
+//! event stream: a pass that starts from the database and ends at the cluster has no
+//! state of its own, so this process can be killed at any instant and the next pass
+//! reaches the same place.
+
+use crate::config::Config;
+use crate::desired::Environment;
+use crate::naming;
+use crate::objects;
+use crate::store::{self, Observed, Store};
+use anyhow::{Context, Result};
+use k8s_openapi::api::apps::v1::Deployment;
+use k8s_openapi::api::core::v1::{LimitRange, Namespace, Pod, ResourceQuota, Secret, Service};
+use k8s_openapi::api::networking::v1::{Ingress, NetworkPolicy};
+use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams};
+use kube::{Client, ResourceExt};
+use std::collections::HashSet;
+use uuid::Uuid;
+
+/// Identifies this controller as the owner of the fields it sets.
+///
+/// Server-side apply uses it to track field ownership, which is what lets the
+/// controller remove a field it previously set — a plain patch would leave it behind
+/// forever.
+const FIELD_MANAGER: &str = "ryokai-conductor";
+
+pub struct Reconciler {
+    client: Client,
+    config: Config,
+}
+
+impl Reconciler {
+    pub const fn new(client: Client, config: Config) -> Self {
+        Self { client, config }
+    }
+
+    /// One full pass.
+    ///
+    /// An environment that fails is logged and skipped rather than aborting the pass:
+    /// one customer's broken image must not stop every other customer's environment
+    /// from being reconciled.
+    pub async fn tick(&self, store: &Store) -> Result<()> {
+        let desired = store
+            .desired_environments(&self.config.region, &self.config.secret_key)
+            .await?;
+
+        let mut reconciled = HashSet::with_capacity(desired.len());
+
+        for environment in &desired {
+            reconciled.insert(environment.environment_id);
+
+            if let Err(error) = self.apply(store, environment).await {
+                tracing::error!(
+                    environment = %environment.environment_id,
+                    revision = environment.revision_version,
+                    "reconcile failed: {error:#}"
+                );
+                let _ = store
+                    .set_environment_status(environment.environment_id, "failed")
+                    .await;
+            }
+        }
+
+        self.sweep(store, &reconciled).await?;
+
+        Ok(())
+    }
+
+    async fn apply(&self, store: &Store, env: &Environment) -> Result<()> {
+        let namespace = naming::namespace(env.environment_id);
+        let apply = PatchParams::apply(FIELD_MANAGER).force();
+
+        let namespaces: Api<Namespace> = Api::all(self.client.clone());
+        namespaces
+            .patch(&namespace, &apply, &Patch::Apply(objects::namespace(env)))
+            .await
+            .context("applying the namespace")?;
+
+        // Quota and limits before any workload: created after, a pod could be
+        // admitted unbounded in the window between.
+        Api::<ResourceQuota>::namespaced(self.client.clone(), &namespace)
+            .patch(
+                "environment",
+                &apply,
+                &Patch::Apply(objects::resource_quota(env)),
+            )
+            .await
+            .context("applying the resource quota")?;
+
+        Api::<LimitRange>::namespaced(self.client.clone(), &namespace)
+            .patch(
+                "container-defaults",
+                &apply,
+                &Patch::Apply(objects::limit_range(env)),
+            )
+            .await
+            .context("applying the limit range")?;
+
+        // And the network policies before the workload too, so a pod is never
+        // reachable or able to reach out during its first moments.
+        let policies: Api<NetworkPolicy> = Api::namespaced(self.client.clone(), &namespace);
+        for policy in objects::network_policies(env) {
+            let name = policy.name_any();
+            policies
+                .patch(&name, &apply, &Patch::Apply(&policy))
+                .await
+                .with_context(|| format!("applying network policy {name}"))?;
+        }
+
+        if let Some(secret) = objects::secret(env) {
+            Api::<Secret>::namespaced(self.client.clone(), &namespace)
+                .patch(naming::SECRET, &apply, &Patch::Apply(&secret))
+                .await
+                .context("applying the environment's secret")?;
+        }
+
+        let deployments: Api<Deployment> = Api::namespaced(self.client.clone(), &namespace);
+        for process in &env.processes {
+            let name = naming::deployment(&process.process_type);
+            deployments
+                .patch(
+                    &name,
+                    &apply,
+                    &Patch::Apply(objects::deployment(env, process)),
+                )
+                .await
+                .with_context(|| format!("applying the {name} deployment"))?;
+        }
+
+        // A Service and an Ingress only make sense for something that serves HTTP.
+        if let Some(web) = env.web() {
+            Api::<Service>::namespaced(self.client.clone(), &namespace)
+                .patch(
+                    naming::SERVICE,
+                    &apply,
+                    &Patch::Apply(objects::service(env, web)),
+                )
+                .await
+                .context("applying the service")?;
+
+            Api::<Ingress>::namespaced(self.client.clone(), &namespace)
+                .patch(
+                    naming::INGRESS,
+                    &apply,
+                    &Patch::Apply(objects::ingress(
+                        env,
+                        &self.config.base_domain,
+                        &self.config.ingress_class,
+                    )),
+                )
+                .await
+                .context("applying the ingress")?;
+        }
+
+        self.observe(store, env, &namespace).await
+    }
+
+    /// Reads the pods back and records them.
+    async fn observe(&self, store: &Store, env: &Environment, namespace: &str) -> Result<()> {
+        let pods: Api<Pod> = Api::namespaced(self.client.clone(), namespace);
+        let listed = pods
+            .list(
+                &ListParams::default()
+                    .labels(&format!("ryokai.dev/environment={}", env.environment_id)),
+            )
+            .await
+            .context("listing the environment's pods")?;
+
+        let mut seen = Vec::with_capacity(listed.items.len());
+        let mut any_ready = false;
+        let mut any_unhealthy = false;
+
+        for pod in listed.items {
+            let Some(uid) = pod.metadata.uid.clone() else {
+                continue;
+            };
+
+            let labels = pod.labels().clone();
+            let process_type = labels
+                .get("ryokai.dev/process")
+                .cloned()
+                .unwrap_or_else(|| "web".to_owned());
+
+            // The revision the pod actually belongs to, from its own label rather
+            // than from the environment: during a rolling update both the outgoing
+            // and incoming revisions are running, and attributing the old pod's
+            // minutes to the new revision would misreport both.
+            let revision_id = labels
+                .get("ryokai.dev/revision")
+                .and_then(|value| Uuid::parse_str(value).ok())
+                .unwrap_or(env.revision_id);
+
+            let status = pod.status.clone().unwrap_or_default();
+            let k8s_phase = status.phase.clone().unwrap_or_else(|| "Unknown".to_owned());
+
+            let ready = status.conditions.as_ref().is_some_and(|conditions| {
+                conditions
+                    .iter()
+                    .any(|c| c.type_ == "Ready" && c.status == "True")
+            });
+
+            let restarting = status
+                .container_statuses
+                .as_ref()
+                .is_some_and(|containers| {
+                    containers.iter().any(|container| {
+                        container.restart_count > 0
+                            || container
+                                .state
+                                .as_ref()
+                                .and_then(|state| state.waiting.as_ref())
+                                .and_then(|waiting| waiting.reason.as_deref())
+                                .is_some_and(|reason| {
+                                    reason.contains("BackOff") || reason.contains("Err")
+                                })
+                    })
+                });
+
+            let deleting = pod.metadata.deletion_timestamp.is_some();
+            let phase = store::phase_of(&k8s_phase, ready, restarting, deleting);
+
+            if phase == "ready" {
+                any_ready = true;
+            }
+            if phase == "unhealthy" {
+                any_unhealthy = true;
+            }
+
+            store
+                .record_replica(&Observed {
+                    workspace_id: env.workspace_id,
+                    environment_id: env.environment_id,
+                    revision_id,
+                    pod_uid: uid.clone(),
+                    namespace: namespace.to_owned(),
+                    pod_name: pod.name_any(),
+                    process_type,
+                    phase: phase.to_owned(),
+                    node_name: pod.spec.and_then(|spec| spec.node_name),
+                })
+                .await?;
+
+            seen.push(uid);
+        }
+
+        store
+            .stop_unseen_replicas(env.environment_id, &seen)
+            .await?;
+
+        // Ready beats unhealthy: if something is serving, the environment is running,
+        // whatever else is crash-looping beside it. Saying "failed" while the site is
+        // up would make the dashboard disagree with the customer's own browser.
+        let status = if any_ready {
+            "running"
+        } else if any_unhealthy {
+            "failed"
+        } else {
+            "deploying"
+        };
+
+        store
+            .set_environment_status(env.environment_id, status)
+            .await
+    }
+
+    /// Removes namespaces whose environment has gone away.
+    ///
+    /// Only when the row is gone or soft-deleted. An environment that is merely
+    /// paused keeps its namespace, because deleting it would take its persistent
+    /// volumes too, and a controller that destroys data to tidy up is worse than an
+    /// untidy cluster.
+    async fn sweep(&self, store: &Store, reconciled: &HashSet<Uuid>) -> Result<()> {
+        let namespaces: Api<Namespace> = Api::all(self.client.clone());
+        let managed = namespaces
+            .list(&ListParams::default().labels("app.kubernetes.io/managed-by=ryokai-conductor"))
+            .await
+            .context("listing managed namespaces")?;
+
+        for namespace in managed.items {
+            let Some(id) = namespace
+                .labels()
+                .get("ryokai.dev/environment")
+                .and_then(|value| Uuid::parse_str(value).ok())
+            else {
+                continue;
+            };
+
+            if reconciled.contains(&id) || namespace.metadata.deletion_timestamp.is_some() {
+                continue;
+            }
+
+            if !store.environment_is_removable(id).await? {
+                tracing::debug!(
+                    environment = %id,
+                    "namespace kept: the environment still exists without an active revision"
+                );
+                continue;
+            }
+
+            let name = namespace.name_any();
+            tracing::info!(environment = %id, namespace = %name, "removing namespace");
+
+            namespaces
+                .delete(&name, &DeleteParams::default())
+                .await
+                .with_context(|| format!("deleting namespace {name}"))?;
+
+            store.stop_all_replicas(id).await?;
+        }
+
+        Ok(())
+    }
+}

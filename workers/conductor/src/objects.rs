@@ -552,6 +552,8 @@ pub fn ingress(env: &Environment, base_domain: &str, ingress_class: &str) -> Ing
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
     use super::*;
     use uuid::Uuid;
 
