@@ -1,0 +1,957 @@
+//! Builds the Kubernetes objects for one environment.
+//!
+//! Pure functions from a `desired::Environment` to objects, so every decision here —
+//! which labels select which pods, what the network policy permits, where a pod may
+//! be scheduled — is testable without a cluster. The reconciler's only job is then to
+//! apply what these return.
+
+use crate::desired::{Environment, Process};
+use crate::naming;
+use crate::sizes;
+use k8s_openapi::api::apps::v1::{
+    Deployment, DeploymentSpec, DeploymentStrategy, RollingUpdateDeployment,
+};
+use k8s_openapi::api::core::v1::{
+    Capabilities, Container, ContainerPort, EnvFromSource, EnvVar, HTTPGetAction, LimitRange,
+    LimitRangeItem, LimitRangeSpec, Namespace, PodSecurityContext, PodSpec, PodTemplateSpec, Probe,
+    ResourceQuota, ResourceQuotaSpec, SeccompProfile, Secret, SecretEnvSource, SecurityContext,
+    Service, ServicePort, ServiceSpec,
+};
+use k8s_openapi::api::networking::v1::{
+    HTTPIngressPath, HTTPIngressRuleValue, IPBlock, Ingress, IngressBackend, IngressRule,
+    IngressServiceBackend, IngressSpec, NetworkPolicy, NetworkPolicyEgressRule,
+    NetworkPolicyIngressRule, NetworkPolicyPeer, NetworkPolicyPort, NetworkPolicySpec,
+    ServiceBackendPort,
+};
+use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
+use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
+use std::collections::BTreeMap;
+
+/// The port every tenant process is expected to listen on.
+///
+/// Fixed platform-wide and injected as `PORT`, which is the convention every
+/// buildpack-produced image already follows. A per-app port would be one more thing
+/// to configure in a product whose proposition is not configuring things.
+pub const CONTAINER_PORT: i32 = 8080;
+
+/// Where tenant workloads are allowed to run.
+///
+/// ARCHITECTURE §9: a customer's runaway process must not be able to starve the API
+/// server. The control-plane node carries a taint this never tolerates; the selector
+/// is the other half, so a pod would still not land there if the taint were removed.
+const TENANT_POOL_LABEL: &str = "ryokai.dev/pool";
+const TENANT_POOL: &str = "tenant";
+
+const MANAGED_BY: &str = "ryokai-conductor";
+
+/// The namespace Traefik runs in, and the only source of tenant ingress traffic.
+const INGRESS_NAMESPACE: &str = "kube-system";
+
+/// Labels on every object belonging to an environment.
+#[must_use]
+pub fn environment_labels(env: &Environment) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            "app.kubernetes.io/managed-by".to_owned(),
+            MANAGED_BY.to_owned(),
+        ),
+        (
+            "ryokai.dev/workspace".to_owned(),
+            env.workspace_id.to_string(),
+        ),
+        (
+            "ryokai.dev/environment".to_owned(),
+            env.environment_id.to_string(),
+        ),
+    ])
+}
+
+/// Labels selecting the pods of one process.
+///
+/// Deliberately excludes the revision. A Deployment's selector is immutable after
+/// creation, so naming the revision in it would make every deploy a delete and
+/// recreate instead of a rolling update — and would take the environment down in
+/// between.
+#[must_use]
+pub fn process_selector(env: &Environment, process: &Process) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            "ryokai.dev/environment".to_owned(),
+            env.environment_id.to_string(),
+        ),
+        (
+            "ryokai.dev/process".to_owned(),
+            process.process_type.clone(),
+        ),
+    ])
+}
+
+fn pod_labels(env: &Environment, process: &Process) -> BTreeMap<String, String> {
+    let mut labels = process_selector(env, process);
+    labels.extend(environment_labels(env));
+    // On the pod template only, which is what makes a new revision roll the pods.
+    labels.insert(
+        "ryokai.dev/revision".to_owned(),
+        env.revision_id.to_string(),
+    );
+    labels.insert(
+        "app.kubernetes.io/name".to_owned(),
+        process.process_type.clone(),
+    );
+    labels
+}
+
+fn meta(env: &Environment, name: &str) -> ObjectMeta {
+    ObjectMeta {
+        name: Some(name.to_owned()),
+        namespace: Some(naming::namespace(env.environment_id)),
+        labels: Some(environment_labels(env)),
+        ..ObjectMeta::default()
+    }
+}
+
+#[must_use]
+pub fn namespace(env: &Environment) -> Namespace {
+    let mut labels = environment_labels(env);
+
+    // Pod Security admission at its strictest: no privileged containers, no host
+    // namespaces, no host paths, must run as non-root. Buildpack images already
+    // satisfy this; one that does not is refused at admission rather than discovered
+    // in an incident.
+    for key in ["enforce", "audit", "warn"] {
+        labels.insert(
+            format!("pod-security.kubernetes.io/{key}"),
+            "restricted".to_owned(),
+        );
+    }
+    labels.insert(
+        "pod-security.kubernetes.io/enforce-version".to_owned(),
+        "latest".to_owned(),
+    );
+
+    Namespace {
+        metadata: ObjectMeta {
+            name: Some(naming::namespace(env.environment_id)),
+            labels: Some(labels),
+            ..ObjectMeta::default()
+        },
+        ..Namespace::default()
+    }
+}
+
+#[must_use]
+pub fn resource_quota(env: &Environment) -> ResourceQuota {
+    let total = env.processes.iter().fold(
+        sizes::Size {
+            memory_mi: 0,
+            cpu_milli: 0,
+        },
+        |acc, process| {
+            let size = sizes::resolve(&process.size);
+            let replicas = u32::try_from(process.replica_ceiling.max(1)).unwrap_or(1);
+            sizes::Size {
+                memory_mi: acc.memory_mi + size.memory_mi * replicas,
+                cpu_milli: acc.cpu_milli + size.cpu_milli * replicas,
+            }
+        },
+    );
+
+    let pods: i32 = env.processes.iter().map(|p| p.replica_ceiling.max(1)).sum();
+
+    ResourceQuota {
+        metadata: meta(env, "environment"),
+        spec: Some(ResourceQuotaSpec {
+            hard: Some(sizes::quota_for(total, pods)),
+            ..ResourceQuotaSpec::default()
+        }),
+        ..ResourceQuota::default()
+    }
+}
+
+/// Defaults and ceilings for any container in the namespace.
+///
+/// The quota bounds the namespace in total; this bounds one container. Without it a
+/// pod created with no limits at all is admitted and then competes with everything
+/// else on the node until the quota notices.
+#[must_use]
+pub fn limit_range(env: &Environment) -> LimitRange {
+    let largest = env
+        .processes
+        .iter()
+        .map(|p| sizes::resolve(&p.size))
+        .max_by_key(|s| s.memory_mi)
+        .unwrap_or(sizes::resolve("nano"));
+
+    let default = sizes::resolve("nano");
+
+    LimitRange {
+        metadata: meta(env, "container-defaults"),
+        spec: Some(LimitRangeSpec {
+            limits: vec![LimitRangeItem {
+                type_: "Container".to_owned(),
+                default: Some(quantities(default)),
+                default_request: Some(quantities(default)),
+                max: Some(quantities(largest)),
+                ..LimitRangeItem::default()
+            }],
+        }),
+    }
+}
+
+fn quantities(size: sizes::Size) -> BTreeMap<String, Quantity> {
+    BTreeMap::from([
+        ("cpu".to_owned(), Quantity(format!("{}m", size.cpu_milli))),
+        (
+            "memory".to_owned(),
+            Quantity(format!("{}Mi", size.memory_mi)),
+        ),
+    ])
+}
+
+/// The tenant boundary, as four policies.
+///
+/// Split rather than combined because Kubernetes unions permissive rules: a
+/// default-deny policy plus narrowly scoped allow policies reads as a list of exactly
+/// what is permitted, and each can be reasoned about on its own.
+#[must_use]
+pub fn network_policies(env: &Environment) -> Vec<NetworkPolicy> {
+    let all_pods = LabelSelector::default();
+
+    let deny_everything = NetworkPolicy {
+        metadata: meta(env, "default-deny"),
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(all_pods.clone()),
+            policy_types: Some(vec!["Ingress".to_owned(), "Egress".to_owned()]),
+            ..NetworkPolicySpec::default()
+        }),
+    };
+
+    let from_ingress_controller = NetworkPolicy {
+        metadata: meta(env, "allow-ingress-controller"),
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(all_pods.clone()),
+            policy_types: Some(vec!["Ingress".to_owned()]),
+            ingress: Some(vec![NetworkPolicyIngressRule {
+                from: Some(vec![NetworkPolicyPeer {
+                    namespace_selector: Some(LabelSelector {
+                        match_labels: Some(BTreeMap::from([(
+                            "kubernetes.io/metadata.name".to_owned(),
+                            INGRESS_NAMESPACE.to_owned(),
+                        )])),
+                        ..LabelSelector::default()
+                    }),
+                    ..NetworkPolicyPeer::default()
+                }]),
+                ports: Some(vec![NetworkPolicyPort {
+                    port: Some(IntOrString::Int(CONTAINER_PORT)),
+                    protocol: Some("TCP".to_owned()),
+                    ..NetworkPolicyPort::default()
+                }]),
+            }]),
+            ..NetworkPolicySpec::default()
+        }),
+    };
+
+    // DNS has to be allowed explicitly and before the internet rule below, because
+    // that rule excludes the private ranges the cluster's own DNS service lives in.
+    let to_dns = NetworkPolicy {
+        metadata: meta(env, "allow-dns"),
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(all_pods.clone()),
+            policy_types: Some(vec!["Egress".to_owned()]),
+            egress: Some(vec![NetworkPolicyEgressRule {
+                to: Some(vec![NetworkPolicyPeer {
+                    namespace_selector: Some(LabelSelector {
+                        match_labels: Some(BTreeMap::from([(
+                            "kubernetes.io/metadata.name".to_owned(),
+                            "kube-system".to_owned(),
+                        )])),
+                        ..LabelSelector::default()
+                    }),
+                    pod_selector: Some(LabelSelector {
+                        match_labels: Some(BTreeMap::from([(
+                            "k8s-app".to_owned(),
+                            "kube-dns".to_owned(),
+                        )])),
+                        ..LabelSelector::default()
+                    }),
+                    ..NetworkPolicyPeer::default()
+                }]),
+                ports: Some(vec![
+                    NetworkPolicyPort {
+                        port: Some(IntOrString::Int(53)),
+                        protocol: Some("UDP".to_owned()),
+                        ..NetworkPolicyPort::default()
+                    },
+                    NetworkPolicyPort {
+                        port: Some(IntOrString::Int(53)),
+                        protocol: Some("TCP".to_owned()),
+                        ..NetworkPolicyPort::default()
+                    },
+                ]),
+            }]),
+            ..NetworkPolicySpec::default()
+        }),
+    };
+
+    let to_internet = NetworkPolicy {
+        metadata: meta(env, "allow-internet"),
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(all_pods),
+            policy_types: Some(vec!["Egress".to_owned()]),
+            egress: Some(vec![NetworkPolicyEgressRule {
+                to: Some(vec![NetworkPolicyPeer {
+                    ip_block: Some(IPBlock {
+                        cidr: "0.0.0.0/0".to_owned(),
+                        except: Some(vec![
+                            // The cluster's own pods, services and nodes. Without
+                            // these a tenant could reach another tenant's pod IP
+                            // directly and bypass every namespace boundary above.
+                            "10.0.0.0/8".to_owned(),
+                            "172.16.0.0/12".to_owned(),
+                            "192.168.0.0/16".to_owned(),
+                            // The cloud metadata endpoint. Reachable, it hands any
+                            // tenant pod the node's own instance credentials — which
+                            // is the single worst thing on this list to leave open.
+                            "169.254.0.0/16".to_owned(),
+                        ]),
+                    }),
+                    ..NetworkPolicyPeer::default()
+                }]),
+                ports: None,
+            }]),
+            ..NetworkPolicySpec::default()
+        }),
+    };
+
+    vec![
+        deny_everything,
+        from_ingress_controller,
+        to_dns,
+        to_internet,
+    ]
+}
+
+/// The environment's variables, as a Secret.
+///
+/// This is the only place plaintext exists: the store decrypts the bundle, this
+/// writes it, and nothing reads it back. Returns None when there are no variables, so
+/// an empty Secret is not created and then mounted for no reason.
+#[must_use]
+pub fn secret(env: &Environment) -> Option<Secret> {
+    let values = env.env_vars.as_ref()?;
+    if values.is_empty() {
+        return None;
+    }
+
+    Some(Secret {
+        metadata: meta(env, naming::SECRET),
+        string_data: Some(values.clone()),
+        type_: Some("Opaque".to_owned()),
+        ..Secret::default()
+    })
+}
+
+#[must_use]
+pub fn deployment(env: &Environment, process: &Process) -> Deployment {
+    let size = sizes::resolve(&process.size);
+
+    let mut env_vars = vec![
+        // Injected rather than expected: an app has to be told where to listen, and
+        // PORT is the convention every buildpack already honours.
+        EnvVar {
+            name: "PORT".to_owned(),
+            value: Some(CONTAINER_PORT.to_string()),
+            ..EnvVar::default()
+        },
+        EnvVar {
+            name: "RYOKAI_ENVIRONMENT".to_owned(),
+            value: Some(env.environment_name.clone()),
+            ..EnvVar::default()
+        },
+        EnvVar {
+            name: "RYOKAI_REVISION".to_owned(),
+            value: Some(env.revision_version.to_string()),
+            ..EnvVar::default()
+        },
+    ];
+    env_vars.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let probe = (!env.health_check_path.is_empty()).then(|| Probe {
+        http_get: Some(HTTPGetAction {
+            path: Some(env.health_check_path.clone()),
+            port: IntOrString::Int(CONTAINER_PORT),
+            ..HTTPGetAction::default()
+        }),
+        initial_delay_seconds: Some(2),
+        period_seconds: Some(5),
+        timeout_seconds: Some(3),
+        failure_threshold: Some(3),
+        ..Probe::default()
+    });
+
+    let container = Container {
+        name: process.process_type.clone(),
+        image: Some(env.image_ref.clone()),
+        command: (!process.command.is_empty()).then(|| {
+            vec![
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                process.command.clone(),
+            ]
+        }),
+        ports: Some(vec![ContainerPort {
+            container_port: CONTAINER_PORT,
+            name: Some("http".to_owned()),
+            protocol: Some("TCP".to_owned()),
+            ..ContainerPort::default()
+        }]),
+        env: Some(env_vars),
+        env_from: env.env_vars.as_ref().map(|_| {
+            vec![EnvFromSource {
+                secret_ref: Some(SecretEnvSource {
+                    name: naming::SECRET.to_owned(),
+                    optional: Some(false),
+                }),
+                ..EnvFromSource::default()
+            }]
+        }),
+        resources: Some(size.requirements()),
+        // Only the web process is probed: a worker has no endpoint to ask, and a
+        // probe against one would kill it for failing to answer a question it was
+        // never given.
+        readiness_probe: if process.process_type == "web" {
+            probe.clone()
+        } else {
+            None
+        },
+        liveness_probe: None,
+        security_context: Some(SecurityContext {
+            allow_privilege_escalation: Some(false),
+            capabilities: Some(Capabilities {
+                drop: Some(vec!["ALL".to_owned()]),
+                add: None,
+            }),
+            privileged: Some(false),
+            ..SecurityContext::default()
+        }),
+        ..Container::default()
+    };
+
+    Deployment {
+        metadata: meta(env, &naming::deployment(&process.process_type)),
+        spec: Some(DeploymentSpec {
+            replicas: Some(env.initial_replicas(process)),
+            selector: LabelSelector {
+                match_labels: Some(process_selector(env, process)),
+                ..LabelSelector::default()
+            },
+            strategy: Some(DeploymentStrategy {
+                type_: Some("RollingUpdate".to_owned()),
+                rolling_update: Some(RollingUpdateDeployment {
+                    // Nothing goes away until the replacement is ready, which is what
+                    // makes a deploy with a failing probe keep serving the old one.
+                    max_unavailable: Some(IntOrString::Int(0)),
+                    max_surge: Some(IntOrString::Int(1)),
+                }),
+            }),
+            template: PodTemplateSpec {
+                metadata: Some(ObjectMeta {
+                    labels: Some(pod_labels(env, process)),
+                    ..ObjectMeta::default()
+                }),
+                spec: Some(PodSpec {
+                    containers: vec![container],
+                    node_selector: Some(BTreeMap::from([(
+                        TENANT_POOL_LABEL.to_owned(),
+                        TENANT_POOL.to_owned(),
+                    )])),
+                    // A tenant pod has no reason to talk to the Kubernetes API, so it
+                    // is not given a token that would let it try.
+                    automount_service_account_token: Some(false),
+                    security_context: Some(PodSecurityContext {
+                        run_as_non_root: Some(true),
+                        seccomp_profile: Some(SeccompProfile {
+                            type_: "RuntimeDefault".to_owned(),
+                            localhost_profile: None,
+                        }),
+                        ..PodSecurityContext::default()
+                    }),
+                    termination_grace_period_seconds: Some(30),
+                    ..PodSpec::default()
+                }),
+            },
+            ..DeploymentSpec::default()
+        }),
+        ..Deployment::default()
+    }
+}
+
+#[must_use]
+pub fn service(env: &Environment, web: &Process) -> Service {
+    Service {
+        metadata: meta(env, naming::SERVICE),
+        spec: Some(ServiceSpec {
+            selector: Some(process_selector(env, web)),
+            ports: Some(vec![ServicePort {
+                name: Some("http".to_owned()),
+                port: 80,
+                target_port: Some(IntOrString::Int(CONTAINER_PORT)),
+                protocol: Some("TCP".to_owned()),
+                ..ServicePort::default()
+            }]),
+            type_: Some("ClusterIP".to_owned()),
+            ..ServiceSpec::default()
+        }),
+        ..Service::default()
+    }
+}
+
+#[must_use]
+pub fn ingress(env: &Environment, base_domain: &str, ingress_class: &str) -> Ingress {
+    let host = naming::hostname(
+        &env.environment_name,
+        &env.project_slug,
+        &env.workspace_slug,
+        env.environment_id,
+        base_domain,
+    );
+
+    Ingress {
+        metadata: meta(env, naming::INGRESS),
+        spec: Some(IngressSpec {
+            ingress_class_name: Some(ingress_class.to_owned()),
+            // No `tls` block, deliberately. The wildcard certificate is the ingress
+            // controller's default, so nothing has to copy a private key into a
+            // tenant namespace to serve HTTPS.
+            rules: Some(vec![IngressRule {
+                host: Some(host),
+                http: Some(HTTPIngressRuleValue {
+                    paths: vec![HTTPIngressPath {
+                        path: Some("/".to_owned()),
+                        path_type: "Prefix".to_owned(),
+                        backend: IngressBackend {
+                            service: Some(IngressServiceBackend {
+                                name: naming::SERVICE.to_owned(),
+                                port: Some(ServiceBackendPort {
+                                    number: Some(80),
+                                    ..ServiceBackendPort::default()
+                                }),
+                            }),
+                            ..IngressBackend::default()
+                        },
+                    }],
+                }),
+            }]),
+            ..IngressSpec::default()
+        }),
+        ..Ingress::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn env() -> Environment {
+        Environment {
+            workspace_id: Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("uuid"),
+            workspace_slug: "ama-studio".to_owned(),
+            project_slug: "checkout".to_owned(),
+            environment_id: Uuid::parse_str("22222222-2222-4222-8222-222222222222").expect("uuid"),
+            environment_name: "production".to_owned(),
+            revision_id: Uuid::parse_str("33333333-3333-4333-8333-333333333333").expect("uuid"),
+            revision_version: 7,
+            image_ref: "registry.ryokai.test/ama/checkout@sha256:".to_owned() + &"a".repeat(64),
+            health_check_path: "/healthz".to_owned(),
+            sleep_eligible: false,
+            idle_threshold_seconds: 600,
+            processes: vec![
+                Process {
+                    process_type: "web".to_owned(),
+                    command: String::new(),
+                    size: "micro".to_owned(),
+                    replica_floor: 1,
+                    replica_ceiling: 3,
+                },
+                Process {
+                    process_type: "worker".to_owned(),
+                    command: "bundle exec sidekiq".to_owned(),
+                    size: "nano".to_owned(),
+                    replica_floor: 1,
+                    replica_ceiling: 1,
+                },
+            ],
+            env_vars: Some(BTreeMap::from([
+                ("DATABASE_URL".to_owned(), "postgres://…".to_owned()),
+                ("SECRET_KEY".to_owned(), "…".to_owned()),
+            ])),
+        }
+    }
+
+    fn web() -> Process {
+        env().web().expect("fixture has a web process").clone()
+    }
+
+    #[test]
+    fn namespace_enforces_restricted_pod_security() {
+        let labels = namespace(&env()).metadata.labels.expect("labels");
+
+        assert_eq!(
+            labels.get("pod-security.kubernetes.io/enforce"),
+            Some(&"restricted".to_owned())
+        );
+        // Audit and warn as well, so a workload that would be refused shows up in the
+        // logs even if enforcement were ever relaxed.
+        assert_eq!(
+            labels.get("pod-security.kubernetes.io/audit"),
+            Some(&"restricted".to_owned())
+        );
+        assert_eq!(
+            labels.get("pod-security.kubernetes.io/warn"),
+            Some(&"restricted".to_owned())
+        );
+    }
+
+    #[test]
+    fn namespace_is_named_from_the_environment_id() {
+        let name = namespace(&env()).metadata.name.expect("name");
+        assert_eq!(name, format!("ryokai-env-{}", env().environment_id));
+    }
+
+    // The single most consequential detail in this file. A Deployment's selector is
+    // immutable, so if it named the revision, every deploy would be a delete and
+    // recreate — taking the environment down between the two.
+    #[test]
+    fn deployment_selector_does_not_mention_the_revision() {
+        let deployment = deployment(&env(), &web());
+        let selector = deployment
+            .spec
+            .expect("spec")
+            .selector
+            .match_labels
+            .expect("match labels");
+
+        assert!(selector.contains_key("ryokai.dev/environment"));
+        assert!(selector.contains_key("ryokai.dev/process"));
+        assert!(
+            !selector.contains_key("ryokai.dev/revision"),
+            "the selector names the revision, which makes every deploy a recreate"
+        );
+    }
+
+    #[test]
+    fn pod_template_does_mention_the_revision() {
+        // Which is what rolls the pods when a new revision is activated.
+        let deployment = deployment(&env(), &web());
+        let labels = deployment
+            .spec
+            .expect("spec")
+            .template
+            .metadata
+            .expect("template metadata")
+            .labels
+            .expect("labels");
+
+        assert_eq!(
+            labels.get("ryokai.dev/revision"),
+            Some(&env().revision_id.to_string())
+        );
+    }
+
+    #[test]
+    fn pods_are_pinned_to_the_tenant_pool() {
+        let spec = deployment(&env(), &web())
+            .spec
+            .expect("spec")
+            .template
+            .spec
+            .expect("pod");
+
+        assert_eq!(
+            spec.node_selector
+                .expect("node selector")
+                .get(TENANT_POOL_LABEL),
+            Some(&TENANT_POOL.to_owned())
+        );
+    }
+
+    #[test]
+    fn pods_get_no_kubernetes_api_token() {
+        let spec = deployment(&env(), &web())
+            .spec
+            .expect("spec")
+            .template
+            .spec
+            .expect("pod");
+        assert_eq!(spec.automount_service_account_token, Some(false));
+    }
+
+    #[test]
+    fn containers_drop_every_capability_and_cannot_escalate() {
+        let spec = deployment(&env(), &web())
+            .spec
+            .expect("spec")
+            .template
+            .spec
+            .expect("pod");
+        let security = spec.containers[0]
+            .security_context
+            .clone()
+            .expect("security context");
+
+        assert_eq!(security.allow_privilege_escalation, Some(false));
+        assert_eq!(security.privileged, Some(false));
+        assert_eq!(
+            security.capabilities.expect("capabilities").drop,
+            Some(vec!["ALL".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_rolling_update_never_takes_the_last_pod_away_first() {
+        let strategy = deployment(&env(), &web())
+            .spec
+            .expect("spec")
+            .strategy
+            .expect("strategy")
+            .rolling_update
+            .expect("rolling update");
+
+        assert_eq!(strategy.max_unavailable, Some(IntOrString::Int(0)));
+        assert_eq!(strategy.max_surge, Some(IntOrString::Int(1)));
+    }
+
+    #[test]
+    fn only_the_web_process_is_probed() {
+        let web_deployment = deployment(&env(), &web());
+        let worker = env().processes[1].clone();
+        let worker_deployment = deployment(&env(), &worker);
+
+        let probe_of = |d: Deployment| {
+            d.spec.expect("spec").template.spec.expect("pod").containers[0]
+                .readiness_probe
+                .clone()
+        };
+
+        assert!(probe_of(web_deployment).is_some());
+        // A worker has no endpoint to ask, and probing one would kill it for failing
+        // to answer a question it was never given.
+        assert!(probe_of(worker_deployment).is_none());
+    }
+
+    #[test]
+    fn a_command_is_only_set_when_one_was_given() {
+        let web_container = deployment(&env(), &web())
+            .spec
+            .expect("spec")
+            .template
+            .spec
+            .expect("pod")
+            .containers[0]
+            .clone();
+        assert!(
+            web_container.command.is_none(),
+            "an empty command overrode the image's own"
+        );
+
+        let worker = env().processes[1].clone();
+        let worker_container = deployment(&env(), &worker)
+            .spec
+            .expect("spec")
+            .template
+            .spec
+            .expect("pod")
+            .containers[0]
+            .clone();
+        assert!(worker_container.command.is_some());
+    }
+
+    #[test]
+    fn the_port_is_injected_rather_than_assumed() {
+        let container = deployment(&env(), &web())
+            .spec
+            .expect("spec")
+            .template
+            .spec
+            .expect("pod")
+            .containers[0]
+            .clone();
+
+        let port = container
+            .env
+            .expect("env")
+            .into_iter()
+            .find(|v| v.name == "PORT")
+            .expect("PORT is injected");
+
+        assert_eq!(port.value, Some(CONTAINER_PORT.to_string()));
+        assert_eq!(
+            container.ports.expect("ports")[0].container_port,
+            CONTAINER_PORT
+        );
+    }
+
+    #[test]
+    fn network_policy_denies_everything_by_default() {
+        let policies = network_policies(&env());
+        let deny = policies
+            .iter()
+            .find(|p| p.metadata.name.as_deref() == Some("default-deny"))
+            .expect("a default-deny policy");
+
+        let spec = deny.spec.clone().expect("spec");
+        assert_eq!(
+            spec.policy_types,
+            Some(vec!["Ingress".to_owned(), "Egress".to_owned()])
+        );
+        // No rules at all: the allow policies are separate objects, so this one can
+        // be read as "nothing, unless something else says so".
+        assert!(spec.ingress.is_none());
+        assert!(spec.egress.is_none());
+    }
+
+    #[test]
+    fn egress_to_the_cloud_metadata_endpoint_is_blocked() {
+        let policies = network_policies(&env());
+        let internet = policies
+            .iter()
+            .find(|p| p.metadata.name.as_deref() == Some("allow-internet"))
+            .expect("an internet policy");
+
+        let except = internet.spec.clone().expect("spec").egress.expect("egress")[0]
+            .to
+            .clone()
+            .expect("peers")[0]
+            .ip_block
+            .clone()
+            .expect("ip block")
+            .except
+            .expect("exceptions");
+
+        // Reachable, this hands any tenant pod the node's own instance credentials.
+        assert!(except.contains(&"169.254.0.0/16".to_owned()));
+        // And the cluster's own ranges, or a tenant could reach another tenant's pod
+        // IP directly and walk around every namespace boundary.
+        assert!(except.contains(&"10.0.0.0/8".to_owned()));
+        assert!(except.contains(&"172.16.0.0/12".to_owned()));
+        assert!(except.contains(&"192.168.0.0/16".to_owned()));
+    }
+
+    #[test]
+    fn dns_is_allowed_explicitly() {
+        // It has to be: the internet rule excludes the private ranges the cluster's
+        // own DNS service lives in, so without this nothing would resolve.
+        let policies = network_policies(&env());
+        assert!(
+            policies
+                .iter()
+                .any(|p| p.metadata.name.as_deref() == Some("allow-dns")),
+            "no DNS egress policy"
+        );
+    }
+
+    #[test]
+    fn ingress_is_only_allowed_from_the_ingress_controller() {
+        let policies = network_policies(&env());
+        let allow = policies
+            .iter()
+            .find(|p| p.metadata.name.as_deref() == Some("allow-ingress-controller"))
+            .expect("an ingress policy");
+
+        let from = allow.spec.clone().expect("spec").ingress.expect("ingress")[0]
+            .from
+            .clone()
+            .expect("peers");
+
+        assert_eq!(from.len(), 1);
+        let namespaces = from[0]
+            .namespace_selector
+            .clone()
+            .expect("namespace selector")
+            .match_labels
+            .expect("labels");
+        assert_eq!(
+            namespaces.get("kubernetes.io/metadata.name"),
+            Some(&INGRESS_NAMESPACE.to_owned())
+        );
+    }
+
+    #[test]
+    fn no_secret_is_created_when_there_are_no_variables() {
+        let mut without = env();
+        without.env_vars = None;
+        assert!(secret(&without).is_none());
+
+        let mut empty = env();
+        empty.env_vars = Some(BTreeMap::new());
+        assert!(
+            secret(&empty).is_none(),
+            "an empty secret was created and mounted"
+        );
+    }
+
+    #[test]
+    fn the_secret_carries_the_variables() {
+        let secret = secret(&env()).expect("a secret");
+        let data = secret.string_data.expect("string data");
+
+        assert_eq!(data.len(), 2);
+        assert!(data.contains_key("DATABASE_URL"));
+    }
+
+    #[test]
+    fn ingress_names_no_tls_secret() {
+        let ingress = ingress(&env(), "ryokai.test", "traefik");
+        let spec = ingress.spec.expect("spec");
+
+        // The wildcard is the ingress controller's default certificate, so nothing
+        // copies a private key into a tenant namespace.
+        assert!(spec.tls.is_none());
+        assert_eq!(spec.ingress_class_name, Some("traefik".to_owned()));
+
+        let host = spec.rules.expect("rules")[0].host.clone().expect("host");
+        assert!(host.starts_with("production-checkout-ama-studio-"));
+        assert!(host.ends_with(".ryokai.test"));
+    }
+
+    #[test]
+    fn the_service_targets_the_container_port() {
+        let service = service(&env(), &web());
+        let port = service.spec.expect("spec").ports.expect("ports")[0].clone();
+
+        assert_eq!(port.port, 80);
+        assert_eq!(port.target_port, Some(IntOrString::Int(CONTAINER_PORT)));
+    }
+
+    #[test]
+    fn the_quota_covers_every_process_at_its_ceiling() {
+        let quota = resource_quota(&env())
+            .spec
+            .expect("spec")
+            .hard
+            .expect("hard limits");
+
+        // web at micro × 3 ceiling = 1536Mi, worker at nano × 1 = 256Mi, doubled for
+        // rolling-update headroom.
+        assert_eq!(
+            quota.get("requests.memory"),
+            Some(&Quantity("3584Mi".to_owned()))
+        );
+        assert_eq!(quota.get("pods"), Some(&Quantity("10".to_owned())));
+    }
+
+    #[test]
+    fn a_sleep_eligible_process_still_starts_once() {
+        let mut sleeping = env();
+        sleeping.sleep_eligible = true;
+        sleeping.processes[0].replica_floor = 0;
+
+        // Until the sleeper exists to own the decision, a floor of zero must not mean
+        // "deploy into permanent silence".
+        let replicas = sleeping.initial_replicas(&sleeping.processes[0]);
+        assert_eq!(replicas, 1);
+    }
+}
