@@ -242,16 +242,11 @@ async fn build(
 
     let jobs: Api<Job> = Api::namespaced(kube.clone(), job::NAMESPACE);
 
-    // A deployment retried by hand would otherwise collide with its own previous Job.
-    let _ = jobs
-        .delete(
-            &job_name,
-            &DeleteParams {
-                propagation_policy: Some(PropagationPolicy::Foreground),
-                ..DeleteParams::default()
-            },
-        )
-        .await;
+    // A deployment retried by hand collides with its own previous Job, so the old one
+    // is removed first — and waited for. Deletion is asynchronous: without the wait,
+    // create races it and fails with "already exists", which then looks like a
+    // platform fault rather than a retry.
+    remove_job(&jobs, &job_name).await?;
 
     jobs.create(&PostParams::default(), &job::build_job(&request))
         .await
@@ -319,6 +314,40 @@ async fn watch_build(
 
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
+}
+
+/// Deletes a Job if it exists, and waits until the API stops reporting it.
+async fn remove_job(jobs: &Api<Job>, name: &str) -> Result<()> {
+    // Foreground propagation so the pods go with it; an orphaned build pod would keep
+    // running, keep its slot in the quota, and keep writing to a log nobody reads.
+    let deleted = jobs
+        .delete(
+            name,
+            &DeleteParams {
+                propagation_policy: Some(PropagationPolicy::Foreground),
+                ..DeleteParams::default()
+            },
+        )
+        .await;
+
+    if deleted.is_err() {
+        // Almost always "not found", which is the normal case.
+        return Ok(());
+    }
+
+    for _ in 0..60 {
+        if jobs
+            .get_opt(name)
+            .await
+            .context("checking the old job")?
+            .is_none()
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    anyhow::bail!("the previous build job for this deployment is still being removed")
 }
 
 async fn wait_for_pod(pods: &Api<Pod>, selector: &str) -> Result<String> {
