@@ -21,7 +21,19 @@ function required(name: string): string {
   return value;
 }
 
-function signingKey(): Buffer {
+let cachedSigningKey: Buffer | null = null;
+
+/**
+ * The token signing key on its own.
+ *
+ * Separate from `env()` because token minting needs this and nothing else. Routing it
+ * through the whole-config accessor would make a missing REDIS_URL break JWT
+ * verification, and would make a unit test of the token code require a database URL
+ * it never uses.
+ */
+export function signingKey(): Buffer {
+  if (cachedSigningKey !== null) return cachedSigningKey;
+
   const raw = required("TOKEN_SIGNING_KEY");
   const key = Buffer.from(raw, "base64");
 
@@ -34,6 +46,7 @@ function signingKey(): Buffer {
     );
   }
 
+  cachedSigningKey = key;
   return key;
 }
 

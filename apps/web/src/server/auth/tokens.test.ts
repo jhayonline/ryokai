@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 
-// env() is lazy, so setting this before the first call is enough.
+// The only setting this code reads. Nothing here is set that another test file in
+// the same process might depend on: bun runs them together, and a placeholder
+// DATABASE_URL left in the environment is a database connection somebody else fails
+// to make.
 const KEY = Buffer.alloc(32, 7);
 process.env["TOKEN_SIGNING_KEY"] = KEY.toString("base64");
-process.env["DATABASE_URL"] = "postgresql://unused";
-process.env["REDIS_URL"] = "redis://unused";
-process.env["APP_ORIGIN"] = "http://localhost:3000";
 
 const { mintAccessToken, verifyAccessToken, newOpaqueToken, hashOpaqueToken } = await import(
   "./tokens.ts"

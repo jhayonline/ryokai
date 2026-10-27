@@ -9,7 +9,7 @@
  */
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { env } from "../env.ts";
+import { signingKey } from "../env.ts";
 
 const HEADER = { alg: "HS256", typ: "JWT" } as const;
 
@@ -36,7 +36,7 @@ const b64u = {
 };
 
 function sign(signingInput: string): Buffer {
-  return createHmac("sha256", env().TOKEN_SIGNING_KEY).update(signingInput).digest();
+  return createHmac("sha256", signingKey()).update(signingInput).digest();
 }
 
 export function mintAccessToken(userId: string, sessionId: string, now = new Date()): string {
