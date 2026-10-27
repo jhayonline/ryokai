@@ -1,0 +1,52 @@
+# The platform's own PostgreSQL, under CloudNativePG.
+#
+# The same operator will provision tenant databases in a later phase, which is the
+# reason to use it here rather than a bare StatefulSet: one operator, one backup and
+# restore story, and the upgrade from a shared database to a dedicated one becomes a
+# migration rather than a rebuild.
+#
+# One instance in development. On real capacity this is three, and the operator
+# handles failover; a single instance is honest about what a development cluster is
+# rather than pretending to be highly available.
+
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: ryokai-platform
+  namespace: ryokai-system
+spec:
+  instances: 1
+
+  bootstrap:
+    initdb:
+      database: ryokai
+      owner: ryokai
+
+  storage:
+    size: 2Gi
+
+  # Pinned to the control-plane pool, with the toleration that requires. Without the
+  # toleration the pod is simply unschedulable, since the control-plane node is
+  # tainted and the tenant node does not carry this label.
+  affinity:
+    nodeSelector:
+      ryokai.dev/pool: control-plane
+    tolerations:
+      - key: ryokai.dev/control-plane
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+
+  postgresql:
+    parameters:
+      # Modest on a development cluster. Real capacity gets real numbers, worked out
+      # against the node it runs on rather than copied from a blog post.
+      max_connections: "100"
+      shared_buffers: "128MB"

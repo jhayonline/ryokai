@@ -1,0 +1,15 @@
+# Where the platform's own services live.
+#
+# Separate from kube-system so Ryokai's components are distinguishable from
+# Kubernetes' own, and separate from every tenant namespace because nothing here is a
+# tenant. Platform workloads run on the control-plane pool: the whole point of the
+# node separation is that a customer's runaway process cannot starve the platform, and
+# that only holds if the platform is not sharing the tenant pool.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ryokai-system
+  labels:
+    app.kubernetes.io/part-of: ryokai
+    pod-security.kubernetes.io/enforce: baseline

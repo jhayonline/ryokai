@@ -70,6 +70,9 @@ options:
       - arg: --node-taint=ryokai.dev/control-plane=true:NoSchedule
         nodeFilters:
           - server:*
+      - arg: --node-label=ryokai.dev/pool=control-plane
+        nodeFilters:
+          - server:*
       - arg: --node-label=ryokai.dev/pool=tenant
         nodeFilters:
           - agent:*

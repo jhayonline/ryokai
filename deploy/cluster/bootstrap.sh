@@ -81,15 +81,36 @@ certs() {
   $K -n kube-system wait --for=condition=Ready certificate/ryokai-wildcard --timeout=3m
 }
 
+datastores() {
+  echo "==> CloudNativePG ${CLOUDNATIVE_PG_VERSION}"
+
+  # Applied server-side: the operator's manifest includes CRDs large enough to exceed
+  # the annotation limit a client-side apply uses to record the last applied config.
+  $K apply --server-side -f \
+    "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-${CLOUDNATIVE_PG_VERSION%.*}/releases/cnpg-${CLOUDNATIVE_PG_VERSION}.yaml"
+
+  $K -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=5m
+
+  echo "==> the platform's own datastores"
+  $K apply -f "$ROOT/deploy/cluster/manifests/20-platform.yaml"
+  $K apply -f "$ROOT/deploy/cluster/manifests/30-platform-postgres.yaml"
+  $K apply -f "$ROOT/deploy/cluster/manifests/40-platform-valkey.yaml"
+
+  $K -n ryokai-system rollout status deployment/valkey --timeout=5m
+  $K -n ryokai-system wait --for=condition=Ready cluster/ryokai-platform --timeout=10m
+}
+
 case "${1:-all}" in
   cilium) cilium ;;
   certs) certs ;;
+  datastores) datastores ;;
   all)
     cilium
     certs
+    datastores
     ;;
   *)
-    echo "usage: bootstrap.sh [all|cilium|certs]" >&2
+    echo "usage: bootstrap.sh [all|cilium|certs|datastores]" >&2
     exit 1
     ;;
 esac
