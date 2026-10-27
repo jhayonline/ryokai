@@ -173,7 +173,11 @@ impl Store {
                 "INSERT INTO replicas
                      (workspace_id, environment_id, revision_id, pod_uid, namespace,
                       pod_name, process_type, phase, node_name, last_seen_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7::process_type, $8::replica_phase, $9, now())
+                 -- Cast via text: given `$7::process_type` Postgres infers the
+                 -- parameter as the enum itself, and the driver refuses to send a
+                 -- Rust String as one. Going through text makes the inference `text`
+                 -- and the cast explicit.
+                 VALUES ($1, $2, $3, $4, $5, $6, $7::text::process_type, $8::text::replica_phase, $9, now())
                  ON CONFLICT (pod_uid) DO UPDATE SET
                      phase        = excluded.phase,
                      node_name    = excluded.node_name,
@@ -252,8 +256,8 @@ impl Store {
         self.client
             .execute(
                 "UPDATE environments
-                 SET status = $2::environment_status, updated_at = now()
-                 WHERE id = $1 AND status <> $2::environment_status",
+                 SET status = $2::text::environment_status, updated_at = now()
+                 WHERE id = $1 AND status <> $2::text::environment_status",
                 &[&environment_id, &status],
             )
             .await

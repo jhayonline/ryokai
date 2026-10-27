@@ -27,6 +27,14 @@ use tokio::signal::unix::{SignalKind, signal};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // rustls refuses to pick a cryptography backend for you when more than one could
+    // apply, and the failure is a panic on the first TLS handshake — which is the
+    // first call to the Kubernetes API, several seconds into a process that otherwise
+    // looked healthy. Chosen here, at startup, where a mistake is immediate.
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("a TLS backend was already installed"))?;
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

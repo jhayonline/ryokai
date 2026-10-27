@@ -38,6 +38,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 sha2 = "0.10"
 aes-gcm = "0.10"
+# A direct dependency so the TLS backend is a choice rather than whatever feature
+# unification happens to produce. See main() for why it is installed explicitly.
+rustls = { version = "0.23", features = ["ring"] }
 base64 = "0.22"
 
 [lints]
