@@ -54,11 +54,42 @@ cilium() {
   $K wait --for=condition=Ready nodes --all --timeout=3m
 }
 
+certs() {
+  echo "==> cert-manager ${CERT_MANAGER_VERSION}"
+
+  $H repo add jetstack https://charts.jetstack.io >/dev/null
+  $H repo update jetstack >/dev/null
+
+  $H upgrade --install cert-manager jetstack/cert-manager \
+    --version "$CERT_MANAGER_VERSION" \
+    --namespace cert-manager \
+    --create-namespace \
+    --set crds.enabled=true \
+    --set startupapicheck.enabled=false \
+    --wait --timeout 5m
+
+  echo "==> issuers and the wildcard certificate"
+
+  # Traefik's CRDs arrive with k3s's own helm job, which can still be running when the
+  # cluster first reports ready. The TLSStore below needs them.
+  $K wait --for=condition=Established crd/tlsstores.traefik.io --timeout=3m
+
+  $K apply -f "$ROOT/deploy/cluster/manifests/00-issuers.yaml"
+  $K -n cert-manager wait --for=condition=Ready certificate/ryokai-local-ca --timeout=3m
+
+  $K apply -f "$ROOT/deploy/cluster/manifests/10-wildcard-certificate.yaml"
+  $K -n kube-system wait --for=condition=Ready certificate/ryokai-wildcard --timeout=3m
+}
+
 case "${1:-all}" in
   cilium) cilium ;;
-  all) cilium ;;
+  certs) certs ;;
+  all)
+    cilium
+    certs
+    ;;
   *)
-    echo "usage: bootstrap.sh [all|cilium]" >&2
+    echo "usage: bootstrap.sh [all|cilium|certs]" >&2
     exit 1
     ;;
 esac

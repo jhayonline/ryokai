@@ -1,0 +1,44 @@
+# Certificate issuance.
+#
+# Two issuers, chained: a self-signed one that exists only to sign the local CA, and
+# the local CA that signs everything else. On real infrastructure the second is
+# replaced by an ACME issuer using DNS-01 — the objects that consume it do not change,
+# which is the point of putting the CA behind a ClusterIssuer rather than issuing
+# self-signed certificates directly.
+
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: ryokai-selfsigned
+spec:
+  selfSigned: {}
+
+---
+# The local certificate authority. Its private key stays in the cluster; the public
+# certificate is what a developer trusts when curling a tenant URL.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ryokai-local-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: Ryokai local CA
+  secretName: ryokai-local-ca
+  duration: 8760h # a year; this is a development CA
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: ryokai-selfsigned
+    kind: ClusterIssuer
+    group: cert-manager.io
+
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: ryokai-ca
+spec:
+  ca:
+    secretName: ryokai-local-ca

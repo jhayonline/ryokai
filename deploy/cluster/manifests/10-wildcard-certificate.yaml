@@ -1,0 +1,44 @@
+# The wildcard certificate every environment is served with.
+#
+# One certificate for *.ryokai.test rather than one per environment, for the reason
+# ARCHITECTURE.md §4 gives: an environment gets a working HTTPS URL the moment it is
+# deployed, with no certificate issuance in the critical path. On real infrastructure
+# the same wildcard comes from ACME DNS-01, where per-environment issuance would also
+# mean rate limits and a visible wait on every first deploy.
+#
+# It lives in kube-system because that is where Traefik runs, and a TLS secret has to
+# be in the serving component's namespace. Tenant Ingresses therefore declare no TLS
+# secret of their own — nothing copies a private key into a tenant namespace.
+
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ryokai-wildcard
+  namespace: kube-system
+spec:
+  secretName: ryokai-wildcard-tls
+  commonName: "*.ryokai.test"
+  dnsNames:
+    - "*.ryokai.test"
+    - "ryokai.test"
+  duration: 2160h
+  renewBefore: 360h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: ryokai-ca
+    kind: ClusterIssuer
+    group: cert-manager.io
+
+---
+# Makes the wildcard Traefik's default certificate, so an Ingress that names no secret
+# is still served over TLS.
+apiVersion: traefik.io/v1alpha1
+kind: TLSStore
+metadata:
+  name: default
+  namespace: kube-system
+spec:
+  defaultCertificate:
+    secretName: ryokai-wildcard-tls
