@@ -1,0 +1,92 @@
+# The cluster suite: Cilium enforcement, and a revision becoming a live URL.
+#
+# A separate workflow from ci.yml on purpose. It builds a Kubernetes cluster from
+# nothing and takes minutes rather than seconds, so it must not sit in the way of the
+# checks that answer in under one. It runs on main and on request.
+
+name: cluster
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/cluster/**"
+      - "workers/**"
+      - "db/migrations/**"
+      - ".github/workflows/cluster.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: cluster-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cluster:
+    name: cluster
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: ryokai
+          POSTGRES_PASSWORD: ryokai
+          POSTGRES_DB: ryokai
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U ryokai -d ryokai"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+
+    env:
+      DATABASE_URL_OWNER: postgresql://ryokai:ryokai@127.0.0.1:55432/ryokai
+      DATABASE_URL: postgresql://ryokai_app:ryokai@127.0.0.1:55432/ryokai
+      RYOKAI_CONDUCTOR_DATABASE_URL: postgresql://ryokai_conductor:ryokai@127.0.0.1:55432/ryokai
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: workers
+
+      - run: bun install --frozen-lockfile
+
+      - name: fetch the cluster toolchain
+        run: deploy/cluster/toolchain.sh
+
+      - name: apply migrations
+        run: bun run db:migrate
+
+      - name: build the controller
+        run: cargo build --manifest-path workers/Cargo.toml -p ryokai-conductor
+
+      # Includes Cilium and cert-manager. Nodes stay NotReady until Cilium is up,
+      # which is expected with flannel disabled.
+      - name: create the cluster
+        run: deploy/cluster/cluster.sh up
+
+      - name: show what is running
+        run: deploy/cluster/cluster.sh status
+
+      # First, because everything else is built on the assumption that it holds.
+      - name: network policy is enforced
+        run: bun test deploy/cluster/tests/network-policy.test.ts
+
+      - name: a revision becomes a live url
+        run: bun test deploy/cluster/tests/revision-to-url.test.ts
+
+      - name: controller logs on failure
+        if: failure()
+        run: |
+          .bin/kubectl --context k3d-ryokai get pods -A
+          .bin/kubectl --context k3d-ryokai -n kube-system logs -l k8s-app=cilium --tail=50 || true
+          .bin/kubectl --context k3d-ryokai get events -A --sort-by=.lastTimestamp | tail -40 || true
