@@ -7,7 +7,7 @@
  * and enum fields, and the error shape is ours.
  */
 
-import { ApiError } from "./guard.ts";
+import { ApiError } from "./errors.ts";
 
 export class Fields {
   private readonly problems: Record<string, string> = {};

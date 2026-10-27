@@ -13,17 +13,10 @@ import { verifyAccessToken } from "../auth/tokens.ts";
 import { unscoped } from "../db.ts";
 import { readAccessToken } from "./cookies.ts";
 import { originIsTrusted } from "./context.ts";
-import { failure, type ErrorCode, type FailureOptions } from "./responses.ts";
+import { ApiError } from "./errors.ts";
+import { failure } from "./responses.ts";
 
-export class ApiError extends Error {
-  constructor(
-    readonly code: ErrorCode,
-    readonly options: FailureOptions = {},
-  ) {
-    super(options.message ?? code);
-    this.name = "ApiError";
-  }
-}
+export { ApiError };
 
 export interface Principal {
   readonly userId: string;

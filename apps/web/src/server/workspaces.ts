@@ -9,7 +9,7 @@
 import type { MemberRole } from "@ryokai/contracts/generated";
 import { record } from "./audit.ts";
 import { scopedTransaction, unscoped, withScope, type Tx } from "./db.ts";
-import { ApiError } from "./http/guard.ts";
+import { ApiError } from "./http/errors.ts";
 import { atLeast } from "./auth/rbac.ts";
 import { expiresIn, newOpaqueToken, PASSWORD_RESET_TTL_SECONDS } from "./auth/tokens.ts";
 import { normaliseEmail } from "./auth/accounts.ts";
