@@ -79,6 +79,35 @@ export function redact(value: unknown): unknown {
   return value;
 }
 
+/**
+ * Records a user-level security event in every workspace that user belongs to.
+ *
+ * A password change or an email verification is not scoped to one workspace, but it
+ * is security-relevant to all of them: a maintainer reviewing their workspace's audit
+ * log should see that a member's credentials changed. Scope is re-established per
+ * entry because the insert policy compares against it.
+ */
+export async function recordAcrossUserWorkspaces(
+  tx: Tx,
+  rescope: (scope: { workspaceId?: string; userId?: string }) => Promise<void>,
+  userId: string,
+  entry: Omit<AuditEntry, "workspaceId" | "actorUserId">,
+): Promise<void> {
+  // The user scope has to be established before this read: `members` is under a
+  // policy that only exposes a user's own memberships, so an unscoped query here
+  // finds none and the event is silently never recorded.
+  await rescope({ userId });
+
+  const memberships = await tx<{ workspaceId: string }[]>`
+    SELECT workspace_id FROM members WHERE user_id = ${userId}
+  `;
+
+  for (const { workspaceId } of memberships) {
+    await rescope({ workspaceId, userId });
+    await record(tx, { ...entry, workspaceId, actorUserId: userId });
+  }
+}
+
 export async function record(tx: Tx, entry: AuditEntry): Promise<void> {
   await tx`
     INSERT INTO audit_log_entries
