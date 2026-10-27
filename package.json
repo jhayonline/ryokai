@@ -1,0 +1,27 @@
+{
+  "name": "ryokai",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "bun run --cwd apps/web dev",
+    "build": "bun run --filter '*' build",
+    "typecheck": "bun run --filter '*' typecheck",
+    "test": "bun test",
+    "generate": "bun run --cwd packages/contracts generate",
+    "generate:check": "bun run --cwd packages/contracts generate:check",
+    "db:migrate": "bun run db/migrate.ts",
+    "workers:build": "cargo build --manifest-path workers/Cargo.toml",
+    "workers:test": "cargo test --manifest-path workers/Cargo.toml"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.2",
+    "typescript": "^6.0.2"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  }
+}
