@@ -3,7 +3,7 @@ import { unscoped } from "@/server/db.ts";
 import { readJson, requireMember, requireTrustedOrigin, respond } from "@/server/http/guard.ts";
 import { created, ok, rateLimited } from "@/server/http/responses.ts";
 import { Fields } from "@/server/http/validate.ts";
-import { addedToWorkspaceEmail, deliver, invitationEmail } from "@/server/mail.ts";
+import { addedToWorkspaceEmail, deliverQuietly, invitationEmail } from "@/server/mail.ts";
 import { consume } from "@/server/rate-limit.ts";
 import { inviteMember, membersOf, workspaceBySlug } from "@/server/workspaces.ts";
 
@@ -49,7 +49,7 @@ export async function POST(request: Request, { params }: Params): Promise<Respon
     const limit = await consume("mutation", member.workspaceId);
     if (!limit.allowed) return rateLimited(limit.retryAfterSeconds);
 
-    const workspace = await workspaceBySlug(slug);
+    const workspace = await workspaceBySlug(slug, member.userId);
     const [actor] = await unscoped()<{ name: string }[]>`
       SELECT name FROM users WHERE id = ${member.userId}
     `;
@@ -65,7 +65,7 @@ export async function POST(request: Request, { params }: Params): Promise<Respon
 
     // Two different emails, because the two cases are genuinely different: one person
     // has to set a password before they have access, the other already does.
-    await deliver(
+    const emailDelivered = await deliverQuietly(
       result.setupToken === null
         ? addedToWorkspaceEmail(result.email, workspaceName, invitedBy)
         : invitationEmail(result.email, workspaceName, invitedBy, result.setupToken),
@@ -78,6 +78,7 @@ export async function POST(request: Request, { params }: Params): Promise<Respon
         role,
         pending: result.isNewAccount,
       },
+      invitationEmailSent: emailDelivered,
     });
   });
 }

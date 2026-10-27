@@ -2,7 +2,7 @@ import { requestPasswordReset } from "@/server/auth/verification.ts";
 import { readJson, requireTrustedOrigin, respond } from "@/server/http/guard.ts";
 import { noContent, rateLimited } from "@/server/http/responses.ts";
 import { Fields } from "@/server/http/validate.ts";
-import { deliver, passwordResetEmail } from "@/server/mail.ts";
+import { deliverQuietly, passwordResetEmail } from "@/server/mail.ts";
 import { consume } from "@/server/rate-limit.ts";
 
 /**
@@ -25,7 +25,7 @@ export async function POST(request: Request): Promise<Response> {
 
     const issued = await requestPasswordReset(email);
     if (issued !== null) {
-      await deliver(passwordResetEmail(email, issued.name, issued.token));
+      await deliverQuietly(passwordResetEmail(email, issued.name, issued.token));
     }
 
     return noContent();

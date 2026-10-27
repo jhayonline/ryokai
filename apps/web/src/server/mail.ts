@@ -1,14 +1,15 @@
 /**
  * Outbound email.
  *
- * STUB. There is no provider wired up yet: `deliver` writes the message to the
- * process log so verification and reset links are usable in development, and refuses
- * to pretend in production.
+ * STUB. No provider is wired up yet. `MAIL_TRANSPORT=log` writes the message to the
+ * process log, which is what makes verification and reset links usable in
+ * development. Any other value, or none, and `deliver` throws.
  *
- * It fails loudly rather than returning silently when unconfigured, because the
- * failure mode of a quiet no-op is a customer who cannot verify their address and a
- * platform that reports success — which looks like a working sign-up until someone
- * tries to use it.
+ * Gated on an explicit setting rather than on NODE_ENV: whether this deployment may
+ * fake email is a deployment decision, and a production build run locally is a normal
+ * thing to do. It fails loudly rather than returning silently because the failure mode
+ * of a quiet no-op is a customer who cannot verify their address and a platform that
+ * reports success.
  */
 
 import { env } from "./env.ts";
@@ -20,9 +21,10 @@ export interface Mail {
 }
 
 export async function deliver(mail: Mail): Promise<void> {
-  if (process.env.NODE_ENV === "production") {
+  if (process.env["MAIL_TRANSPORT"] !== "log") {
     throw new Error(
-      "No email provider is configured. Wire one up before serving production traffic.",
+      "No email provider is configured. Set MAIL_TRANSPORT=log for local development, " +
+        "or wire up a provider before serving production traffic.",
     );
   }
 
@@ -43,6 +45,30 @@ export async function deliver(mail: Mail): Promise<void> {
   );
 
   return Promise.resolve();
+}
+
+/**
+ * Delivers without letting a failure fail the request.
+ *
+ * Returns whether it got through. Used by every flow where the record is already
+ * committed before the message is sent — sign-up, invitation, password reset — because
+ * the alternative is a 500 for an operation that actually succeeded: an account that
+ * exists, with no session and no email, whose owner is told it failed and whose second
+ * attempt is refused as a duplicate.
+ *
+ * The caller reports delivery in its response so the dashboard can offer to resend.
+ */
+export async function deliverQuietly(mail: Mail): Promise<boolean> {
+  try {
+    await deliver(mail);
+    return true;
+  } catch (error) {
+    console.error(
+      `[mail] could not deliver "${mail.subject}" to ${mail.to}:`,
+      error instanceof Error ? error.message : error,
+    );
+    return false;
+  }
 }
 
 export function verificationEmail(to: string, name: string, token: string): Mail {

@@ -2,7 +2,7 @@ import { unscoped } from "@/server/db.ts";
 import { issueEmailVerification } from "@/server/auth/verification.ts";
 import { requirePrincipal, requireTrustedOrigin, respond } from "@/server/http/guard.ts";
 import { noContent, rateLimited } from "@/server/http/responses.ts";
-import { deliver, verificationEmail } from "@/server/mail.ts";
+import { deliverQuietly, verificationEmail } from "@/server/mail.ts";
 import { consume } from "@/server/rate-limit.ts";
 
 /**
@@ -28,7 +28,7 @@ export async function POST(request: Request): Promise<Response> {
         SELECT email, name FROM users WHERE id = ${principal.userId}
       `;
       if (user !== undefined) {
-        await deliver(verificationEmail(user.email, user.name, token));
+        await deliverQuietly(verificationEmail(user.email, user.name, token));
       }
     }
     return noContent();

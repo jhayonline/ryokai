@@ -6,7 +6,7 @@ import { setSessionCookies } from "@/server/http/cookies.ts";
 import { readJson, requireTrustedOrigin, respond } from "@/server/http/guard.ts";
 import { created, failure, rateLimited } from "@/server/http/responses.ts";
 import { Fields } from "@/server/http/validate.ts";
-import { deliver, verificationEmail } from "@/server/mail.ts";
+import { deliverQuietly, verificationEmail } from "@/server/mail.ts";
 import { consume } from "@/server/rate-limit.ts";
 
 export async function POST(request: Request): Promise<Response> {
@@ -41,7 +41,9 @@ export async function POST(request: Request): Promise<Response> {
 
     if (result.outcome === "email_taken") return failure("email_taken");
 
-    await deliver(verificationEmail(normaliseEmail(email), name, result.verificationToken));
+    const emailDelivered = await deliverQuietly(
+      verificationEmail(normaliseEmail(email), name, result.verificationToken),
+    );
 
     // Signed in immediately. The address is not verified yet, and the dashboard shows
     // that; blocking the first session until an email round-trip completes loses
@@ -52,6 +54,9 @@ export async function POST(request: Request): Promise<Response> {
     return created({
       user: { id: result.userId, email: normaliseEmail(email), name, emailVerified: false },
       workspace: { id: result.workspaceId, slug: result.workspaceSlug, name: workspaceName },
+      // False means the account is fine and the verification email is not: the
+      // dashboard offers to resend rather than reporting a failed sign-up.
+      verificationEmailSent: emailDelivered,
     });
   });
 }
