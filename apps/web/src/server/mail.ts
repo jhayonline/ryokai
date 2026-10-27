@@ -83,3 +83,39 @@ export function passwordResetEmail(to: string, name: string, token: string): Mai
     ].join("\n"),
   };
 }
+
+export function invitationEmail(
+  to: string,
+  workspaceName: string,
+  invitedBy: string,
+  token: string,
+): Mail {
+  const link = `${env().APP_ORIGIN}/accept-invitation?token=${encodeURIComponent(token)}`;
+
+  return {
+    to,
+    subject: `${invitedBy} invited you to ${workspaceName} on Ryokai`,
+    body: [
+      `${invitedBy} has invited you to the ${workspaceName} workspace on Ryokai.`,
+      "",
+      "Set a password to accept:",
+      "",
+      link,
+      "",
+      "The link is good for one hour. Until you use it you have no access to the",
+      "workspace, so an invitation sent to the wrong address grants nothing.",
+    ].join("\n"),
+  };
+}
+
+export function addedToWorkspaceEmail(to: string, workspaceName: string, invitedBy: string): Mail {
+  return {
+    to,
+    subject: `${invitedBy} added you to ${workspaceName} on Ryokai`,
+    body: [
+      `${invitedBy} has added you to the ${workspaceName} workspace on Ryokai.`,
+      "",
+      `It is already in your workspace list: ${env().APP_ORIGIN}`,
+    ].join("\n"),
+  };
+}
