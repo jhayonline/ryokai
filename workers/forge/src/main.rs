@@ -30,6 +30,14 @@ use tokio::signal::unix::{SignalKind, signal};
 /// How long to wait for the build pod to appear before giving up on it.
 const POD_APPEARANCE_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Longest log line kept.
+///
+/// Build tools emit single lines of several kilobytes — pip listing every version of
+/// a package it could not match is four thousand characters of one line. Stored
+/// whole, they bloat the table and make the log unreadable in a browser; truncated,
+/// the useful part is the beginning.
+const MAX_LINE_LENGTH: usize = 2000;
+
 #[tokio::main]
 async fn main() -> Result<()> {
     rustls::crypto::ring::default_provider()
@@ -77,6 +85,15 @@ async fn main() -> Result<()> {
 
                 // One deployment per tick. A builder that drained the queue in a loop
                 // would hold every slot in the quota and starve the other builders.
+                // Pushes become deployments before any are claimed, so a commit that
+                // arrived during the last build is picked up on this tick rather than
+                // the next one.
+                match store.process_git_events().await {
+                    Ok(queued) if queued > 0 => tracing::info!(queued, "queued from pushes"),
+                    Ok(_) => {}
+                    Err(error) => tracing::error!("could not process git events: {error:#}"),
+                }
+
                 if let Err(error) = take_one(&store, &kube, &registry, &config).await {
                     tracing::error!("build attempt failed: {error:#}");
                 }
@@ -385,9 +402,11 @@ impl LogWriter {
     async fn output(&mut self, store: &Store, message: &str) {
         // Redacted here, before it reaches the database, so the stored log never
         // contained the secret.
-        if let Some(redacted) = self.redactor.redact(message) {
-            self.write(store, "stdout", &redacted).await;
-        }
+        let Some(redacted) = self.redactor.redact(message) else {
+            return;
+        };
+
+        self.write(store, "stdout", &truncate(&redacted)).await;
     }
 
     async fn write(&mut self, store: &Store, stream: &str, message: &str) {
@@ -417,6 +436,16 @@ const fn framework_name(framework: Framework) -> &'static str {
 
 const fn builder_name(builder: Builder) -> &'static str {
     builder.as_str()
+}
+
+/// Keeps a log line to a readable length, saying so rather than cutting silently.
+fn truncate(line: &str) -> String {
+    if line.chars().count() <= MAX_LINE_LENGTH {
+        return line.to_owned();
+    }
+
+    let kept: String = line.chars().take(MAX_LINE_LENGTH).collect();
+    format!("{kept}… [line truncated]")
 }
 
 /// Failure reasons are one line. A wall of text in a status field is not read.

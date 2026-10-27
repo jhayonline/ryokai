@@ -212,6 +212,18 @@ fn laravel(repo: &Repository) -> Detection {
         .env("BP_PHP_WEB_DIR", "public")
         .note("Laravel detected. nginx serves public/ in front of php-fpm.");
 
+    if !repo.has("composer.lock") {
+        // The PHP buildpack runs `composer check-platform-reqs --lock`, which needs a
+        // lock file and produces a PHP stack trace without one. Said here because the
+        // Laravel skeleton gitignores composer.lock by default, so this is the first
+        // thing a new Laravel project hits — and a stack trace from inside composer's
+        // phar is not a message anyone can act on.
+        detection = detection.note(
+            "No composer.lock found. PHP builds need one committed: run `composer update` \
+             and commit the lock file.",
+        );
+    }
+
     if repo.has("package.json") {
         // The PHP buildpack does not run npm, so Vite or Mix assets are not built.
         // Said plainly, because the failure is a working site with no styling, which
@@ -503,6 +515,35 @@ mod tests {
         assert_eq!(
             detection.build_env.get("BP_PHP_SERVER"),
             Some(&"nginx".to_owned())
+        );
+    }
+
+    #[test]
+    fn laravel_without_a_lock_file_says_so_up_front() {
+        // The Laravel skeleton gitignores composer.lock, so this is the first thing a
+        // new Laravel project hits. Without the note, the failure is a stack trace
+        // from inside composer's phar.
+        let detection = detect(&repo(&["artisan", "composer.json"]));
+
+        assert!(
+            detection
+                .notes
+                .iter()
+                .any(|note| note.contains("composer.lock")),
+            "no note about the lock file: {:?}",
+            detection.notes
+        );
+    }
+
+    #[test]
+    fn laravel_with_a_lock_file_does_not_warn_about_it() {
+        let detection = detect(&repo(&["artisan", "composer.json", "composer.lock"]));
+
+        assert!(
+            !detection
+                .notes
+                .iter()
+                .any(|note| note.contains("composer.lock"))
         );
     }
 
