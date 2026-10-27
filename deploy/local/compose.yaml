@@ -1,0 +1,41 @@
+# Local development dependencies for Ryokai.
+#
+# Ports are deliberately non-default so this never collides with another project's
+# Postgres or Redis on the same machine.
+#
+#   docker compose -f deploy/local/compose.yaml up -d
+#   docker compose -f deploy/local/compose.yaml down        # keeps data
+#   docker compose -f deploy/local/compose.yaml down -v     # discards data
+
+name: ryokai-dev
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ryokai
+      POSTGRES_PASSWORD: ryokai
+      POSTGRES_DB: ryokai
+    ports:
+      - "55432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ryokai -d ryokai"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "56379:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
