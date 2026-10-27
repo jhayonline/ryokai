@@ -8,12 +8,16 @@
  *
  * Scope note: entities are added in the phase that first needs them, so this file
  * grows with the platform rather than describing tables nobody writes to yet.
- * Phase 1 covers tenancy, team, projects, environments and the audit log.
+ * Phase 1 covers tenancy, team, projects, environments and the audit log; phase 2
+ * adds what the Kubernetes controller reads and writes.
  */
 
 import {
   bigint,
+  bool,
+  bytes,
   enumRef,
+  int,
   jsonb,
   nullable,
   softDelete,
@@ -74,6 +78,40 @@ export const contract: Contract = {
         { value: "suspended", doc: "Stopped for zero balance or a spending limit. Data retained." },
         { value: "failed", doc: "Last deployment failed; the previous revision may still serve." },
         { value: "archived" },
+      ],
+    },
+    {
+      name: "ProcessType",
+      pgName: "process_type",
+      doc: "What a process in a runtime profile is for. Only a web process can be woken by a request, which is why only a web process is ever eligible to sleep.",
+      values: [
+        { value: "web", doc: "Serves HTTP through the platform edge." },
+        { value: "worker", doc: "Background work. No request exists to wake it, so it never sleeps." },
+        { value: "scheduler", doc: "Periodic work. Never sleeps." },
+      ],
+    },
+    {
+      name: "ProcessSize",
+      pgName: "process_size",
+      doc: "A named compute size. Named rather than numeric so pricing is a table in cedis per hour, and so changing what a size means is one migration rather than a reprice of every environment.",
+      values: [
+        { value: "nano", doc: "256 MB, 0.1 vCPU." },
+        { value: "micro", doc: "512 MB, 0.25 vCPU." },
+        { value: "small", doc: "1 GB, 0.5 vCPU." },
+        { value: "medium", doc: "2 GB, 1 vCPU." },
+        { value: "large", doc: "4 GB, 2 vCPU." },
+      ],
+    },
+    {
+      name: "ReplicaPhase",
+      pgName: "replica_phase",
+      doc: "Observed state of one pod, as the controller last saw it. Named for the platform rather than mirroring Kubernetes verbatim, so a change upstream does not become a change to the API.",
+      values: [
+        { value: "pending", doc: "Scheduled, not yet running." },
+        { value: "starting", doc: "Running but not yet passing its readiness probe." },
+        { value: "ready", doc: "Serving." },
+        { value: "unhealthy", doc: "Running and failing its probe." },
+        { value: "stopped", doc: "Gone. Kept for the usage it accrued." },
       ],
     },
   ],
@@ -176,8 +214,106 @@ export const contract: Contract = {
         text("branch", "The branch that deploys here."),
         text("root_directory", "Subdirectory to build from; empty string for the repository root."),
         text("region", "Where this environment runs. Set at creation, immutable."),
+        nullable(
+          uuid(
+            "active_revision_id",
+            "The revision currently meant to be serving. Null before the first deploy. Set by a deploy or a rollback; the controller makes the cluster match it.",
+          ),
+        ),
         ...timestamps(),
         softDelete(),
+      ],
+    },
+    {
+      name: "Artifact",
+      table: "artifacts",
+      doc: "A built container image. Referenced by digest, never by tag: a tag can be moved, and a revision that cannot be reproduced byte for byte is not a revision.",
+      fields: [
+        uuid("id"),
+        uuid("workspace_id"),
+        uuid("project_id"),
+        text("image_ref", "Fully qualified and digest-pinned: registry/namespace/name@sha256:…"),
+        text("image_digest", "The sha256:… digest on its own, for comparing two artifacts."),
+        nullable(text("source_commit", "The commit built, once builds exist. Null for an image supplied directly.")),
+        timestamp("created_at"),
+      ],
+    },
+    {
+      name: "RuntimeProfile",
+      table: "runtime_profiles",
+      doc: "The shape of a running application: its processes, how many, how big, and whether it may sleep. Immutable, so changing a size creates a new profile and a new revision — which is why resizing needs no rebuild.",
+      fields: [
+        uuid("id"),
+        uuid("workspace_id"),
+        text("health_check_path", "Path the readiness probe requests. Empty string means no HTTP probe."),
+        bool("sleep_eligible", "Whether the web process may be scaled to zero when idle."),
+        int("idle_threshold_seconds", "How long without a request before sleeping."),
+        timestamp("created_at"),
+      ],
+    },
+    {
+      name: "ProcessSpec",
+      table: "process_specs",
+      doc: "One process within a runtime profile. A separate table rather than JSON because the controller materialises one Kubernetes Deployment per row and the meter bills per row.",
+      fields: [
+        uuid("id"),
+        uuid("workspace_id"),
+        uuid("runtime_profile_id"),
+        enumRef("process_type", "ProcessType"),
+        text("command", "Overrides the image's own command. Empty string keeps it."),
+        enumRef("size", "ProcessSize"),
+        int("replica_floor", "Lowest replica count. Zero means the process may sleep."),
+        int("replica_ceiling", "Highest replica count autoscaling may reach."),
+        timestamp("created_at"),
+      ],
+    },
+    {
+      name: "SecretBundle",
+      table: "secret_bundles",
+      doc: "A versioned, encrypted set of environment variables. Decrypted exactly once, by the controller, when it writes the Kubernetes Secret — never returned in bulk by the API and never logged.",
+      fields: [
+        uuid("id"),
+        uuid("workspace_id"),
+        uuid("environment_id"),
+        int("version", "Increments per environment, so a revision names the exact set it shipped with."),
+        bytes("encrypted_values", "AES-256-GCM: nonce(12) || ciphertext || tag(16)."),
+        int("key_count", "How many variables are inside, so the dashboard can say so without decrypting."),
+        timestamp("created_at"),
+      ],
+    },
+    {
+      name: "Revision",
+      table: "revisions",
+      doc: "The immutable deployable unit: one artifact, one secret bundle, one runtime profile, numbered per environment. Rolling back is activating an earlier revision, which builds nothing. Kubernetes has no equivalent — a Deployment generation has no stable identity, no secret lineage and no human version number — so this table stays authoritative and the cluster is a projection of it.",
+      fields: [
+        uuid("id"),
+        uuid("workspace_id"),
+        uuid("environment_id"),
+        uuid("artifact_id"),
+        uuid("runtime_profile_id"),
+        nullable(uuid("secret_bundle_id", "Null when the environment has no variables set.")),
+        int("version", "Human-readable counter per environment: revision 7 of this environment."),
+        timestamp("created_at"),
+      ],
+    },
+    {
+      name: "Replica",
+      table: "replicas",
+      doc: "A pod that exists, as the controller observed it. Observed state, not desired: the controller writes Deployments and reads pods back, so nothing here is an instruction. Keyed on the pod UID, which is a better idempotency key than a name because a replacement pod reusing a name is a different pod.",
+      fields: [
+        uuid("id"),
+        uuid("workspace_id"),
+        uuid("environment_id"),
+        uuid("revision_id"),
+        text("pod_uid", "Kubernetes UID. Unique platform-wide."),
+        text("namespace"),
+        text("pod_name"),
+        enumRef("process_type", "ProcessType"),
+        enumRef("phase", "ReplicaPhase"),
+        nullable(text("node_name")),
+        timestamp("started_at"),
+        timestamp("last_seen_at", "Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed."),
+        nullable(timestamp("stopped_at")),
       ],
     },
     {

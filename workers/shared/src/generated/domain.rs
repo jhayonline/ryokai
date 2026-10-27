@@ -158,6 +158,108 @@ impl std::fmt::Display for EnvironmentStatus {
     }
 }
 
+/// What a process in a runtime profile is for. Only a web process can be woken by a request, which is why only a web process is ever eligible to sleep.
+/// - `web`: Serves HTTP through the platform edge.
+/// - `worker`: Background work. No request exists to wake it, so it never sleeps.
+/// - `scheduler`: Periodic work. Never sleeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessType {
+    Web,
+    Worker,
+    Scheduler,
+}
+
+impl ProcessType {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Worker => "worker",
+            Self::Scheduler => "scheduler",
+        }
+    }
+}
+
+impl std::fmt::Display for ProcessType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A named compute size. Named rather than numeric so pricing is a table in cedis per hour, and so changing what a size means is one migration rather than a reprice of every environment.
+/// - `nano`: 256 MB, 0.1 vCPU.
+/// - `micro`: 512 MB, 0.25 vCPU.
+/// - `small`: 1 GB, 0.5 vCPU.
+/// - `medium`: 2 GB, 1 vCPU.
+/// - `large`: 4 GB, 2 vCPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessSize {
+    Nano,
+    Micro,
+    Small,
+    Medium,
+    Large,
+}
+
+impl ProcessSize {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Nano => "nano",
+            Self::Micro => "micro",
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+}
+
+impl std::fmt::Display for ProcessSize {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Observed state of one pod, as the controller last saw it. Named for the platform rather than mirroring Kubernetes verbatim, so a change upstream does not become a change to the API.
+/// - `pending`: Scheduled, not yet running.
+/// - `starting`: Running but not yet passing its readiness probe.
+/// - `ready`: Serving.
+/// - `unhealthy`: Running and failing its probe.
+/// - `stopped`: Gone. Kept for the usage it accrued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplicaPhase {
+    Pending,
+    Starting,
+    Ready,
+    Unhealthy,
+    Stopped,
+}
+
+impl ReplicaPhase {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Starting => "starting",
+            Self::Ready => "ready",
+            Self::Unhealthy => "unhealthy",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+impl std::fmt::Display for ReplicaPhase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// The tenant. Owns the wallet, the team and the projects. Every tenant-scoped query is bounded by a workspace.
 ///
 /// Table: `workspaces`
@@ -320,6 +422,8 @@ pub struct Environment {
     pub root_directory: String,
     /// Where this environment runs. Set at creation, immutable.
     pub region: String,
+    /// The revision currently meant to be serving. Null before the first deploy. Set by a deploy or a rollback; the controller makes the cluster match it.
+    pub active_revision_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     /// Set when soft-deleted; excluded from every default query.
@@ -329,6 +433,150 @@ pub struct Environment {
 impl Environment {
     /// The Postgres table backing this entity.
     pub const TABLE: &'static str = "environments";
+}
+
+/// A built container image. Referenced by digest, never by tag: a tag can be moved, and a revision that cannot be reproduced byte for byte is not a revision.
+///
+/// Table: `artifacts`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Artifact {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub project_id: Uuid,
+    /// Fully qualified and digest-pinned: registry/namespace/name@sha256:…
+    pub image_ref: String,
+    /// The sha256:… digest on its own, for comparing two artifacts.
+    pub image_digest: String,
+    /// The commit built, once builds exist. Null for an image supplied directly.
+    pub source_commit: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl Artifact {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "artifacts";
+}
+
+/// The shape of a running application: its processes, how many, how big, and whether it may sleep. Immutable, so changing a size creates a new profile and a new revision — which is why resizing needs no rebuild.
+///
+/// Table: `runtime_profiles`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeProfile {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    /// Path the readiness probe requests. Empty string means no HTTP probe.
+    pub health_check_path: String,
+    /// Whether the web process may be scaled to zero when idle.
+    pub sleep_eligible: bool,
+    /// How long without a request before sleeping.
+    pub idle_threshold_seconds: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+impl RuntimeProfile {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "runtime_profiles";
+}
+
+/// One process within a runtime profile. A separate table rather than JSON because the controller materialises one Kubernetes Deployment per row and the meter bills per row.
+///
+/// Table: `process_specs`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessSpec {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub runtime_profile_id: Uuid,
+    pub process_type: ProcessType,
+    /// Overrides the image's own command. Empty string keeps it.
+    pub command: String,
+    pub size: ProcessSize,
+    /// Lowest replica count. Zero means the process may sleep.
+    pub replica_floor: i32,
+    /// Highest replica count autoscaling may reach.
+    pub replica_ceiling: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+impl ProcessSpec {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "process_specs";
+}
+
+/// A versioned, encrypted set of environment variables. Decrypted exactly once, by the controller, when it writes the Kubernetes Secret — never returned in bulk by the API and never logged.
+///
+/// Table: `secret_bundles`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretBundle {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub environment_id: Uuid,
+    /// Increments per environment, so a revision names the exact set it shipped with.
+    pub version: i32,
+    /// AES-256-GCM: nonce(12) || ciphertext || tag(16).
+    pub encrypted_values: String,
+    /// How many variables are inside, so the dashboard can say so without decrypting.
+    pub key_count: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+impl SecretBundle {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "secret_bundles";
+}
+
+/// The immutable deployable unit: one artifact, one secret bundle, one runtime profile, numbered per environment. Rolling back is activating an earlier revision, which builds nothing. Kubernetes has no equivalent — a Deployment generation has no stable identity, no secret lineage and no human version number — so this table stays authoritative and the cluster is a projection of it.
+///
+/// Table: `revisions`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Revision {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub environment_id: Uuid,
+    pub artifact_id: Uuid,
+    pub runtime_profile_id: Uuid,
+    /// Null when the environment has no variables set.
+    pub secret_bundle_id: Option<Uuid>,
+    /// Human-readable counter per environment: revision 7 of this environment.
+    pub version: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+impl Revision {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "revisions";
+}
+
+/// A pod that exists, as the controller observed it. Observed state, not desired: the controller writes Deployments and reads pods back, so nothing here is an instruction. Keyed on the pod UID, which is a better idempotency key than a name because a replacement pod reusing a name is a different pod.
+///
+/// Table: `replicas`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Replica {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub environment_id: Uuid,
+    pub revision_id: Uuid,
+    /// Kubernetes UID. Unique platform-wide.
+    pub pod_uid: String,
+    pub namespace: String,
+    pub pod_name: String,
+    pub process_type: ProcessType,
+    pub phase: ReplicaPhase,
+    pub node_name: Option<String>,
+    pub started_at: DateTime<Utc>,
+    /// Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed.
+    pub last_seen_at: DateTime<Utc>,
+    pub stopped_at: Option<DateTime<Utc>>,
+}
+
+impl Replica {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "replicas";
 }
 
 /// An immutable record of a privileged action. Append-only: no updated_at, no deletion. Written for every secret, domain, member, billing and deletion change, and relied on for support disputes.

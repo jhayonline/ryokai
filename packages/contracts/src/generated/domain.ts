@@ -46,6 +46,40 @@ export type EnvironmentStatus = (typeof ENVIRONMENT_STATUS)[number];
  */
 export const ENVIRONMENT_STATUS_DOC = ENVIRONMENT_STATUS;
 
+// What a process in a runtime profile is for. Only a web process can be woken by a request, which is why only a web process is ever eligible to sleep.
+export const PROCESS_TYPE = ["web", "worker", "scheduler"] as const;
+export type ProcessType = (typeof PROCESS_TYPE)[number];
+/**
+ * - `web` — Serves HTTP through the platform edge.
+ * - `worker` — Background work. No request exists to wake it, so it never sleeps.
+ * - `scheduler` — Periodic work. Never sleeps.
+ */
+export const PROCESS_TYPE_DOC = PROCESS_TYPE;
+
+// A named compute size. Named rather than numeric so pricing is a table in cedis per hour, and so changing what a size means is one migration rather than a reprice of every environment.
+export const PROCESS_SIZE = ["nano", "micro", "small", "medium", "large"] as const;
+export type ProcessSize = (typeof PROCESS_SIZE)[number];
+/**
+ * - `nano` — 256 MB, 0.1 vCPU.
+ * - `micro` — 512 MB, 0.25 vCPU.
+ * - `small` — 1 GB, 0.5 vCPU.
+ * - `medium` — 2 GB, 1 vCPU.
+ * - `large` — 4 GB, 2 vCPU.
+ */
+export const PROCESS_SIZE_DOC = PROCESS_SIZE;
+
+// Observed state of one pod, as the controller last saw it. Named for the platform rather than mirroring Kubernetes verbatim, so a change upstream does not become a change to the API.
+export const REPLICA_PHASE = ["pending", "starting", "ready", "unhealthy", "stopped"] as const;
+export type ReplicaPhase = (typeof REPLICA_PHASE)[number];
+/**
+ * - `pending` — Scheduled, not yet running.
+ * - `starting` — Running but not yet passing its readiness probe.
+ * - `ready` — Serving.
+ * - `unhealthy` — Running and failing its probe.
+ * - `stopped` — Gone. Kept for the usage it accrued.
+ */
+export const REPLICA_PHASE_DOC = REPLICA_PHASE;
+
 /**
  * The tenant. Owns the wallet, the team and the projects. Every tenant-scoped query is bounded by a workspace.
  * @table workspaces
@@ -169,10 +203,120 @@ export interface Environment {
   rootDirectory: string;
   /** Where this environment runs. Set at creation, immutable. */
   region: string;
+  /** The revision currently meant to be serving. Null before the first deploy. Set by a deploy or a rollback; the controller makes the cluster match it. */
+  activeRevisionId: string | null;
   createdAt: string;
   updatedAt: string;
   /** Set when soft-deleted; excluded from every default query. */
   deletedAt: string | null;
+}
+
+/**
+ * A built container image. Referenced by digest, never by tag: a tag can be moved, and a revision that cannot be reproduced byte for byte is not a revision.
+ * @table artifacts
+ */
+export interface Artifact {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  /** Fully qualified and digest-pinned: registry/namespace/name@sha256:… */
+  imageRef: string;
+  /** The sha256:… digest on its own, for comparing two artifacts. */
+  imageDigest: string;
+  /** The commit built, once builds exist. Null for an image supplied directly. */
+  sourceCommit: string | null;
+  createdAt: string;
+}
+
+/**
+ * The shape of a running application: its processes, how many, how big, and whether it may sleep. Immutable, so changing a size creates a new profile and a new revision — which is why resizing needs no rebuild.
+ * @table runtime_profiles
+ */
+export interface RuntimeProfile {
+  id: string;
+  workspaceId: string;
+  /** Path the readiness probe requests. Empty string means no HTTP probe. */
+  healthCheckPath: string;
+  /** Whether the web process may be scaled to zero when idle. */
+  sleepEligible: boolean;
+  /** How long without a request before sleeping. */
+  idleThresholdSeconds: number;
+  createdAt: string;
+}
+
+/**
+ * One process within a runtime profile. A separate table rather than JSON because the controller materialises one Kubernetes Deployment per row and the meter bills per row.
+ * @table process_specs
+ */
+export interface ProcessSpec {
+  id: string;
+  workspaceId: string;
+  runtimeProfileId: string;
+  processType: ProcessType;
+  /** Overrides the image's own command. Empty string keeps it. */
+  command: string;
+  size: ProcessSize;
+  /** Lowest replica count. Zero means the process may sleep. */
+  replicaFloor: number;
+  /** Highest replica count autoscaling may reach. */
+  replicaCeiling: number;
+  createdAt: string;
+}
+
+/**
+ * A versioned, encrypted set of environment variables. Decrypted exactly once, by the controller, when it writes the Kubernetes Secret — never returned in bulk by the API and never logged.
+ * @table secret_bundles
+ */
+export interface SecretBundle {
+  id: string;
+  workspaceId: string;
+  environmentId: string;
+  /** Increments per environment, so a revision names the exact set it shipped with. */
+  version: number;
+  /** AES-256-GCM: nonce(12) || ciphertext || tag(16). */
+  encryptedValues: string;
+  /** How many variables are inside, so the dashboard can say so without decrypting. */
+  keyCount: number;
+  createdAt: string;
+}
+
+/**
+ * The immutable deployable unit: one artifact, one secret bundle, one runtime profile, numbered per environment. Rolling back is activating an earlier revision, which builds nothing. Kubernetes has no equivalent — a Deployment generation has no stable identity, no secret lineage and no human version number — so this table stays authoritative and the cluster is a projection of it.
+ * @table revisions
+ */
+export interface Revision {
+  id: string;
+  workspaceId: string;
+  environmentId: string;
+  artifactId: string;
+  runtimeProfileId: string;
+  /** Null when the environment has no variables set. */
+  secretBundleId: string | null;
+  /** Human-readable counter per environment: revision 7 of this environment. */
+  version: number;
+  createdAt: string;
+}
+
+/**
+ * A pod that exists, as the controller observed it. Observed state, not desired: the controller writes Deployments and reads pods back, so nothing here is an instruction. Keyed on the pod UID, which is a better idempotency key than a name because a replacement pod reusing a name is a different pod.
+ * @table replicas
+ */
+export interface Replica {
+  id: string;
+  workspaceId: string;
+  environmentId: string;
+  revisionId: string;
+  /** Kubernetes UID. Unique platform-wide. */
+  podUid: string;
+  namespace: string;
+  podName: string;
+  processType: ProcessType;
+  phase: ReplicaPhase;
+  nodeName: string | null;
+  startedAt: string;
+  /** Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed. */
+  lastSeenAt: string;
+  stoppedAt: string | null;
 }
 
 /**
@@ -206,5 +350,11 @@ export const TABLES = {
   Project: "projects",
   GitSource: "git_sources",
   Environment: "environments",
+  Artifact: "artifacts",
+  RuntimeProfile: "runtime_profiles",
+  ProcessSpec: "process_specs",
+  SecretBundle: "secret_bundles",
+  Revision: "revisions",
+  Replica: "replicas",
   AuditLogEntry: "audit_log_entries",
 } as const;

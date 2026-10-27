@@ -58,6 +58,40 @@ Observed runtime state, written by the workers and read by the dashboard.
 | `failed` | Last deployment failed; the previous revision may still serve. |
 | `archived` | — |
 
+### `process_type`
+
+What a process in a runtime profile is for. Only a web process can be woken by a request, which is why only a web process is ever eligible to sleep.
+
+| Value | Meaning |
+| --- | --- |
+| `web` | Serves HTTP through the platform edge. |
+| `worker` | Background work. No request exists to wake it, so it never sleeps. |
+| `scheduler` | Periodic work. Never sleeps. |
+
+### `process_size`
+
+A named compute size. Named rather than numeric so pricing is a table in cedis per hour, and so changing what a size means is one migration rather than a reprice of every environment.
+
+| Value | Meaning |
+| --- | --- |
+| `nano` | 256 MB, 0.1 vCPU. |
+| `micro` | 512 MB, 0.25 vCPU. |
+| `small` | 1 GB, 0.5 vCPU. |
+| `medium` | 2 GB, 1 vCPU. |
+| `large` | 4 GB, 2 vCPU. |
+
+### `replica_phase`
+
+Observed state of one pod, as the controller last saw it. Named for the platform rather than mirroring Kubernetes verbatim, so a change upstream does not become a change to the API.
+
+| Value | Meaning |
+| --- | --- |
+| `pending` | Scheduled, not yet running. |
+| `starting` | Running but not yet passing its readiness probe. |
+| `ready` | Serving. |
+| `unhealthy` | Running and failing its probe. |
+| `stopped` | Gone. Kept for the usage it accrued. |
+
 ## Tables
 
 ### `workspaces`
@@ -164,9 +198,102 @@ A running copy of a project, and the unit that has a URL, secrets, a database an
 | `branch` | `text` | no | The branch that deploys here. |
 | `root_directory` | `text` | no | Subdirectory to build from; empty string for the repository root. |
 | `region` | `text` | no | Where this environment runs. Set at creation, immutable. |
+| `active_revision_id` | `uuid` | yes | The revision currently meant to be serving. Null before the first deploy. Set by a deploy or a rollback; the controller makes the cluster match it. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
 | `deleted_at` | `timestamptz` | yes | Set when soft-deleted; excluded from every default query. |
+
+### `artifacts`
+
+A built container image. Referenced by digest, never by tag: a tag can be moved, and a revision that cannot be reproduced byte for byte is not a revision.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `project_id` | `uuid` | no | — |
+| `image_ref` | `text` | no | Fully qualified and digest-pinned: registry/namespace/name@sha256:… |
+| `image_digest` | `text` | no | The sha256:… digest on its own, for comparing two artifacts. |
+| `source_commit` | `text` | yes | The commit built, once builds exist. Null for an image supplied directly. |
+| `created_at` | `timestamptz` | no | — |
+
+### `runtime_profiles`
+
+The shape of a running application: its processes, how many, how big, and whether it may sleep. Immutable, so changing a size creates a new profile and a new revision — which is why resizing needs no rebuild.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `health_check_path` | `text` | no | Path the readiness probe requests. Empty string means no HTTP probe. |
+| `sleep_eligible` | `boolean` | no | Whether the web process may be scaled to zero when idle. |
+| `idle_threshold_seconds` | `integer` | no | How long without a request before sleeping. |
+| `created_at` | `timestamptz` | no | — |
+
+### `process_specs`
+
+One process within a runtime profile. A separate table rather than JSON because the controller materialises one Kubernetes Deployment per row and the meter bills per row.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `runtime_profile_id` | `uuid` | no | — |
+| `process_type` | `process_type` | no | — |
+| `command` | `text` | no | Overrides the image's own command. Empty string keeps it. |
+| `size` | `process_size` | no | — |
+| `replica_floor` | `integer` | no | Lowest replica count. Zero means the process may sleep. |
+| `replica_ceiling` | `integer` | no | Highest replica count autoscaling may reach. |
+| `created_at` | `timestamptz` | no | — |
+
+### `secret_bundles`
+
+A versioned, encrypted set of environment variables. Decrypted exactly once, by the controller, when it writes the Kubernetes Secret — never returned in bulk by the API and never logged.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `environment_id` | `uuid` | no | — |
+| `version` | `integer` | no | Increments per environment, so a revision names the exact set it shipped with. |
+| `encrypted_values` | `bytea` | no | AES-256-GCM: nonce(12) || ciphertext || tag(16). |
+| `key_count` | `integer` | no | How many variables are inside, so the dashboard can say so without decrypting. |
+| `created_at` | `timestamptz` | no | — |
+
+### `revisions`
+
+The immutable deployable unit: one artifact, one secret bundle, one runtime profile, numbered per environment. Rolling back is activating an earlier revision, which builds nothing. Kubernetes has no equivalent — a Deployment generation has no stable identity, no secret lineage and no human version number — so this table stays authoritative and the cluster is a projection of it.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `environment_id` | `uuid` | no | — |
+| `artifact_id` | `uuid` | no | — |
+| `runtime_profile_id` | `uuid` | no | — |
+| `secret_bundle_id` | `uuid` | yes | Null when the environment has no variables set. |
+| `version` | `integer` | no | Human-readable counter per environment: revision 7 of this environment. |
+| `created_at` | `timestamptz` | no | — |
+
+### `replicas`
+
+A pod that exists, as the controller observed it. Observed state, not desired: the controller writes Deployments and reads pods back, so nothing here is an instruction. Keyed on the pod UID, which is a better idempotency key than a name because a replacement pod reusing a name is a different pod.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `environment_id` | `uuid` | no | — |
+| `revision_id` | `uuid` | no | — |
+| `pod_uid` | `text` | no | Kubernetes UID. Unique platform-wide. |
+| `namespace` | `text` | no | — |
+| `pod_name` | `text` | no | — |
+| `process_type` | `process_type` | no | — |
+| `phase` | `replica_phase` | no | — |
+| `node_name` | `text` | yes | — |
+| `started_at` | `timestamptz` | no | — |
+| `last_seen_at` | `timestamptz` | no | Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed. |
+| `stopped_at` | `timestamptz` | yes | — |
 
 ### `audit_log_entries`
 
