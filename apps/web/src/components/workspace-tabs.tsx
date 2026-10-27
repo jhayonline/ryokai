@@ -22,6 +22,7 @@ export function WorkspaceTabs({
 
   const tabs = [
     { href: `/${slug}`, label: "Projects", show: true },
+    { href: `/${slug}/deployments`, label: "Deployments", show: true },
     { href: `/${slug}/team`, label: "Team", show: showTeam },
     { href: `/${slug}/settings`, label: "Settings", show: showSettings },
   ].filter((tab) => tab.show);

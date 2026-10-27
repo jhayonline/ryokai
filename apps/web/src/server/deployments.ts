@@ -146,3 +146,84 @@ export async function queueDeployment(
     return { deploymentId: queued.id, superseded: superseded.count };
   });
 }
+
+export interface ProjectSummary {
+  readonly id: string;
+  readonly slug: string;
+  readonly name: string;
+  readonly repositoryFullName: string | null;
+  readonly environmentId: string | null;
+  readonly environmentName: string | null;
+  readonly branch: string | null;
+  readonly latestStatus: string | null;
+  readonly latestFramework: string | null;
+  readonly latestQueuedAt: Date | null;
+}
+
+/**
+ * The project list, with each one's production environment and latest deployment.
+ *
+ * One query rather than a list followed by a request per project: the dashboard's
+ * first screen should not get slower as somebody adds projects.
+ */
+export async function listProjects(
+  workspaceId: string,
+  userId: string,
+): Promise<ProjectSummary[]> {
+  return withScope({ workspaceId, userId }, (tx) =>
+    tx<ProjectSummary[]>`
+      SELECT p.id, p.slug, p.name,
+             gs.repository_full_name,
+             e.id   AS environment_id,
+             e.name AS environment_name,
+             e.branch,
+             latest.status::text    AS latest_status,
+             latest.framework::text AS latest_framework,
+             latest.queued_at       AS latest_queued_at
+      FROM projects p
+      LEFT JOIN git_sources gs ON gs.project_id = p.id
+      LEFT JOIN environments e
+             ON e.project_id = p.id AND e.kind = 'production' AND e.deleted_at IS NULL
+      LEFT JOIN LATERAL (
+        SELECT d.status, d.framework, d.queued_at
+        FROM deployments d
+        WHERE d.environment_id = e.id
+        ORDER BY d.queued_at DESC
+        LIMIT 1
+      ) AS latest ON true
+      WHERE p.workspace_id = ${workspaceId} AND p.deleted_at IS NULL
+      ORDER BY p.created_at DESC
+    `,
+  );
+}
+
+export interface DeploymentDetail extends DeploymentSummary {
+  readonly rootDirectory: string;
+  readonly artifactDigest: string | null;
+  readonly repositoryFullName: string | null;
+}
+
+export async function deployment(
+  workspaceId: string,
+  userId: string,
+  deploymentId: string,
+): Promise<DeploymentDetail | null> {
+  const [found] = await withScope({ workspaceId, userId }, (tx) =>
+    tx<DeploymentDetail[]>`
+      SELECT d.id, d.environment_id, e.name AS environment_name, p.slug AS project_slug,
+             d.status::text, d.trigger::text, d.framework::text, d.builder::text,
+             d.source_branch, d.source_commit, d.source_message, d.root_directory,
+             d.failure_reason, d.queued_at, d.started_at, d.finished_at,
+             a.image_digest AS artifact_digest,
+             gs.repository_full_name
+      FROM deployments d
+      JOIN environments e ON e.id = d.environment_id
+      JOIN projects     p ON p.id = e.project_id
+      LEFT JOIN git_sources gs ON gs.project_id = p.id
+      LEFT JOIN artifacts   a  ON a.id = d.artifact_id
+      WHERE d.id = ${deploymentId} AND d.workspace_id = ${workspaceId}
+    `,
+  );
+
+  return found ?? null;
+}
