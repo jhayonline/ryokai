@@ -36,3 +36,6 @@ coverage/
 # local state
 .cache/
 *.tsbuildinfo
+
+# rust
+workers/Cargo.lock
