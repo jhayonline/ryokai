@@ -1,0 +1,419 @@
+# Ryokai — Architecture
+
+**Status:** design. No implementation yet.
+**Date:** 2026-10-27
+
+A Ghana-focused, cloud-native application hosting platform. Connect GitHub, pick a repository, deploy. Usage-based billing in cedis, paid from a prepaid mobile-money wallet, with idle applications sleeping automatically so they cost nothing to run while nobody is using them.
+
+Companion document: [ROADMAP.md](./ROADMAP.md) — the phased build order.
+
+---
+
+## 1. Product shape
+
+Three commitments drive every decision below.
+
+**Deploying is one decision, not twenty.** The developer picks a repository. Ryokai works out the framework, the build, the start command, the port, the certificate and the domain. Configuration is available for the minority that needs it and absent for the majority that does not.
+
+**Cost is never a surprise.** Pricing is shown in cedis before the first deploy, metered continuously, visible live in the dashboard, and bounded by a spending limit the customer sets. The wallet is prepaid, so the ceiling on a bad month is the balance — not a bill that arrives afterwards.
+
+**It is operated locally.** Infrastructure runs on capacity Ryokai controls, reachable at Ghanaian latency, paid for in Ghanaian currency, supported in a Ghanaian timezone.
+
+### Stack
+
+| Layer | Technology |
+| --- | --- |
+| Marketing site, dashboard, HTTP API | Next.js, TypeScript |
+| Infrastructure workers | Rust |
+| Runtime | Kubernetes (k3s) |
+| Platform datastore | PostgreSQL |
+| Work distribution | Redis Streams |
+| Tenant databases | CloudNativePG (PostgreSQL), Valkey |
+| Edge | ingress + TLS via cert-manager, request activator for sleeping workloads |
+| Metrics / logs | VictoriaMetrics, Vector |
+
+---
+
+## 2. Domain model
+
+The vocabulary is deliberate; it is the vocabulary the API, the dashboard, the CLI and the database all use.
+
+```
+Workspace ─┬─ Member (role)
+           ├─ Wallet ── LedgerEntry
+           ├─ BudgetRule
+           └─ Project ──┬─ Environment ──┬─ Deployment ── Artifact
+                        │                 ├─ Revision ──┬─ SecretBundle
+                        │                 │             └─ RuntimeProfile
+                        │                 ├─ Replica (observed)
+                        │                 ├─ Hostname
+                        │                 ├─ Datastore
+                        │                 ├─ UsageTick
+                        │                 └─ SleepWindow
+                        └─ GitSource
+```
+
+**Workspace** — the tenant. Owns the wallet, the team and the projects. Billing, quotas and spending limits all attach here. Every query in the system is scoped by workspace; nothing is global.
+
+**Member** — a user's place in a workspace. Roles: `owner` (billing and deletion), `maintainer` (settings, secrets, domains), `engineer` (deploy, rollback, read secrets), `observer` (read-only, no secret values).
+
+**Project** — a connected repository. Holds the GitSource (GitHub App installation, repository ID, default branch) and the settings shared across environments: detected framework, root directory for monorepos, build overrides.
+
+**Environment** — a running copy of a project. `production` by default; `preview` environments can be created per pull request. The environment, not the project, is the unit that has a URL, secrets, a runtime profile, a database and a bill. This is the one structural choice worth stating plainly: putting the deployable unit one level below the repository is what makes preview environments, staging and promotion natural instead of bolted on later.
+
+**Deployment** — one attempt to make an environment run new code. Triggered by a push, a manual action or an API call. It is a state machine with a log: `queued → detecting → building → publishing → releasing → live`, or `failed` / `cancelled` at any step. A Deployment is the thing a developer watches.
+
+**Artifact** — the output of a successful build: an OCI image referenced by digest, never by tag. Digest pinning means a Revision is reproducible and a rollback is exact.
+
+**Revision** — the immutable deployable unit: one Artifact, one SecretBundle, one RuntimeProfile, numbered per environment. Rolling back is promoting an earlier Revision, which creates no new build. Separating Revision from Deployment is what makes "change an env var and restart" a one-second operation rather than a rebuild.
+
+**SecretBundle** — a versioned, encrypted collection of environment variables. Encrypted with AES-256-GCM under a per-workspace data key, which is itself wrapped by the platform root key. Values are decrypted exactly once, by the worker that writes the Kubernetes Secret. They are never returned in bulk by the API, never written to a log, and never visible to an `observer`.
+
+**RuntimeProfile** — the shape of the running application: process list (`web`, `worker`, `scheduler`), size per process, replica floor and ceiling, health check path, sleep eligibility and idle threshold.
+
+**Replica** — a record of a pod that actually exists, keyed by pod UID. Observed state, written by the controller from the cluster, never desired state written by the API. This is the join point for metering, log attribution and the dashboard's instance list.
+
+**Hostname** — a custom domain claim: hostname, verification token, verification state, certificate state.
+
+**Datastore** — a provisioned managed database or cache belonging to an environment, with its connection string injected as a secret.
+
+**UsageTick** — one minute of one billable resource, append-only.
+
+**SleepWindow** — a recorded sleep: when it started, when it ended, what woke it, how long the wake took.
+
+**LedgerEntry** — one movement of money in a wallet, append-only.
+
+### Sizes
+
+Process sizes are named, not numeric, so pricing can be stated as a table in cedis per hour:
+
+| Size | Memory | CPU |
+| --- | --- | --- |
+| `nano` | 256 MB | 0.1 vCPU |
+| `micro` | 512 MB | 0.25 vCPU |
+| `small` | 1 GB | 0.5 vCPU |
+| `medium` | 2 GB | 1 vCPU |
+| `large` | 4 GB | 2 vCPU |
+
+---
+
+## 3. Service topology
+
+```
+  ┌───────────────────────────────────────────────────────────┐
+  │ Next.js (TypeScript)                                      │
+  │   marketing · dashboard · REST API · GitHub App webhooks   │
+  │   auth · authorization · validation · wallet top-up flow   │
+  └──────────┬─────────────────────────────────┬──────────────┘
+             │ writes desired state            │ reads state
+             ▼                                 ▼
+  ┌───────────────────────────────────────────────────────────┐
+  │ PostgreSQL  (authoritative desired + observed state)      │
+  │ Redis Streams  (work handoff, consumer groups)            │
+  └──────────┬─────────────────────────────────▲──────────────┘
+             │ claims work                     │ records outcome
+             ▼                                 │
+  ┌──────────────────────────────────────────────────────────┐
+  │ Rust workers                                              │
+  │                                                           │
+  │  conductor  Revision → Kubernetes objects; reconcile       │
+  │  forge      source → build Job → Artifact by digest        │
+  │  warden     idle detection, sleep, wake, wake accounting   │
+  │  meter      pod lifetime + storage → UsageTick             │
+  │  treasury   UsageTick → LedgerEntry, limits, notifications │
+  │  relay      pod logs + metrics → storage, live tail        │
+  └──────────────────────────┬───────────────────────────────┘
+                             │ Kubernetes API
+                             ▼
+  ┌──────────────────────────────────────────────────────────┐
+  │ k3s                                                       │
+  │  namespace per environment · quota · default-deny network  │
+  │  ingress + activator · build Jobs · registry · datastores  │
+  └──────────────────────────────────────────────────────────┘
+```
+
+### Why the tiers split where they do
+
+**The web tier never holds cluster credentials.** Next.js writes desired state to PostgreSQL and publishes to a Redis stream. It cannot create a pod, read a Secret or touch a namespace. A dashboard vulnerability therefore cannot become a cluster compromise — the blast radius of the internet-facing tier is one database role.
+
+**Rust owns anything with a loop or a clock.** Reconciliation, metering, sleep decisions and log shipping run for weeks, hold Kubernetes watch connections, and must not pause unpredictably. They are also the processes where a mistake is expensive: a metering bug bills the wrong customer, a reconcile bug stops a running application.
+
+**PostgreSQL is authoritative; Kubernetes is a projection.** The controller's job is to make the cluster match the database, and to write back what it observes. This ordering means the controller is restartable with no state of its own, and rollback semantics are exact because they are a database operation.
+
+**One exception, decided up front:** live log tailing and live build output are long-lived streaming connections, which is the one workload Next.js handles poorly. `relay` exposes its own SSE endpoint on a separate subdomain and the browser connects to it directly, authenticated by a short-lived scoped token minted by the API. Streaming logs through Next.js route handlers works in development and disappoints in production.
+
+### Work handoff
+
+Redis Streams with consumer groups, not a plain list: each worker type is a consumer group, delivery is at-least-once with explicit acknowledgement, and a message not acknowledged within its visibility window is reclaimed by another consumer. Every handler is written to be idempotent, because at-least-once delivery means every handler will eventually run twice.
+
+Streams are intent only (`deployment.requested`, `revision.promoted`, `environment.wake`). They carry IDs, never state. The state is in PostgreSQL, and the worker reads it after claiming the message. A replayed message therefore cannot act on stale data.
+
+---
+
+## 4. The deploy path
+
+What happens between "Deploy" and a live URL.
+
+**1. Connect.** A GitHub App installation, not an OAuth token. The App grants per-repository access the customer controls, survives the connecting user leaving the workspace, and provides webhooks and short-lived installation tokens. OAuth-only access is a long-lived credential for every repo a user can see; it is the wrong tool here.
+
+**2. Select.** Repositories come from the installation. The developer picks one, picks a branch, and optionally a root directory for monorepos.
+
+**3. Detect.** `forge` shallow-clones and inspects. Detection is ordered and explicit, never guessed:
+
+| Signal | Framework | Build | Start |
+| --- | --- | --- | --- |
+| `next.config.*` | Next.js | `next build` | `next start`, or static export if configured |
+| `nuxt.config.*` | Nuxt | `nuxt build` | `nuxt start` |
+| `artisan` + `composer.json` | Laravel | `composer install`, `npm run build` if present | php-fpm + nginx |
+| `manage.py` | Django | `pip install`, `collectstatic` | gunicorn |
+| `config/application.rb` | Rails | `bundle install`, `assets:precompile` | puma |
+| `go.mod` | Go | `go build` | the built binary |
+| `package.json` with a `start` script | generic Node | `npm ci`, `npm run build` if present | `npm start` |
+| `index.html`, no server signal | static site | optional build | served by the edge, no pod, no compute charge |
+| `Dockerfile` | explicit | the Dockerfile | its `CMD` |
+
+Detection results are shown before the first deploy and are editable. A `Dockerfile` always wins, because a developer who wrote one has already made the decision.
+
+Static sites deserve the explicit row: they need no pod at all, so they cost nothing to run and never cold-start. For a market where many first projects are static, this matters more than it looks.
+
+**4. Build.** A Kubernetes Job in an isolated build namespace, using Cloud Native Buildpacks for detected frameworks and BuildKit for Dockerfiles. The Job gets no cluster API access, a CPU and memory ceiling, a hard timeout, and a layer cache keyed on the lockfile hash. Output is pushed to the internal registry and pinned by digest.
+
+Build logs stream to `relay` line by line as they are produced. Secret scanning runs on the stream before anything is persisted, so a customer's accidentally-committed credential is redacted rather than archived.
+
+**5. Release.** A Revision is created from the Artifact, the current SecretBundle and the RuntimeProfile. `conductor` materialises it: namespace, Secret, Deployment per process type, Service, Ingress, HorizontalPodAutoscaler, PodDisruptionBudget.
+
+**6. Route.** Every environment gets `<environment>-<project>-<workspace>.ryokai.app` immediately, with a wildcard certificate so there is no per-deploy certificate wait. Custom hostnames are verified by DNS TXT record, then issued a certificate by cert-manager via ACME DNS-01. The dashboard shows the exact records to add, with instructions written for the registrars Ghanaian customers actually use.
+
+**7. Health and cut over.** A readiness probe on the configured path decides when new pods take traffic. Old pods drain, then stop. A readiness failure rolls back automatically, keeps the previous Revision live, and surfaces the failing probe output — not a generic error.
+
+---
+
+## 5. Isolation
+
+Multi-tenancy is the security boundary that matters most, and it is enforced in three independent layers so that a mistake in one does not expose a tenant.
+
+**Data layer.** Every table carrying tenant data has a `workspace_id`. Row-level security is enabled with a policy keyed on a session variable set per request, so a query that forgets its `WHERE` clause returns nothing rather than everything. The application's database role has no `BYPASSRLS`. Tests assert the policy, because an RLS policy that is defined but not enforced is worse than none.
+
+**Cluster layer.**
+
+| Mechanism | Setting |
+| --- | --- |
+| Namespace | One per environment, named from the environment UUID so renames are not migrations |
+| ResourceQuota | Memory, CPU, pod count, PVC count and total storage, from the RuntimeProfile |
+| LimitRange | Defaults and maxima, so a container without explicit limits cannot be unbounded |
+| NetworkPolicy | **Default-deny ingress and egress.** Allowed: ingress from the ingress controller; egress to DNS, to the public internet, and to that environment's own datastores. Denied: all cross-namespace traffic, the Kubernetes API, node IPs, and the cloud metadata endpoint |
+| PodSecurity admission | `restricted` on every tenant namespace: non-root, no privilege escalation, no host namespaces, no host paths, seccomp `RuntimeDefault` |
+| ServiceAccount | No role bindings, token automounting disabled. A tenant pod has no reason to reach the Kubernetes API |
+
+**Two things that are easy to get wrong and silent when wrong:**
+
+k3s ships flannel, which **does not enforce NetworkPolicy**. The objects apply successfully and do nothing. Install with `--flannel-backend=none --disable-network-policy` and run Cilium. Then verify enforcement with a real cross-namespace connection attempt, and keep that test in CI forever.
+
+The cloud metadata endpoint (`169.254.169.254`) must be blocked in egress policy. Reachable, it hands any tenant pod the node's instance credentials.
+
+**Kernel layer.** Buildpack-produced images are generated from known builders, so a shared kernel is a defensible boundary for v1. The moment Ryokai accepts arbitrary customer-supplied container images on shared nodes, that stops being true: add gVisor as the runtime class for untrusted workloads, or schedule them onto dedicated nodes. Decide this before the feature ships, not after.
+
+---
+
+## 6. Scale-to-zero
+
+The most distinctive feature and the one most likely to be judged on a single number: how long the first request after idle takes.
+
+### Mechanism
+
+Three parts, and the hard one is the middle:
+
+1. **Idle detection** — no request for the environment's idle threshold, default 10 minutes.
+2. **Request holding** — something at the edge that accepts a request for a sleeping environment, holds the connection open, triggers a wake, waits for readiness, and forwards. Without this, scale-to-zero means the first visitor gets a 502, which is a bug, not a feature.
+3. **Accounting** — compute billing stops at sleep and resumes at wake, and the ledger can prove it.
+
+| Option | Verdict |
+| --- | --- |
+| **KEDA HTTP add-on** | Its interceptor already holds requests and scales a Deployment 0→1, and its scaler already tracks request-based idleness. Works on plain Deployments, so the Revision model is untouched. **Recommended for v1.** |
+| **Knative Serving** | Native scale-to-zero with a mature activator, but it replaces Deployments with its own Revision concept — which duplicates and fights the Revision model that is this platform's core abstraction — and it is a large control plane for a small cluster. Rejected. |
+| **Own activator in Rust** | Maximum control, and it is where this eventually wants to go: the activator is the natural owner of wake latency measurement and sleep accounting. But connection holding under concurrent load, thundering-herd suppression when many requests arrive at once, and timeout semantics are the genuinely difficult parts. Writing them while also standing up Kubernetes is how this phase slips. v2. |
+
+The split for v1: KEDA owns the mechanism, `warden` owns the policy. `warden` decides eligibility, sets thresholds, records every `SleepWindow`, measures wake latency, and tells `meter` when compute billing stops and starts. Keeping policy in Rust means replacing KEDA later is a component swap, not an architecture change.
+
+### Eligibility
+
+"Eligible applications" needs a written rule, shown in the dashboard before deploy:
+
+- **Eligible:** stateless `web` processes receiving traffic through the platform edge.
+- **Not eligible:** `worker` and `scheduler` processes — no request exists to wake them; environments holding long-lived connections (WebSocket, SSE, queue consumers); environments with a replica floor above zero; anything on a reserved-capacity plan.
+- **Never sleeps, never charged for compute:** static sites. No pod to sleep.
+
+### Cold start, honestly
+
+A wake is: scale the Deployment, schedule the pod, pull the image if it is not cached on the node, boot the runtime, pass readiness. Realistically **1–8 seconds**, dominated by image pull and runtime boot. A JVM or Rails application sits at the slow end; a Go binary at the fast end.
+
+Mitigations worth building rather than promising around: keep the last Artifact's layers cached on the node after sleep so a wake is not a registry pull; pre-pull on deploy; set readiness probes that are accurate rather than optimistic. Then publish the measured p50 and p95 per framework and keep them current. An **always-warm** option — a replica floor of one, priced accordingly — is both an honest upsell and the correct answer for anyone who finds cold starts unacceptable.
+
+Every wake writes its latency to the `SleepWindow`. When a customer says "it was slow once," there is a record.
+
+---
+
+## 7. Billing
+
+### Metering
+
+One `UsageTick` per billable resource per minute, append-only, unique on `(subject_id, resource, minute_start)`. A meter that restarts and re-reads a minute cannot double-bill, which is the only idempotency property that matters here.
+
+Each tick carries the resource shape and the rate applied **at the time of accrual**, not a foreign key to a rate table. Rates change; history must not.
+
+Billable resources:
+
+| Resource | Charged | While asleep |
+| --- | --- | --- |
+| Process compute (per size, per minute) | while a replica is running | **not charged** |
+| Persistent volume (per GB-month, prorated) | always | charged |
+| Managed database (per size, per minute) | while provisioned | charged |
+| Egress bandwidth (per GB) | on use | n/a |
+| Build minutes | while a build Job runs | n/a |
+| Reserved capacity / always-warm | always | charged |
+| Static hosting | storage + egress only | no compute |
+
+Minute resolution is the deliberate choice: it is finer than any sleep threshold a customer can observe, and it keeps row volume manageable. Per-second accrual would be defensible and is not worth the cost at this scale.
+
+### Wallet
+
+A prepaid balance plus an append-only ledger, in **pesewas as integers**. No floating point anywhere in the money path, ever.
+
+LedgerEntry kinds: `topup` (with provider reference), `usage_debit` (referencing the accrual window it settles), `adjustment` (support credit, with actor and reason, mirrored to the audit log), `refund`, `reversal`.
+
+The invariant: **balance equals the sum of the ledger.** A scheduled reconciliation recomputes it and alerts on drift rather than trusting the cached total. A wallet whose balance has silently diverged from its history cannot be explained to a customer, and is the one class of bug that destroys trust in a prepaid product permanently.
+
+`treasury` rolls accrued ticks into debits on a short cycle. The dashboard's live figure is **balance − accrued-not-yet-debited**, which is both honest and cheap to compute.
+
+### Limits and the zero-balance path
+
+Enforcement lives in `treasury`, not the API, because it must happen whether or not anyone is logged in.
+
+| Condition | Action |
+| --- | --- |
+| Projected balance crosses the low threshold | Notify by email **and SMS**. SMS is not optional in this market. Throttled per workspace so a draining wallet does not message hourly |
+| Burn rate implies depletion within 48 hours | Notify with a projected date and the top-up link |
+| BudgetRule reached | Apply the customer's declared action: notify only, or stop compute. Default to notify-and-stop, chosen explicitly when the rule is created |
+| Balance reaches zero | Scale compute to zero, mark the environment suspended. **Volumes, databases, images, secrets and configuration are retained** |
+| Suspended for 14 days | Warn on a schedule with explicit dates |
+| Suspended for 30 days | Final notice, then storage reclamation |
+
+Never delete a customer's data on a first payment lapse. Mobile money balances run dry for ordinary reasons, and instant deletion converts a recoverable support interaction into a permanent loss of a customer.
+
+**The interaction worth designing for now:** persistent storage keeps charging while compute sleeps, so a sleeping environment can drain a wallet to zero with no traffic at all. That path must be explicit in the pricing disclosure and in the notification copy, or it will be received as a hidden charge.
+
+### Disclosure before deploy
+
+A real screen, not a link to a pricing page. Before the first deploy of an environment: the hourly and projected monthly cost of the selected sizes, **which components continue charging while asleep**, the estimated cost of the build itself, and how many days the current balance funds at that burn rate.
+
+### Mobile money
+
+Top-ups via MTN MoMo, Telecel Cash and AT Money, plus card for diaspora and corporate customers.
+
+**Integrate through an aggregator** — Paystack or Hubtel — and present the three networks as channels, behind one internal `PaymentProvider` interface so a second aggregator is configuration rather than a rewrite. One integration, one webhook format, one reconciliation flow, one set of credentials, and no direct commercial relationship with three telcos to negotiate and maintain. Direct telco integration is a decision to make later, from revenue data, not from the start.
+
+It also keeps Ryokai out of regulated territory: collecting through a licensed aggregator avoids becoming a payment service provider in the eyes of the Bank of Ghana. Confirm the current transaction levies and charges on MoMo at the time of building, and show them in the top-up flow — a customer who tops up ₵50 and sees ₵50 credited while their phone says something else will open a ticket.
+
+Non-negotiables:
+
+- **Verify webhook signatures before trusting any payload.** An unverified top-up webhook is a free-money endpoint for anyone who finds the URL. This is the most exploited gap in homegrown billing systems.
+- **Idempotency on the provider reference**, with a unique index. Providers retry; a retried top-up must not credit twice.
+- **Webhooks are the source of truth, not the browser redirect.** Users close tabs.
+- **Decide the pending-top-up experience deliberately.** Mobile money confirmation can take tens of seconds, and the customer is often standing there because their environment is suspended. Either credit optimistically with a reversal path, or show a genuine pending state with progress. Pick one; do not let it emerge from timing.
+
+---
+
+## 8. Managed services
+
+**PostgreSQL** via the CloudNativePG operator. v1 provisions a database and a role on a shared, hardened cluster per node pool — the economics of one Postgres pod per environment do not work at small scale. Dedicated clusters are a paid upgrade and the same operator handles both, so the upgrade path is a migration, not a rebuild. Connection strings are injected as secrets; the customer never sees a host they could point at from elsewhere, and network policy only permits the owning environment to connect.
+
+**Valkey** for cache and queues, same shape: shared by default, dedicated on request.
+
+**Backups.** Continuous WAL archiving plus nightly base backups to S3-compatible object storage, with point-in-time recovery. Retention is 7 days on entry tiers, 30 on paid. One-click restore into a new environment, which is the only restore path customers will actually use and also the only way the backup gets tested regularly. Quarterly restore drills on the platform's own database, scheduled and recorded. An untested backup is not a backup.
+
+**Monitoring.** VictoriaMetrics for metrics — materially lighter than Prometheus at this cluster size — scraping cAdvisor and application endpoints. Customer-facing: request rate, p50/p95 latency, error rate, CPU and memory against the size ceiling, sleep and wake events. Internally: the same, plus queue depth, reconcile lag, wake latency distribution and ledger drift.
+
+**Logs.** Vector as a DaemonSet, shipping to object storage for retention and to `relay` for live tail. Retention by tier. Secret redaction happens in the pipeline, before persistence.
+
+---
+
+## 9. Where it runs
+
+The brief commits to locally operated infrastructure, which is a latency promise and a trust promise at once. It also constrains the options.
+
+| Option | Latency from Accra | Trade-off |
+| --- | --- | --- |
+| Colocation in Accra | ~1–10 ms | Honest "local" story; peering at GIX keeps domestic traffic domestic. Capital up front, hands-on operations, single-site failure domain |
+| Ghanaian / West African IaaS | ~5–30 ms | Local billing and support, less capital, less control; provider maturity varies and must be assessed on real failure behaviour, not a marketing page |
+| `af-south-1` (Cape Town) or Azure South Africa North | ~80–140 ms | Mature platform, nothing to run; not local, often USD-billed, and the latency is noticeable on a chatty first-paint |
+| Europe (cheap ARM capacity) | ~130–180 ms | Cheapest compute per cedi; undercuts the central promise |
+
+**Recommendation:** start with a single Accra presence — colocation or a local provider — sized for the first cohort, with the control plane and tenant nodes separated from day one. Keep the architecture region-aware from the first migration (`region` on Environment, node labels, a registry per region) so a second site is capacity, not a rewrite. Peer at GIX early: the difference between locally served and Europe-routed traffic is the most visible thing a Ghanaian developer will notice, and it is the clearest demonstration of the platform's reason to exist.
+
+**The rule that holds regardless of venue:** tenant pods never share a node with the control plane. The k3s server, PostgreSQL, Redis, the registry and the Rust workers sit on their own nodes; tenant workloads run on agent nodes. One customer's runaway process must not be able to starve the API server, or a single infinite loop takes down every other customer and the dashboard with it.
+
+Budget the control plane honestly before fixing node sizes: a k3s server, PostgreSQL with WAL archiving, Valkey, an OCI registry, Cilium and six Rust workers is a real footprint. Three control planes — Kubernetes, PostgreSQL, registry — is where this architecture meets physics first.
+
+---
+
+## 10. Security
+
+- **Multi-tenancy in every query**, enforced by row-level security as well as by application code (section 5).
+- **Secrets** encrypted with AES-256-GCM under per-workspace data keys wrapped by a root key held outside the database. Decrypted once, by `conductor`, when writing a Kubernetes Secret. Never returned in bulk, never logged, never visible to `observer`.
+- **No shells.** Every external command runs through `std::process::Command` with separate arguments. A repository name, branch or environment variable must never be able to become shell syntax.
+- **Archive and path safety.** Every extracted path validated to stay inside its target directory before writing.
+- **Secret scanning** on build log streams before persistence, and a warning when customer source contains committed credential files.
+- **Rate limits in Redis**, not process memory, on login, signup, password reset, deploy triggers and top-up initiation. In-memory limits reset on restart and are per-replica, which means no limit at all.
+- **Audit log** for every privileged action — secret change, domain change, member change, billing change, deletion — with actor, timestamp and before/after. This is needed for support disputes and for every future compliance conversation with a payment partner.
+- **Sessions:** short-lived access tokens, rotating refresh tokens with reuse detection, revocation on password change and on member removal.
+- **Dependency hygiene:** `cargo audit` and `npm audit` on every commit; a supply-chain failure in the build tier reaches every customer's source.
+- **Account deletion** that is documented, executable and complete, including backups. Ghana's Data Protection Act (2012) applies and the Data Protection Commission expects a named process, not an intention.
+
+---
+
+## 11. Repository layout
+
+A monorepo. Shared types between the API and the workers are the point.
+
+```
+ryokai/
+├── apps/
+│   ├── web/              Next.js — marketing, dashboard, API, webhooks
+│   └── docs/             documentation site (dogfooded on Ryokai)
+├── workers/              Rust cargo workspace
+│   ├── conductor/        Kubernetes reconciliation
+│   ├── forge/            build orchestration
+│   ├── warden/           sleep and wake policy
+│   ├── meter/            usage accrual
+│   ├── treasury/         wallet, limits, notifications
+│   ├── relay/            logs, metrics, live tail
+│   └── shared/           domain types, database access, queue client
+├── packages/
+│   ├── contracts/        API schemas, generated TS types + Rust types
+│   └── ui/               dashboard component library
+├── db/
+│   └── migrations/       SQL, forward-only
+├── deploy/
+│   ├── cluster/          k3s, Cilium, cert-manager, CloudNativePG, KEDA
+│   └── platform/         Helm charts for Ryokai's own services
+└── docs/                 ARCHITECTURE.md, ROADMAP.md, runbooks
+```
+
+**One schema, two languages.** The domain types live in `packages/contracts` as the source of truth and generate both TypeScript types and Rust structs. Hand-maintaining the same 30 types in two languages is how the API and the workers drift apart, and the drift shows up as a production bug in the metering path rather than a compile error.
+
+---
+
+## 12. Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| Cold-start latency disappoints and defines the platform's reputation | Measure from day one, publish real per-framework numbers, cache layers on nodes, sell always-warm. Section 6 |
+| NetworkPolicy silently unenforced under flannel | Cilium at install time; enforcement verified by a CI test that attempts a real cross-namespace connection. Section 5 |
+| Control plane and tenant workloads competing for the same small capacity | Separate node pools from day one; do the arithmetic before fixing sizes. Section 9 |
+| A metering or ledger bug bills the wrong amount | Append-only ticks with a unique minute key, rate captured at accrual, scheduled balance-versus-ledger reconciliation with alerting. Section 7 |
+| MoMo settlement delay while an environment sits suspended | Decide the pending-top-up experience before building the wallet. Section 7 |
+| A wallet drains to zero from storage alone while asleep | Explicit in pricing disclosure and notification copy; defined retention schedule with no silent deletion. Sections 6, 7 |
+| Framework detection gets a popular stack wrong | Detection is shown and editable before deploy; `Dockerfile` always wins; log every misdetection as a product bug. Section 4 |
+| Laravel's build is the fiddliest of the detected frameworks (php-fpm, nginx, queue workers, scheduler) | Treat Laravel as a first-class target with its own integration test, given it is both the inspiration and a common local stack. Section 4 |
+| Learning Kubernetes, Rust and scale-to-zero concurrently | Phase order in ROADMAP.md isolates one unknown per phase |
+| Single Accra site is a single failure domain | Region-aware from the first migration; document the honest SLA rather than implying redundancy that does not exist. Section 9 |
