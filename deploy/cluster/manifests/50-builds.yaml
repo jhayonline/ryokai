@@ -1,0 +1,132 @@
+# Where builds run.
+#
+# A build executes the customer's own code — npm postinstall, composer scripts,
+# whatever a build script does — so this is untrusted execution and gets the same care
+# as a tenant workload: no Kubernetes API token, no inbound traffic, hard resource
+# ceilings, and a timeout.
+#
+# One namespace shared by every build rather than one per build. Builds are short and
+# bounded by the quota below, and a namespace per build would mean creating and
+# deleting several objects for every push — more moving parts than the isolation buys,
+# given each build pod already cannot be reached and cannot see the others.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ryokai-builds
+  labels:
+    app.kubernetes.io/part-of: ryokai
+    # Buildpack builds satisfy restricted: the lifecycle runs as a non-root user and
+    # needs no capabilities. Dockerfile builds do not, and get their own namespace.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+
+---
+# No role bindings, anywhere. A build has no reason to talk to the cluster.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: builder
+  namespace: ryokai-builds
+automountServiceAccountToken: false
+
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: builds
+  namespace: ryokai-builds
+spec:
+  hard:
+    # Enough for two builds at once on a development cluster. A third queues, which is
+    # the correct behaviour — a burst of pushes must not be able to starve the tenant
+    # pool it shares a cluster with.
+    requests.cpu: "2"
+    requests.memory: 4Gi
+    limits.cpu: "4"
+    limits.memory: 6Gi
+    pods: "6"
+    persistentvolumeclaims: "4"
+
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: build-defaults
+  namespace: ryokai-builds
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: 500m
+        memory: 1Gi
+      defaultRequest:
+        cpu: 250m
+        memory: 512Mi
+      max:
+        cpu: "2"
+        memory: 3Gi
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: ryokai-builds
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: ryokai-builds
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+
+---
+# A build needs the whole internet: npm, Packagist, PyPI, crates.io, the customer's
+# git host, and the image registry.
+#
+# Known gap: locally the registry is a container outside the cluster, so the private
+# ranges cannot be excluded here the way they are for tenant pods — which leaves a
+# build pod able to open a connection to a tenant pod's IP. Nothing listens there that
+# would answer usefully, and ingress to tenant namespaces is denied from everywhere but
+# the ingress controller, so this is a narrow hole rather than an open door. It closes
+# when the registry moves in-cluster and this rule can exclude 10/8 and 172.16/12 like
+# the tenant one does.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress
+  namespace: ryokai-builds
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              # The node's own credentials. Never, under any circumstances.
+              - 169.254.0.0/16

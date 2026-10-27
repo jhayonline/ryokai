@@ -1,0 +1,586 @@
+//! The Kubernetes Job that runs one build.
+//!
+//! A build executes the customer's own code — npm postinstall, composer scripts,
+//! whatever a build script does — so the Job is written as a sandbox first and a build
+//! second: no Kubernetes API token, no inbound traffic, a hard deadline, bounded
+//! resources, and no retry.
+//!
+//! Pure functions, so what the sandbox actually permits is asserted in unit tests
+//! rather than inferred from a cluster that happens to be configured correctly today.
+
+use k8s_openapi::api::batch::v1::{Job, JobSpec};
+use k8s_openapi::api::core::v1::{
+    Capabilities, Container, EmptyDirVolumeSource, EnvVar, PodSecurityContext, PodSpec,
+    PodTemplateSpec, SeccompProfile, SecurityContext, Volume, VolumeMount,
+};
+use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+/// The namespace every build runs in.
+pub const NAMESPACE: &str = "ryokai-builds";
+
+/// The service account with no role bindings at all.
+const SERVICE_ACCOUNT: &str = "builder";
+
+/// The lifecycle API this platform speaks. Pinned, because the lifecycle refuses to
+/// start without it and a silent upgrade would change build behaviour.
+const PLATFORM_API: &str = "0.14";
+
+/// The uid and gid the buildpack lifecycle expects to be.
+///
+/// From the builder image's own `USER`. The lifecycle writes to /layers and /cache as
+/// this user, so the volumes have to be writable by its group — hence fsGroup below.
+const CNB_UID: i64 = 1001;
+const CNB_GID: i64 = 1000;
+
+/// How long a build may run before the cluster stops it.
+///
+/// A hard ceiling rather than a nudge: a build that hangs holds a slot in a quota that
+/// other customers' builds are queuing behind.
+const DEADLINE_SECONDS: i64 = 1800;
+
+/// How long a finished Job sticks around.
+///
+/// Long enough to read the logs from, short enough that finished Jobs do not
+/// accumulate. The log is already copied into Postgres, so this is a convenience.
+const TTL_AFTER_FINISHED_SECONDS: i32 = 1800;
+
+#[derive(Debug, Clone)]
+pub struct BuildRequest {
+    pub deployment_id: Uuid,
+    pub workspace_id: Uuid,
+
+    /// Clone URL. For a private repository this already carries a short-lived
+    /// installation token, which is why it is never logged.
+    pub clone_url: String,
+    pub branch: String,
+
+    /// Subdirectory to build, or empty for the repository root.
+    pub root_directory: String,
+
+    /// Where the result is pushed, tagged uniquely for this deployment.
+    pub image_ref: String,
+
+    /// Reused across builds of the same project, keyed on the lockfile hash.
+    pub cache_image_ref: String,
+
+    pub builder_image: String,
+
+    /// Registries the lifecycle may talk to over plain HTTP. Empty in production.
+    pub insecure_registries: Vec<String>,
+
+    /// `BP_*` variables from detection.
+    pub build_env: BTreeMap<String, String>,
+}
+
+#[must_use]
+pub fn job_name(deployment_id: Uuid) -> String {
+    // The full uuid: a Job name may be 63 characters and "build-" plus 36 fits, so
+    // there is no reason to truncate and risk two builds colliding.
+    format!("build-{deployment_id}")
+}
+
+#[must_use]
+pub fn labels(request: &BuildRequest) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            "app.kubernetes.io/managed-by".to_owned(),
+            "ryokai-forge".to_owned(),
+        ),
+        (
+            "ryokai.dev/workspace".to_owned(),
+            request.workspace_id.to_string(),
+        ),
+        (
+            "ryokai.dev/deployment".to_owned(),
+            request.deployment_id.to_string(),
+        ),
+    ])
+}
+
+#[must_use]
+pub fn build_job(request: &BuildRequest) -> Job {
+    let app_dir = if request.root_directory.is_empty() {
+        "/workspace".to_owned()
+    } else {
+        format!("/workspace/{}", request.root_directory.trim_matches('/'))
+    };
+
+    Job {
+        metadata: ObjectMeta {
+            name: Some(job_name(request.deployment_id)),
+            namespace: Some(NAMESPACE.to_owned()),
+            labels: Some(labels(request)),
+            ..ObjectMeta::default()
+        },
+        spec: Some(JobSpec {
+            // No retries. A failed build is a fact about the code, and running it
+            // again produces the same failure, twice the log, and twice the bill.
+            backoff_limit: Some(0),
+            active_deadline_seconds: Some(DEADLINE_SECONDS),
+            ttl_seconds_after_finished: Some(TTL_AFTER_FINISHED_SECONDS),
+            template: PodTemplateSpec {
+                metadata: Some(ObjectMeta {
+                    labels: Some(labels(request)),
+                    ..ObjectMeta::default()
+                }),
+                spec: Some(PodSpec {
+                    restart_policy: Some("Never".to_owned()),
+                    service_account_name: Some(SERVICE_ACCOUNT.to_owned()),
+                    automount_service_account_token: Some(false),
+
+                    // Builds run on the tenant pool, never beside the API server and
+                    // the platform's database.
+                    node_selector: Some(BTreeMap::from([(
+                        "ryokai.dev/pool".to_owned(),
+                        "tenant".to_owned(),
+                    )])),
+
+                    security_context: Some(PodSecurityContext {
+                        run_as_non_root: Some(true),
+                        run_as_user: Some(CNB_UID),
+                        run_as_group: Some(CNB_GID),
+                        // Without this the emptyDir volumes are owned by root and the
+                        // lifecycle — which is not root — cannot write a single layer.
+                        fs_group: Some(CNB_GID),
+                        seccomp_profile: Some(SeccompProfile {
+                            type_: "RuntimeDefault".to_owned(),
+                            localhost_profile: None,
+                        }),
+                        ..PodSecurityContext::default()
+                    }),
+
+                    init_containers: Some(vec![fetch_container(request)]),
+                    containers: vec![creator_container(request, &app_dir)],
+                    volumes: Some(vec![
+                        scratch("workspace"),
+                        scratch("layers"),
+                        scratch("cache"),
+                        scratch("platform"),
+                    ]),
+                    ..PodSpec::default()
+                }),
+            },
+            ..JobSpec::default()
+        }),
+        ..Job::default()
+    }
+}
+
+/// Shallow-clones the repository into the shared volume.
+///
+/// Separate from the build so a clone failure is distinguishable from a build failure:
+/// "we could not reach your repository" and "your code did not compile" are different
+/// problems with different fixes, and a developer should not have to read a log to
+/// tell which they have.
+fn fetch_container(request: &BuildRequest) -> Container {
+    Container {
+        name: "fetch".to_owned(),
+        image: Some("alpine/git:2.49.1".to_owned()),
+        // The URL is passed as an argument rather than interpolated into a shell
+        // string. It can carry an installation token, and a token that reaches a
+        // command line can reach a log.
+        command: Some(vec!["git".to_owned()]),
+        args: Some(vec![
+            "clone".to_owned(),
+            "--depth".to_owned(),
+            "1".to_owned(),
+            "--single-branch".to_owned(),
+            "--branch".to_owned(),
+            request.branch.clone(),
+            request.clone_url.clone(),
+            "/workspace".to_owned(),
+        ]),
+        volume_mounts: Some(vec![mount("workspace", "/workspace")]),
+        security_context: Some(hardened()),
+        resources: Some(resources("250m", "256Mi", "500m", "512Mi")),
+        ..Container::default()
+    }
+}
+
+/// Runs the Cloud Native Buildpacks lifecycle, which detects, builds and pushes in one
+/// pass without a Docker daemon anywhere.
+fn creator_container(request: &BuildRequest, app_dir: &str) -> Container {
+    let mut args = vec![
+        format!("-app={app_dir}"),
+        "-layers=/layers".to_owned(),
+        "-platform=/platform".to_owned(),
+        "-cache-dir=/cache".to_owned(),
+        format!("-cache-image={}", request.cache_image_ref),
+        "-log-level=info".to_owned(),
+        // Colour codes in a log that is stored and replayed in a browser are noise.
+        "-no-color".to_owned(),
+    ];
+
+    for registry in &request.insecure_registries {
+        args.push(format!("-insecure-registry={registry}"));
+    }
+
+    // The image reference is positional and must come last.
+    args.push(request.image_ref.clone());
+
+    let mut env = vec![EnvVar {
+        name: "CNB_PLATFORM_API".to_owned(),
+        value: Some(PLATFORM_API.to_owned()),
+        ..EnvVar::default()
+    }];
+
+    // Detection's BP_* variables. Sorted so the same detection produces the same Job,
+    // which makes a diff between two builds mean something.
+    for (key, value) in &request.build_env {
+        env.push(EnvVar {
+            name: key.clone(),
+            value: Some(value.clone()),
+            ..EnvVar::default()
+        });
+    }
+
+    Container {
+        name: "build".to_owned(),
+        image: Some(request.builder_image.clone()),
+        command: Some(vec!["/cnb/lifecycle/creator".to_owned()]),
+        args: Some(args),
+        env: Some(env),
+        volume_mounts: Some(vec![
+            mount("workspace", "/workspace"),
+            mount("layers", "/layers"),
+            mount("cache", "/cache"),
+            mount("platform", "/platform"),
+        ]),
+        security_context: Some(hardened()),
+        resources: Some(resources("500m", "1Gi", "2", "3Gi")),
+        ..Container::default()
+    }
+}
+
+/// The security context both containers run with.
+fn hardened() -> SecurityContext {
+    SecurityContext {
+        allow_privilege_escalation: Some(false),
+        privileged: Some(false),
+        capabilities: Some(Capabilities {
+            drop: Some(vec!["ALL".to_owned()]),
+            add: None,
+        }),
+        // Not read-only: a build writes, constantly. The writes land in emptyDir
+        // volumes that live and die with the pod.
+        read_only_root_filesystem: Some(false),
+        ..SecurityContext::default()
+    }
+}
+
+fn resources(
+    cpu_request: &str,
+    memory_request: &str,
+    cpu_limit: &str,
+    memory_limit: &str,
+) -> k8s_openapi::api::core::v1::ResourceRequirements {
+    k8s_openapi::api::core::v1::ResourceRequirements {
+        requests: Some(BTreeMap::from([
+            ("cpu".to_owned(), Quantity(cpu_request.to_owned())),
+            ("memory".to_owned(), Quantity(memory_request.to_owned())),
+        ])),
+        limits: Some(BTreeMap::from([
+            ("cpu".to_owned(), Quantity(cpu_limit.to_owned())),
+            ("memory".to_owned(), Quantity(memory_limit.to_owned())),
+        ])),
+        claims: None,
+    }
+}
+
+/// Scratch space that lives and dies with the build.
+///
+/// emptyDir rather than a volume claim: nothing here outlives the build. What does
+/// need to survive — the layer cache — is pushed to the registry as an image, so it is
+/// shared between builds on different nodes rather than pinned to one.
+fn scratch(name: &str) -> Volume {
+    Volume {
+        name: name.to_owned(),
+        empty_dir: Some(EmptyDirVolumeSource::default()),
+        ..Volume::default()
+    }
+}
+
+fn mount(name: &str, path: &str) -> VolumeMount {
+    VolumeMount {
+        name: name.to_owned(),
+        mount_path: path.to_owned(),
+        ..VolumeMount::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    fn request() -> BuildRequest {
+        BuildRequest {
+            deployment_id: Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap(),
+            workspace_id: Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
+            clone_url: "https://x-access-token:ghs_secret@github.com/ama/checkout.git".to_owned(),
+            branch: "main".to_owned(),
+            root_directory: String::new(),
+            image_ref: "registry:5000/ama/checkout:abc123".to_owned(),
+            cache_image_ref: "registry:5000/ama/checkout:cache-9f8e".to_owned(),
+            builder_image: "registry:5000/paketo/builder:jammy-full".to_owned(),
+            insecure_registries: vec!["registry:5000".to_owned()],
+            build_env: BTreeMap::from([
+                ("BP_NODE_RUN_SCRIPTS".to_owned(), "build".to_owned()),
+                ("BP_WEB_SERVER".to_owned(), "nginx".to_owned()),
+            ]),
+        }
+    }
+
+    fn pod(request: &BuildRequest) -> PodSpec {
+        build_job(request).spec.unwrap().template.spec.unwrap()
+    }
+
+    #[test]
+    fn a_failed_build_is_not_retried() {
+        let spec = build_job(&request()).spec.unwrap();
+
+        // Running it again produces the same failure, twice the log and twice the
+        // bill. Whether to retry is the developer's call.
+        assert_eq!(spec.backoff_limit, Some(0));
+    }
+
+    #[test]
+    fn a_build_has_a_hard_deadline() {
+        let spec = build_job(&request()).spec.unwrap();
+
+        // A hung build holds a slot in a quota other customers' builds queue behind.
+        assert_eq!(spec.active_deadline_seconds, Some(DEADLINE_SECONDS));
+        assert!(spec.ttl_seconds_after_finished.is_some());
+    }
+
+    #[test]
+    fn a_build_gets_no_kubernetes_api_token() {
+        let spec = pod(&request());
+
+        assert_eq!(spec.automount_service_account_token, Some(false));
+        assert_eq!(spec.service_account_name.as_deref(), Some(SERVICE_ACCOUNT));
+    }
+
+    #[test]
+    fn builds_run_on_the_tenant_pool() {
+        let spec = pod(&request());
+
+        // Never beside the API server and the platform's own database.
+        assert_eq!(
+            spec.node_selector.unwrap().get("ryokai.dev/pool"),
+            Some(&"tenant".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_pod_runs_as_the_lifecycle_user_with_a_writable_group() {
+        let security = pod(&request()).security_context.unwrap();
+
+        assert_eq!(security.run_as_non_root, Some(true));
+        assert_eq!(security.run_as_user, Some(CNB_UID));
+        // Without fsGroup the emptyDir volumes are owned by root and the lifecycle —
+        // which is not root — cannot write a single layer.
+        assert_eq!(security.fs_group, Some(CNB_GID));
+    }
+
+    #[test]
+    fn every_container_drops_all_capabilities() {
+        let spec = pod(&request());
+        let containers: Vec<&Container> = spec
+            .init_containers
+            .as_ref()
+            .unwrap()
+            .iter()
+            .chain(spec.containers.iter())
+            .collect();
+
+        assert_eq!(containers.len(), 2);
+        for container in containers {
+            let security = container.security_context.clone().unwrap();
+            assert_eq!(security.allow_privilege_escalation, Some(false));
+            assert_eq!(
+                security.capabilities.unwrap().drop,
+                Some(vec!["ALL".to_owned()])
+            );
+        }
+    }
+
+    #[test]
+    fn the_clone_url_is_an_argument_rather_than_shell_text() {
+        let spec = pod(&request());
+        let fetch = &spec.init_containers.as_ref().unwrap()[0];
+
+        // The URL carries a short-lived installation token for a private repository.
+        // Interpolated into `sh -c`, it would end up in the pod's command line, which
+        // anyone who can describe the pod can read.
+        assert_eq!(fetch.command.clone().unwrap(), vec!["git".to_owned()]);
+        assert!(fetch.args.clone().unwrap().contains(&request().clone_url));
+        assert!(
+            !fetch
+                .command
+                .clone()
+                .unwrap()
+                .iter()
+                .any(|part| part.contains("sh"))
+        );
+    }
+
+    #[test]
+    fn cloning_is_shallow_and_single_branch() {
+        let spec = pod(&request());
+        let args = spec.init_containers.as_ref().unwrap()[0]
+            .args
+            .clone()
+            .unwrap();
+
+        // A build needs one commit. Fetching the history of a large repository is
+        // minutes of someone else's time and bandwidth.
+        assert!(args.contains(&"--depth".to_owned()));
+        assert!(args.contains(&"--single-branch".to_owned()));
+    }
+
+    #[test]
+    fn fetching_is_a_separate_step_from_building() {
+        let spec = pod(&request());
+
+        // "We could not reach your repository" and "your code did not compile" are
+        // different problems, and a developer should not read a log to tell which.
+        assert_eq!(spec.init_containers.as_ref().unwrap()[0].name, "fetch");
+        assert_eq!(spec.containers[0].name, "build");
+    }
+
+    #[test]
+    fn the_app_directory_follows_the_root_directory() {
+        let at_root = pod(&request());
+        assert!(
+            at_root.containers[0]
+                .args
+                .clone()
+                .unwrap()
+                .contains(&"-app=/workspace".to_owned())
+        );
+
+        let mut nested = request();
+        nested.root_directory = "apps/web".to_owned();
+        assert!(
+            pod(&nested).containers[0]
+                .args
+                .clone()
+                .unwrap()
+                .contains(&"-app=/workspace/apps/web".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_root_directory_with_stray_slashes_still_resolves() {
+        let mut messy = request();
+        messy.root_directory = "/apps/web/".to_owned();
+
+        assert!(
+            pod(&messy).containers[0]
+                .args
+                .clone()
+                .unwrap()
+                .contains(&"-app=/workspace/apps/web".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_image_reference_is_the_last_argument() {
+        let args = pod(&request()).containers[0].args.clone().unwrap();
+
+        // The lifecycle takes it positionally, so anything appended after it is read
+        // as the image name instead.
+        assert_eq!(args.last(), Some(&request().image_ref));
+    }
+
+    #[test]
+    fn insecure_registries_are_passed_through() {
+        let args = pod(&request()).containers[0].args.clone().unwrap();
+        assert!(args.contains(&"-insecure-registry=registry:5000".to_owned()));
+
+        let mut secure = request();
+        secure.insecure_registries.clear();
+        let secure_args = pod(&secure).containers[0].args.clone().unwrap();
+        assert!(
+            !secure_args
+                .iter()
+                .any(|arg| arg.starts_with("-insecure-registry"))
+        );
+    }
+
+    #[test]
+    fn the_layer_cache_is_an_image_rather_than_a_volume() {
+        let args = pod(&request()).containers[0].args.clone().unwrap();
+
+        // Pushed to the registry, so it is shared between builds on different nodes
+        // rather than pinned to whichever one built last.
+        assert!(args.contains(&format!("-cache-image={}", request().cache_image_ref)));
+    }
+
+    #[test]
+    fn the_platform_api_is_pinned() {
+        let env = pod(&request()).containers[0].env.clone().unwrap();
+        let api = env.iter().find(|v| v.name == "CNB_PLATFORM_API").unwrap();
+
+        // The lifecycle refuses to start without it, and letting it drift would change
+        // build behaviour without a commit saying so.
+        assert_eq!(api.value.as_deref(), Some(PLATFORM_API));
+    }
+
+    #[test]
+    fn detection_env_reaches_the_build_deterministically() {
+        let env = pod(&request()).containers[0].env.clone().unwrap();
+        let names: Vec<String> = env.iter().map(|v| v.name.clone()).collect();
+
+        assert!(names.contains(&"BP_NODE_RUN_SCRIPTS".to_owned()));
+        assert!(names.contains(&"BP_WEB_SERVER".to_owned()));
+
+        // Same detection, same Job — so a diff between two builds means something.
+        assert_eq!(
+            pod(&request()).containers[0].env,
+            pod(&request()).containers[0].env
+        );
+    }
+
+    #[test]
+    fn scratch_space_does_not_outlive_the_build() {
+        let volumes = pod(&request()).volumes.unwrap();
+
+        assert_eq!(volumes.len(), 4);
+        for volume in volumes {
+            assert!(
+                volume.empty_dir.is_some(),
+                "{} is not scratch space",
+                volume.name
+            );
+            assert!(volume.persistent_volume_claim.is_none());
+        }
+    }
+
+    #[test]
+    fn the_job_name_identifies_the_deployment() {
+        let name = job_name(request().deployment_id);
+
+        assert_eq!(name, format!("build-{}", request().deployment_id));
+        assert!(name.len() <= 63, "a Job name may be 63 characters");
+    }
+
+    #[test]
+    fn the_job_is_labelled_for_its_deployment_and_workspace() {
+        let labels = labels(&request());
+
+        assert_eq!(
+            labels.get("ryokai.dev/deployment"),
+            Some(&request().deployment_id.to_string())
+        );
+        assert_eq!(
+            labels.get("ryokai.dev/workspace"),
+            Some(&request().workspace_id.to_string())
+        );
+    }
+}
