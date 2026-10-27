@@ -114,6 +114,97 @@ impl Store {
         }))
     }
 
+    /// Turns verified webhook deliveries into queued deployments.
+    ///
+    /// Done here rather than in the webhook endpoint because matching a push to
+    /// environments is a read across every workspace, and the application's role must
+    /// never be able to do that. The endpoint's only job is to check the signature and
+    /// write the event down.
+    ///
+    /// Returns how many deployments were queued.
+    pub async fn process_git_events(&self) -> Result<usize> {
+        let events = self
+            .client
+            .query(
+                "SELECT id, event_name, repository_id, installation_id, full_name,
+                        branch, commit_sha, commit_message
+                 FROM git_events
+                 WHERE processed_at IS NULL
+                 ORDER BY received_at
+                 LIMIT 20",
+                &[],
+            )
+            .await
+            .context("loading unprocessed git events")?;
+
+        let mut queued = 0usize;
+
+        for event in events {
+            let event_id: Uuid = event.get("id");
+            let branch: String = event.get("branch");
+            let repository_id: String = event.get("repository_id");
+            let commit: String = event.get("commit_sha");
+            let message: String = event.get("commit_message");
+            let event_name: String = event.get("event_name");
+
+            if event_name != "push" || branch.is_empty() {
+                self.finish_event(event_id, "ignored").await?;
+                continue;
+            }
+
+            // Matched on the provider's stable repository id, not the full name: a
+            // repository that was renamed still has the same id, and matching on the
+            // name would quietly stop deploying.
+            let created = self
+                .client
+                .execute(
+                    "INSERT INTO deployments
+                         (workspace_id, environment_id, trigger, source_branch,
+                          source_commit, source_message, root_directory)
+                     SELECT e.workspace_id, e.id, 'push', e.branch, $2, $3, e.root_directory
+                     FROM environments e
+                     JOIN projects    p  ON p.id = e.project_id
+                     JOIN git_sources gs ON gs.project_id = p.id
+                     WHERE gs.repository_id = $1
+                       AND e.branch = $4
+                       AND e.deleted_at IS NULL
+                       AND p.deleted_at IS NULL
+                       -- Not while one is already in flight for this environment: a
+                       -- burst of pushes should not start a build per commit.
+                       AND NOT EXISTS (
+                           SELECT 1 FROM deployments d
+                           WHERE d.environment_id = e.id
+                             AND d.status IN ('queued', 'detecting', 'building', 'publishing')
+                       )",
+                    &[&repository_id, &commit, &message, &branch],
+                )
+                .await
+                .context("queueing deployments for a push")?;
+
+            queued += usize::try_from(created).unwrap_or(0);
+
+            let outcome = if created > 0 {
+                "queued"
+            } else {
+                "no_environment"
+            };
+            self.finish_event(event_id, outcome).await?;
+        }
+
+        Ok(queued)
+    }
+
+    async fn finish_event(&self, event_id: Uuid, outcome: &str) -> Result<()> {
+        self.client
+            .execute(
+                "UPDATE git_events SET processed_at = now(), outcome = $2 WHERE id = $1",
+                &[&event_id, &outcome],
+            )
+            .await
+            .context("marking a git event processed")?;
+        Ok(())
+    }
+
     pub async fn set_status(&self, deployment_id: Uuid, status: &str) -> Result<()> {
         self.client
             .execute(
