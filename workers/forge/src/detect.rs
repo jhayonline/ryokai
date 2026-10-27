@@ -374,10 +374,9 @@ mod tests {
         let without = Repository::new(["next.config.js".to_owned()])
             .with_file("package.json", r#"{"scripts":{"start":"node server.js"}}"#);
         assert!(
-            detect(&without)
+            !detect(&without)
                 .build_env
-                .get("BP_NODE_RUN_SCRIPTS")
-                .is_none()
+                .contains_key("BP_NODE_RUN_SCRIPTS")
         );
     }
 
@@ -389,7 +388,7 @@ mod tests {
         let repo = Repository::new(["next.config.js".to_owned()])
             .with_file("package.json", r#"{"scripts":{"prebuild":"rm -rf dist"}}"#);
 
-        assert!(detect(&repo).build_env.get("BP_NODE_RUN_SCRIPTS").is_none());
+        assert!(!detect(&repo).build_env.contains_key("BP_NODE_RUN_SCRIPTS"));
     }
 
     #[test]
@@ -397,7 +396,7 @@ mod tests {
         let repo = Repository::new(["next.config.js".to_owned()])
             .with_file("package.json", r#"{"scripts":{"build":"   "}}"#);
 
-        assert!(detect(&repo).build_env.get("BP_NODE_RUN_SCRIPTS").is_none());
+        assert!(!detect(&repo).build_env.contains_key("BP_NODE_RUN_SCRIPTS"));
     }
 
     #[test]

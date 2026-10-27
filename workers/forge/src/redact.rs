@@ -9,6 +9,11 @@
 //! useful parts blanked out is why people turn redaction off — so this matches shapes
 //! that are secrets rather than anything that looks random.
 
+// The patterns below are literals. A failure to compile one is a programming error
+// that every test in this module would catch, so panicking at first use is both
+// correct and the only sensible behaviour — there is no runtime input to blame.
+#![allow(clippy::expect_used)]
+
 use regex::Regex;
 use std::sync::LazyLock;
 

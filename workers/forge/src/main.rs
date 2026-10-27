@@ -1,7 +1,425 @@
+//! The build worker.
+//!
+//! Claims a queued deployment, reads the repository to work out how it builds, runs
+//! the build as a Kubernetes Job, copies the log into Postgres with secrets removed,
+//! and records the artifact. It stops there: it cannot create the revision that would
+//! make the image live, so a build can never put something into production on its own.
+
+mod config;
 mod detect;
 mod job;
 mod redact;
+mod registry;
+mod source;
+mod store;
 
-fn main() {
-    println!("forge");
+use anyhow::{Context, Result};
+use config::Config;
+use futures::{AsyncBufReadExt as _, StreamExt as _};
+use k8s_openapi::api::batch::v1::Job;
+use k8s_openapi::api::core::v1::Pod;
+use kube::ResourceExt;
+use kube::api::{Api, DeleteParams, ListParams, LogParams, PostParams, PropagationPolicy};
+use ryokai_shared::domain::{Builder, Framework};
+use source::Checkout;
+use std::collections::BTreeMap;
+use std::time::Duration;
+use store::{Store, Work};
+use tokio::signal::unix::{SignalKind, signal};
+
+/// How long to wait for the build pod to appear before giving up on it.
+const POD_APPEARANCE_TIMEOUT: Duration = Duration::from_secs(300);
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("a TLS backend was already installed"))?;
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "ryokai_forge=info,warn".into()),
+        )
+        .init();
+
+    let config = Config::from_env().context("reading configuration")?;
+    let kube = kube::Client::try_default()
+        .await
+        .context("connecting to the Kubernetes API")?;
+    let registry = registry::Registry::new(&config.registry_api)?;
+    let mut store = Store::connect(&config.database_url).await?;
+
+    tracing::info!(
+        region = %config.region,
+        builder = %config.builder_image,
+        "forge starting"
+    );
+
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut ticker = tokio::time::interval(Duration::from_secs(config.poll_seconds));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                if !store.is_usable() {
+                    tracing::warn!("database connection lost, reconnecting");
+                    match Store::connect(&config.database_url).await {
+                        Ok(reconnected) => store = reconnected,
+                        Err(error) => {
+                            tracing::error!("could not reconnect: {error:#}");
+                            continue;
+                        }
+                    }
+                }
+
+                // One deployment per tick. A builder that drained the queue in a loop
+                // would hold every slot in the quota and starve the other builders.
+                if let Err(error) = take_one(&store, &kube, &registry, &config).await {
+                    tracing::error!("build attempt failed: {error:#}");
+                }
+            }
+            _ = interrupt.recv() => break,
+            _ = terminate.recv() => break,
+        }
+    }
+
+    tracing::info!("stopping");
+    Ok(())
+}
+
+async fn take_one(
+    store: &Store,
+    kube: &kube::Client,
+    registry: &registry::Registry,
+    config: &Config,
+) -> Result<()> {
+    let Some(work) = store.claim(&config.region).await? else {
+        return Ok(());
+    };
+
+    tracing::info!(deployment = %work.deployment_id, repository = %work.repository_full_name, "claimed");
+
+    let mut log = LogWriter::new(work.workspace_id, work.deployment_id);
+
+    // Every failure path below reports a reason written for the developer. The
+    // underlying error goes to the platform's own logs, because it frequently names
+    // internals that would mean nothing to them.
+    if let Err(error) = build(store, kube, registry, config, &work, &mut log).await {
+        tracing::error!(deployment = %work.deployment_id, "build failed: {error:#}");
+        log.platform(store, &format!("Build failed: {error}")).await;
+        store
+            .fail(work.deployment_id, &first_line(&error.to_string()))
+            .await?;
+    }
+
+    Ok(())
+}
+
+async fn build(
+    store: &Store,
+    kube: &kube::Client,
+    registry: &registry::Registry,
+    config: &Config,
+    work: &Work,
+    log: &mut LogWriter,
+) -> Result<()> {
+    if work.provider != "github" {
+        anyhow::bail!("{} repositories are not supported yet", work.provider);
+    }
+
+    let clone_url = format!("https://github.com/{}.git", work.repository_full_name);
+
+    log.platform(
+        store,
+        &format!("Reading {} on {}", work.repository_full_name, work.branch),
+    )
+    .await;
+
+    let checkout = Checkout::fetch(&clone_url, &work.branch, &work.root_directory)
+        .await
+        .with_context(|| {
+            format!(
+                "could not read {} on branch {}",
+                work.repository_full_name, work.branch
+            )
+        })?;
+
+    let detection = detect::detect(&checkout.repository);
+    let commit = checkout.commit.clone();
+    let subject = checkout.subject.clone();
+    checkout.discard().await;
+
+    log.platform(
+        store,
+        &format!("Commit {} — {}", &commit[..commit.len().min(12)], subject),
+    )
+    .await;
+    for note in &detection.notes {
+        log.platform(store, note).await;
+    }
+
+    if detection.framework == Framework::Unknown {
+        anyhow::bail!("we could not work out how to build this repository");
+    }
+
+    if detection.builder == Builder::Dockerfile {
+        // Said plainly rather than silently building with buildpacks, which would
+        // ignore a Dockerfile the developer wrote on purpose.
+        anyhow::bail!("Dockerfile builds are not available yet; buildpack builds are");
+    }
+
+    let image_repository = format!("{}/{}", work.workspace_slug, work.project_slug);
+    let tag = format!(
+        "{}-{}",
+        &commit[..commit.len().min(12)],
+        &work.deployment_id.to_string()[..8]
+    );
+    let image_ref = format!("{}/{image_repository}:{tag}", config.registry_push_host);
+
+    // One cache image per project rather than one per lockfile hash. The lifecycle
+    // already keys each cached layer by its own content, so a tag that changed with
+    // the lockfile would throw away a usable cache on every dependency bump instead of
+    // letting the lifecycle decide what is still valid.
+    let cache_image_ref = format!(
+        "{}/{image_repository}-cache:latest",
+        config.registry_push_host
+    );
+
+    let request = job::BuildRequest {
+        deployment_id: work.deployment_id,
+        workspace_id: work.workspace_id,
+        clone_url,
+        branch: work.branch.clone(),
+        root_directory: work.root_directory.clone(),
+        image_ref: image_ref.clone(),
+        cache_image_ref,
+        builder_image: config.builder_image.clone(),
+        insecure_registries: config.insecure_registries.clone(),
+        build_env: detection
+            .build_env
+            .clone()
+            .into_iter()
+            .collect::<BTreeMap<_, _>>(),
+    };
+
+    let job_name = job::job_name(work.deployment_id);
+    store
+        .record_detection(
+            work.deployment_id,
+            framework_name(detection.framework),
+            builder_name(detection.builder),
+            &commit,
+            &subject,
+            &job_name,
+        )
+        .await?;
+
+    let jobs: Api<Job> = Api::namespaced(kube.clone(), job::NAMESPACE);
+
+    // A deployment retried by hand would otherwise collide with its own previous Job.
+    let _ = jobs
+        .delete(
+            &job_name,
+            &DeleteParams {
+                propagation_policy: Some(PropagationPolicy::Foreground),
+                ..DeleteParams::default()
+            },
+        )
+        .await;
+
+    jobs.create(&PostParams::default(), &job::build_job(&request))
+        .await
+        .context("creating the build job")?;
+
+    log.platform(store, "Building").await;
+
+    let succeeded = watch_build(kube, store, work, log, &job_name).await?;
+    if !succeeded {
+        anyhow::bail!("the build did not complete successfully");
+    }
+
+    store.set_status(work.deployment_id, "publishing").await?;
+
+    let digest = registry
+        .digest(&image_repository, &tag)
+        .await
+        .context("the image was built but the registry did not report a digest")?;
+
+    let pinned = format!("{}/{image_repository}@{digest}", config.registry_push_host);
+    let artifact_id = store.record_artifact(work, &pinned, &digest).await?;
+
+    log.platform(store, &format!("Published {digest}")).await;
+    tracing::info!(deployment = %work.deployment_id, artifact = %artifact_id, "built");
+
+    Ok(())
+}
+
+/// Follows the build's containers in order, copying their output into Postgres.
+///
+/// In order because they run in order: a failure in `fetch` means the repository could
+/// not be read and `build` never starts, and a log that interleaved them would make
+/// that harder to see rather than easier.
+async fn watch_build(
+    kube: &kube::Client,
+    store: &Store,
+    work: &Work,
+    log: &mut LogWriter,
+    job_name: &str,
+) -> Result<bool> {
+    let pods: Api<Pod> = Api::namespaced(kube.clone(), job::NAMESPACE);
+    let selector = format!("ryokai.dev/deployment={}", work.deployment_id);
+
+    let pod_name = wait_for_pod(&pods, &selector).await?;
+
+    for container in ["fetch", "configure", "build"] {
+        if let Err(error) = stream_container(&pods, &pod_name, container, store, log).await {
+            // A container that never started has no log, which is not itself a
+            // failure — the Job's own status decides that.
+            tracing::debug!(container, "no log: {error:#}");
+        }
+    }
+
+    let jobs: Api<Job> = Api::namespaced(kube.clone(), job::NAMESPACE);
+    loop {
+        let job = jobs.get(job_name).await.context("reading the build job")?;
+        let status = job.status.unwrap_or_default();
+
+        if status.succeeded.unwrap_or(0) > 0 {
+            return Ok(true);
+        }
+        if status.failed.unwrap_or(0) > 0 {
+            return Ok(false);
+        }
+
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+async fn wait_for_pod(pods: &Api<Pod>, selector: &str) -> Result<String> {
+    let deadline = tokio::time::Instant::now() + POD_APPEARANCE_TIMEOUT;
+
+    while tokio::time::Instant::now() < deadline {
+        let found = pods
+            .list(&ListParams::default().labels(selector))
+            .await
+            .context("listing build pods")?;
+
+        if let Some(pod) = found.items.first() {
+            return Ok(pod.name_any());
+        }
+
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+
+    anyhow::bail!("the build pod never started")
+}
+
+async fn stream_container(
+    pods: &Api<Pod>,
+    pod_name: &str,
+    container: &str,
+    store: &Store,
+    log: &mut LogWriter,
+) -> Result<()> {
+    let params = LogParams {
+        container: Some(container.to_owned()),
+        follow: true,
+        ..LogParams::default()
+    };
+
+    // Retried briefly: a container that is scheduled but not yet started has no log
+    // stream, and the first attempt often lands in that window.
+    let mut stream = None;
+    for _ in 0..30 {
+        match pods.log_stream(pod_name, &params).await {
+            Ok(opened) => {
+                stream = Some(opened);
+                break;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_secs(2)).await,
+        }
+    }
+
+    let Some(stream) = stream else {
+        anyhow::bail!("could not open the log for {container}");
+    };
+
+    // futures-io rather than tokio-io: kube hands back the former, and the two have
+    // separate AsyncBufRead traits.
+    let mut lines = stream.lines();
+    while let Some(line) = lines.next().await {
+        let line = line.context("reading the build log")?;
+        log.output(store, &line).await;
+    }
+
+    Ok(())
+}
+
+/// Writes log lines, redacted, with a sequence that survives restarts of the stream.
+struct LogWriter {
+    workspace_id: uuid::Uuid,
+    deployment_id: uuid::Uuid,
+    sequence: i32,
+    redactor: redact::Redactor,
+}
+
+impl LogWriter {
+    const fn new(workspace_id: uuid::Uuid, deployment_id: uuid::Uuid) -> Self {
+        Self {
+            workspace_id,
+            deployment_id,
+            sequence: 0,
+            redactor: redact::Redactor::new(),
+        }
+    }
+
+    /// Ryokai's own commentary, marked as such so a developer can tell it from their
+    /// build tool's output.
+    async fn platform(&mut self, store: &Store, message: &str) {
+        self.write(store, "platform", message).await;
+    }
+
+    async fn output(&mut self, store: &Store, message: &str) {
+        // Redacted here, before it reaches the database, so the stored log never
+        // contained the secret.
+        if let Some(redacted) = self.redactor.redact(message) {
+            self.write(store, "stdout", &redacted).await;
+        }
+    }
+
+    async fn write(&mut self, store: &Store, stream: &str, message: &str) {
+        let sequence = self.sequence;
+        self.sequence += 1;
+
+        // A log line that cannot be stored must not fail the build. The build is the
+        // thing the customer asked for.
+        if let Err(error) = store
+            .append_log(
+                self.workspace_id,
+                self.deployment_id,
+                sequence,
+                stream,
+                message,
+            )
+            .await
+        {
+            tracing::warn!("could not store a log line: {error:#}");
+        }
+    }
+}
+
+const fn framework_name(framework: Framework) -> &'static str {
+    framework.as_str()
+}
+
+const fn builder_name(builder: Builder) -> &'static str {
+    builder.as_str()
+}
+
+/// Failure reasons are one line. A wall of text in a status field is not read.
+fn first_line(message: &str) -> String {
+    message.lines().next().unwrap_or(message).trim().to_owned()
 }
