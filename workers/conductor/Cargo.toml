@@ -1,0 +1,42 @@
+# The Kubernetes controller.
+#
+# Reads desired state from Postgres and makes the cluster match it, then reads the
+# cluster back and records what it saw. It holds the only credentials that can write
+# to the cluster — nothing in the web tier can.
+
+[package]
+name = "ryokai-conductor"
+description = "Reconciles Ryokai revisions into Kubernetes objects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ryokai-shared = { path = "../shared" }
+
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+
+kube = { version = "2", features = ["client", "runtime", "derive", "rustls-tls"], default-features = false }
+# The version is the one `kube` itself depends on: k8s-openapi refuses to build when
+# two versions of it are in the graph, and asking for a newer one produces a confusing
+# "no v1_* feature enabled" error about the older copy.
+#
+# v1_34 is the newest that version knows about, and the cluster runs 1.37. That
+# is a floor rather than a mismatch: every object this controller touches — Namespace,
+# Deployment, Service, Ingress, Secret, ResourceQuota, LimitRange, NetworkPolicy — has
+# been stable for many releases, and a 1.37 API server serves them unchanged.
+k8s-openapi = { version = "0.26", features = ["v1_34"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
+tokio-postgres = { version = "0.7", features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
+sha2 = "0.10"
+
+[lints]
+workspace = true
