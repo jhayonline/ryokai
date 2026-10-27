@@ -11,6 +11,7 @@ mod naming;
 mod objects;
 mod secrets;
 mod sizes;
+mod store;
 
 fn main() {
     println!("conductor");

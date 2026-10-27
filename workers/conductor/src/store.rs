@@ -1,0 +1,347 @@
+//! The controller's view of the database.
+//!
+//! Reads desired state and writes observed state, and nothing else: it holds no
+//! write access to revisions, artifacts or secrets, because a controller that can
+//! drop a revision is a controller that can lose the rollback target an incident
+//! depends on. The grants in migration 0010 enforce that; this module simply never
+//! asks.
+
+use crate::desired::{Environment, Process};
+use crate::secrets;
+use anyhow::{Context, Result};
+use std::collections::BTreeMap;
+use tokio_postgres::{Client, NoTls};
+use uuid::Uuid;
+
+pub struct Store {
+    client: Client,
+}
+
+/// One pod, as the cluster reported it.
+#[derive(Debug, Clone)]
+pub struct Observed {
+    pub workspace_id: Uuid,
+    pub environment_id: Uuid,
+    pub revision_id: Uuid,
+    pub pod_uid: String,
+    pub namespace: String,
+    pub pod_name: String,
+    pub process_type: String,
+    pub phase: String,
+    pub node_name: Option<String>,
+}
+
+impl Store {
+    pub async fn connect(database_url: &str) -> Result<Self> {
+        let (client, connection) = tokio_postgres::connect(database_url, NoTls)
+            .await
+            .context("connecting to Postgres as the controller")?;
+
+        // The connection future drives the socket and must be polled for the client
+        // to work at all. When it ends the client starts failing, and the reconcile
+        // loop reconnects rather than this process dying — a controller that exits on
+        // a database blip stops reconciling a cluster that is otherwise fine.
+        tokio::spawn(async move {
+            if let Err(error) = connection.await {
+                tracing::warn!(%error, "database connection ended");
+            }
+        });
+
+        Ok(Self { client })
+    }
+
+    pub fn is_usable(&self) -> bool {
+        !self.client.is_closed()
+    }
+
+    /// Every environment in this region that should be running something.
+    ///
+    /// An environment with no active revision is not here: it has never been deployed,
+    /// so there is nothing to reconcile towards. The orphan sweep is what removes a
+    /// namespace whose environment has since gone away, which means a row being
+    /// deleted and a row losing its revision are handled by one mechanism rather than
+    /// two that can disagree.
+    pub async fn desired_environments(
+        &self,
+        region: &str,
+        secret_key: &[u8; 32],
+    ) -> Result<Vec<Environment>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT e.id,
+                        e.name,
+                        e.workspace_id,
+                        p.slug  AS project_slug,
+                        w.slug  AS workspace_slug,
+                        r.id    AS revision_id,
+                        r.version,
+                        a.image_ref,
+                        rp.id   AS runtime_profile_id,
+                        rp.health_check_path,
+                        rp.sleep_eligible,
+                        rp.idle_threshold_seconds,
+                        sb.encrypted_values
+                 FROM environments e
+                 JOIN projects   p  ON p.id  = e.project_id
+                 JOIN workspaces w  ON w.id  = e.workspace_id
+                 JOIN revisions  r  ON r.id  = e.active_revision_id
+                 JOIN artifacts  a  ON a.id  = r.artifact_id
+                 JOIN runtime_profiles rp ON rp.id = r.runtime_profile_id
+                 LEFT JOIN secret_bundles sb ON sb.id = r.secret_bundle_id
+                 WHERE e.deleted_at IS NULL
+                   AND w.deleted_at IS NULL
+                   AND e.region = $1",
+                &[&region],
+            )
+            .await
+            .context("loading desired environments")?;
+
+        let mut environments = Vec::with_capacity(rows.len());
+
+        for row in rows {
+            let profile_id: Uuid = row.get("runtime_profile_id");
+            let sealed: Option<Vec<u8>> = row.get("encrypted_values");
+
+            let env_vars = match sealed {
+                None => None,
+                Some(bytes) => Some(
+                    secrets::decrypt(secret_key, &bytes)
+                        // Named but not dumped: knowing which environment has an
+                        // undecryptable bundle is actionable, its contents are not.
+                        .with_context(|| {
+                            format!("secret bundle for environment {}", row.get::<_, Uuid>("id"))
+                        })?,
+                ),
+            };
+
+            environments.push(Environment {
+                workspace_id: row.get("workspace_id"),
+                workspace_slug: row.get("workspace_slug"),
+                project_slug: row.get("project_slug"),
+                environment_id: row.get("id"),
+                environment_name: row.get("name"),
+                revision_id: row.get("revision_id"),
+                revision_version: row.get("version"),
+                image_ref: row.get("image_ref"),
+                health_check_path: row.get("health_check_path"),
+                sleep_eligible: row.get("sleep_eligible"),
+                idle_threshold_seconds: row.get("idle_threshold_seconds"),
+                processes: self.processes_for(profile_id).await?,
+                env_vars,
+            });
+        }
+
+        Ok(environments)
+    }
+
+    async fn processes_for(&self, runtime_profile_id: Uuid) -> Result<Vec<Process>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT process_type::text AS process_type,
+                        command,
+                        size::text AS size,
+                        replica_floor,
+                        replica_ceiling
+                 FROM process_specs
+                 WHERE runtime_profile_id = $1
+                 ORDER BY process_type",
+                &[&runtime_profile_id],
+            )
+            .await
+            .context("loading process specs")?;
+
+        Ok(rows
+            .iter()
+            .map(|row| Process {
+                process_type: row.get("process_type"),
+                command: row.get("command"),
+                size: row.get("size"),
+                replica_floor: row.get("replica_floor"),
+                replica_ceiling: row.get("replica_ceiling"),
+            })
+            .collect())
+    }
+
+    /// Records a pod, keyed on its Kubernetes UID.
+    ///
+    /// Upsert rather than insert-or-check: a reconcile that runs twice over the same
+    /// pod must not create two rows, and the meter will bill from these.
+    pub async fn record_replica(&self, observed: &Observed) -> Result<()> {
+        self.client
+            .execute(
+                "INSERT INTO replicas
+                     (workspace_id, environment_id, revision_id, pod_uid, namespace,
+                      pod_name, process_type, phase, node_name, last_seen_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7::process_type, $8::replica_phase, $9, now())
+                 ON CONFLICT (pod_uid) DO UPDATE SET
+                     phase        = excluded.phase,
+                     node_name    = excluded.node_name,
+                     revision_id  = excluded.revision_id,
+                     last_seen_at = now(),
+                     stopped_at   = CASE
+                                      WHEN excluded.phase = 'stopped' THEN coalesce(replicas.stopped_at, now())
+                                      ELSE NULL
+                                    END",
+                &[
+                    &observed.workspace_id,
+                    &observed.environment_id,
+                    &observed.revision_id,
+                    &observed.pod_uid,
+                    &observed.namespace,
+                    &observed.pod_name,
+                    &observed.process_type,
+                    &observed.phase,
+                    &observed.node_name,
+                ],
+            )
+            .await
+            .context("recording an observed replica")?;
+
+        Ok(())
+    }
+
+    /// Closes out rows for pods the cluster no longer reports.
+    ///
+    /// A pod can vanish between two reconciles — evicted, deleted, node lost — and
+    /// nothing tells the controller. Without this the row stays live forever and
+    /// accrues usage for something that stopped running, which is the direction of
+    /// error a customer notices.
+    pub async fn stop_unseen_replicas(
+        &self,
+        environment_id: Uuid,
+        seen_pod_uids: &[String],
+    ) -> Result<u64> {
+        let affected = self
+            .client
+            .execute(
+                "UPDATE replicas
+                 SET phase = 'stopped', stopped_at = coalesce(stopped_at, now())
+                 WHERE environment_id = $1
+                   AND stopped_at IS NULL
+                   AND NOT (pod_uid = ANY($2))",
+                &[&environment_id, &seen_pod_uids],
+            )
+            .await
+            .context("stopping replicas the cluster no longer reports")?;
+
+        Ok(affected)
+    }
+
+    /// All environments' replicas, when the environment itself is gone.
+    pub async fn stop_all_replicas(&self, environment_id: Uuid) -> Result<u64> {
+        let affected = self
+            .client
+            .execute(
+                "UPDATE replicas
+                 SET phase = 'stopped', stopped_at = coalesce(stopped_at, now())
+                 WHERE environment_id = $1 AND stopped_at IS NULL",
+                &[&environment_id],
+            )
+            .await?;
+
+        Ok(affected)
+    }
+
+    /// Writes back what the environment now looks like.
+    ///
+    /// Only status and updated_at: those are the only columns the controller's role
+    /// is granted, so an attempt to write anything else here fails loudly rather than
+    /// quietly overwriting something a customer set.
+    pub async fn set_environment_status(&self, environment_id: Uuid, status: &str) -> Result<()> {
+        self.client
+            .execute(
+                "UPDATE environments
+                 SET status = $2::environment_status, updated_at = now()
+                 WHERE id = $1 AND status <> $2::environment_status",
+                &[&environment_id, &status],
+            )
+            .await
+            .context("updating environment status")?;
+
+        Ok(())
+    }
+
+    /// Workspace id for an environment, for closing out an environment that is gone.
+    pub async fn environment_workspace(&self, environment_id: Uuid) -> Result<Option<Uuid>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT workspace_id FROM environments WHERE id = $1",
+                &[&environment_id],
+            )
+            .await?;
+
+        Ok(rows.first().map(|row| row.get("workspace_id")))
+    }
+}
+
+/// Maps a pod's Kubernetes state onto the platform's own vocabulary.
+///
+/// Deliberately not a pass-through of `pod.status.phase`: Kubernetes calls a pod
+/// Running the moment its container starts, which is some way before it can serve a
+/// request. Readiness is what the platform means by ready, so that is what it says.
+#[must_use]
+pub fn phase_of(k8s_phase: &str, ready: bool, restarting: bool, deleting: bool) -> &'static str {
+    if deleting {
+        return "stopped";
+    }
+
+    match k8s_phase {
+        "Pending" => "pending",
+        "Succeeded" | "Failed" => "stopped",
+        "Running" if ready => "ready",
+        "Running" if restarting => "unhealthy",
+        "Running" => "starting",
+        _ => "pending",
+    }
+}
+
+#[must_use]
+pub fn env_vars_count(values: &Option<BTreeMap<String, String>>) -> usize {
+    values.as_ref().map_or(0, BTreeMap::len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_running_pod_is_not_ready_until_it_says_so() {
+        // The distinction the whole readiness-gated cutover depends on.
+        assert_eq!(phase_of("Running", false, false, false), "starting");
+        assert_eq!(phase_of("Running", true, false, false), "ready");
+    }
+
+    #[test]
+    fn a_restarting_pod_is_unhealthy_rather_than_merely_starting() {
+        assert_eq!(phase_of("Running", false, true, false), "unhealthy");
+    }
+
+    #[test]
+    fn a_ready_pod_stays_ready_even_while_restarting_elsewhere() {
+        // Ready wins: if it is serving traffic, calling it unhealthy would make the
+        // dashboard disagree with what users are experiencing.
+        assert_eq!(phase_of("Running", true, true, false), "ready");
+    }
+
+    #[test]
+    fn a_terminating_pod_is_stopped_whatever_it_claims() {
+        assert_eq!(phase_of("Running", true, false, true), "stopped");
+        assert_eq!(phase_of("Pending", false, false, true), "stopped");
+    }
+
+    #[test]
+    fn finished_and_failed_pods_are_both_stopped() {
+        assert_eq!(phase_of("Succeeded", false, false, false), "stopped");
+        assert_eq!(phase_of("Failed", false, false, false), "stopped");
+    }
+
+    #[test]
+    fn an_unrecognised_phase_is_pending_rather_than_ready() {
+        // Fails towards "not serving": calling an unknown state ready would route
+        // traffic to it.
+        assert_eq!(phase_of("SomethingNew", true, false, false), "pending");
+    }
+}
