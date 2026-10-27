@@ -8,7 +8,7 @@
 
 import type { MemberRole } from "@ryokai/contracts/generated";
 import { record } from "./audit.ts";
-import { scopedTransaction, unscoped, withScope, type Tx } from "./db.ts";
+import { scopedTransaction, withScope, type Tx } from "./db.ts";
 import { ApiError } from "./http/errors.ts";
 import { atLeast } from "./auth/rbac.ts";
 import { expiresIn, newOpaqueToken, PASSWORD_RESET_TTL_SECONDS } from "./auth/tokens.ts";
@@ -375,11 +375,21 @@ export async function auditLogFor(
   });
 }
 
+/**
+ * Looks up a workspace as a given user.
+ *
+ * The user is a required argument rather than an optional one: `workspaces` is under
+ * a policy, so a lookup without a scope silently finds nothing. Making the caller
+ * pass it means that cannot be forgotten.
+ */
 export async function workspaceBySlug(
   slug: string,
+  userId: string,
 ): Promise<{ id: string; slug: string; name: string } | null> {
-  const [workspace] = await unscoped()<{ id: string; slug: string; name: string }[]>`
-    SELECT id, slug, name FROM workspaces WHERE slug = ${slug} AND deleted_at IS NULL
-  `;
+  const [workspace] = await withScope({ userId }, (tx) =>
+    tx<{ id: string; slug: string; name: string }[]>`
+      SELECT id, slug, name FROM workspaces WHERE slug = ${slug} AND deleted_at IS NULL
+    `,
+  );
   return workspace ?? null;
 }

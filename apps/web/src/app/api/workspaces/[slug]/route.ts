@@ -15,7 +15,7 @@ export async function GET(_request: Request, { params }: Params): Promise<Respon
 
     // Loaded after the membership check, so a workspace nobody is a member of is a
     // 404 before its name is ever read.
-    const workspace = await workspaceBySlug(slug);
+    const workspace = await workspaceBySlug(slug, member.userId);
 
     return ok({
       workspace: {

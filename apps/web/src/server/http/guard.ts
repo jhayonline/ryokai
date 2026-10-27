@@ -10,7 +10,7 @@ import type { MemberRole } from "@ryokai/contracts/generated";
 import { can, Forbidden, type Capability } from "../auth/rbac.ts";
 import { sessionIsLive } from "../auth/sessions.ts";
 import { verifyAccessToken } from "../auth/tokens.ts";
-import { unscoped } from "../db.ts";
+import { withScope } from "../db.ts";
 import { readAccessToken } from "./cookies.ts";
 import { originIsTrusted } from "./context.ts";
 import { ApiError } from "./errors.ts";
@@ -95,15 +95,20 @@ export async function requireMember(
 ): Promise<MemberPrincipal> {
   const principal = await requirePrincipal();
 
-  const [row] = await unscoped()<{ workspaceId: string; role: MemberRole }[]>`
-    SELECT w.id AS workspace_id, m.role
-    FROM workspaces w
-    JOIN members m ON m.workspace_id = w.id
-    WHERE w.slug = ${workspaceSlug}
-      AND w.deleted_at IS NULL
-      AND m.user_id = ${principal.userId}
-      AND m.accepted_at IS NOT NULL
-  `;
+  // Scoped to the user, not unscoped: `workspaces` and `members` are both under
+  // policies, and the ones that expose a user's own rows compare against the user
+  // session variable. Read without it, this finds nothing and every workspace 404s.
+  const [row] = await withScope({ userId: principal.userId }, (tx) =>
+    tx<{ workspaceId: string; role: MemberRole }[]>`
+      SELECT w.id AS workspace_id, m.role
+      FROM workspaces w
+      JOIN members m ON m.workspace_id = w.id
+      WHERE w.slug = ${workspaceSlug}
+        AND w.deleted_at IS NULL
+        AND m.user_id = ${principal.userId}
+        AND m.accepted_at IS NOT NULL
+    `,
+  );
 
   if (row === undefined) throw new ApiError("not_found");
 
