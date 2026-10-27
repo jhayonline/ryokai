@@ -1,0 +1,208 @@
+// Generated from packages/contracts/src/domain.ts. Do not edit by hand.
+// Run `bun run generate` at the repository root after changing the contract.
+// Source: src/domain.ts
+
+
+// Lifecycle of a tenant.
+export const WORKSPACE_STATUS = ["active", "suspended", "closed"] as const;
+export type WorkspaceStatus = (typeof WORKSPACE_STATUS)[number];
+/**
+ * - `suspended` — Compute stopped; all data retained.
+ * - `closed` — Closed by the owner; awaiting data reclamation.
+ */
+export const WORKSPACE_STATUS_DOC = WORKSPACE_STATUS;
+
+// A member's authority within a workspace. Ordered least to most privileged.
+export const MEMBER_ROLE = ["observer", "engineer", "maintainer", "owner"] as const;
+export type MemberRole = (typeof MEMBER_ROLE)[number];
+/**
+ * - `observer` — Read-only. Never sees secret values.
+ * - `engineer` — Deploy, roll back, read secrets.
+ * - `maintainer` — Settings, secrets, domains, members.
+ * - `owner` — Billing and workspace deletion. At least one per workspace.
+ */
+export const MEMBER_ROLE_DOC = MEMBER_ROLE;
+
+// Source control host backing a project.
+export const GIT_PROVIDER = ["github"] as const;
+export type GitProvider = (typeof GIT_PROVIDER)[number];
+
+// What an environment is for. Determines URL shape and lifecycle.
+export const ENVIRONMENT_KIND = ["production", "preview"] as const;
+export type EnvironmentKind = (typeof ENVIRONMENT_KIND)[number];
+/**
+ * - `preview` — Created per pull request, torn down on merge or close.
+ */
+export const ENVIRONMENT_KIND_DOC = ENVIRONMENT_KIND;
+
+// Observed runtime state, written by the workers and read by the dashboard.
+export const ENVIRONMENT_STATUS = ["created", "deploying", "running", "sleeping", "suspended", "failed", "archived"] as const;
+export type EnvironmentStatus = (typeof ENVIRONMENT_STATUS)[number];
+/**
+ * - `created` — Exists, never deployed.
+ * - `sleeping` — Scaled to zero on idle. No compute charge accruing.
+ * - `suspended` — Stopped for zero balance or a spending limit. Data retained.
+ * - `failed` — Last deployment failed; the previous revision may still serve.
+ */
+export const ENVIRONMENT_STATUS_DOC = ENVIRONMENT_STATUS;
+
+/**
+ * The tenant. Owns the wallet, the team and the projects. Every tenant-scoped query is bounded by a workspace.
+ * @table workspaces
+ */
+export interface Workspace {
+  id: string;
+  name: string;
+  /** Lowercase, used in default hostnames. Globally unique. */
+  slug: string;
+  status: WorkspaceStatus;
+  createdAt: string;
+  updatedAt: string;
+  /** Set when soft-deleted; excluded from every default query. */
+  deletedAt: string | null;
+}
+
+/**
+ * An identity. A user belongs to zero or more workspaces through members. Credentials deliberately do not appear in this contract: the password hash lives in the database and never crosses the API boundary.
+ * @table users
+ */
+export interface User {
+  id: string;
+  /** Lowercased on write. Globally unique. */
+  email: string;
+  name: string;
+  emailVerifiedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** Set when soft-deleted; excluded from every default query. */
+  deletedAt: string | null;
+}
+
+/**
+ * A user's place in a workspace. One row per user per workspace.
+ * @table members
+ */
+export interface Member {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  role: MemberRole;
+  /** Null for the workspace creator. */
+  invitedByUserId: string | null;
+  /** Null while an invitation is outstanding. */
+  acceptedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * A workspace's prepaid balance. Amounts are integer pesewas; there is no floating point anywhere in the money path. The balance is a cached rollup of the ledger and is reconciled against it on a schedule.
+ * @table wallets
+ */
+export interface Wallet {
+  id: string;
+  workspaceId: string;
+  /** ISO 4217. 'GHS' today; present so a second currency is not a migration. */
+  currency: string;
+  balancePesewas: string;
+  /** Notify at or below this balance. Customer-configurable. */
+  lowBalanceThresholdPesewas: string;
+  /** Last time the balance was verified against the ledger. */
+  balanceReconciledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * A connected repository. Holds what every environment of it shares; the deployable unit is the environment, not the project.
+ * @table projects
+ */
+export interface Project {
+  id: string;
+  workspaceId: string;
+  name: string;
+  /** Lowercase, used in default hostnames. Unique within a workspace. */
+  slug: string;
+  createdAt: string;
+  updatedAt: string;
+  /** Set when soft-deleted; excluded from every default query. */
+  deletedAt: string | null;
+}
+
+/**
+ * Where a project's code comes from. One per project.
+ * @table git_sources
+ */
+export interface GitSource {
+  id: string;
+  projectId: string;
+  provider: GitProvider;
+  /** Provider's installation identifier, not a user token. */
+  installationId: string;
+  /** Provider's stable numeric repository id. Survives a rename. */
+  repositoryId: string;
+  /** owner/name, for display. May go stale after a rename. */
+  repositoryFullName: string;
+  defaultBranch: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * A running copy of a project, and the unit that has a URL, secrets, a database and a bill.
+ * @table environments
+ */
+export interface Environment {
+  id: string;
+  projectId: string;
+  /** Denormalised from the project so tenant isolation and billing never need a join. */
+  workspaceId: string;
+  /** 'production', or the branch slug for a preview. */
+  name: string;
+  kind: EnvironmentKind;
+  status: EnvironmentStatus;
+  /** The branch that deploys here. */
+  branch: string;
+  /** Subdirectory to build from; empty string for the repository root. */
+  rootDirectory: string;
+  /** Where this environment runs. Set at creation, immutable. */
+  region: string;
+  createdAt: string;
+  updatedAt: string;
+  /** Set when soft-deleted; excluded from every default query. */
+  deletedAt: string | null;
+}
+
+/**
+ * An immutable record of a privileged action. Append-only: no updated_at, no deletion. Written for every secret, domain, member, billing and deletion change, and relied on for support disputes.
+ * @table audit_log_entries
+ */
+export interface AuditLogEntry {
+  id: string;
+  workspaceId: string;
+  /** Null when the actor is the platform itself. */
+  actorUserId: string | null;
+  /** Dotted and past tense: 'member.invited', 'secret.updated'. */
+  action: string;
+  /** The entity kind acted on. */
+  subjectType: string;
+  subjectId: string | null;
+  /** Secret values are redacted before they reach this column. */
+  before: unknown | null;
+  after: unknown | null;
+  ipAddress: string | null;
+  userAgent: string | null;
+  createdAt: string;
+}
+
+/** Table name for each entity, so a query never hard-codes one. */
+export const TABLES = {
+  Workspace: "workspaces",
+  User: "users",
+  Member: "members",
+  Wallet: "wallets",
+  Project: "projects",
+  GitSource: "git_sources",
+  Environment: "environments",
+  AuditLogEntry: "audit_log_entries",
+} as const;
