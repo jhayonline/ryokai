@@ -68,27 +68,72 @@ describe("the controller role", () => {
   test("cannot delete a revision or an artifact", async () => {
     // A controller that can drop a revision is a controller that can lose the
     // rollback target an incident depends on.
-    const grants = await owner<{ tableName: string; privilegeType: string }[]>`
-      SELECT table_name, privilege_type
+    const grants = await owner<{ table_name: string }[]>`
+      SELECT table_name
       FROM information_schema.role_table_grants
       WHERE grantee = 'ryokai_conductor'
         AND table_name IN ('revisions', 'artifacts', 'secret_bundles', 'environments')
         AND privilege_type = 'DELETE'
     `;
 
-    expect(grants).toHaveLength(0);
+    expect(grants.map((grant) => grant.table_name)).toEqual([]);
   });
 
   test("cannot write a customer's revisions or secrets", async () => {
-    const writes = await owner<{ tableName: string; privilegeType: string }[]>`
-      SELECT table_name, privilege_type
+    const writes = await owner<{ table_name: string }[]>`
+      SELECT table_name
       FROM information_schema.role_table_grants
       WHERE grantee = 'ryokai_conductor'
         AND table_name IN ('revisions', 'artifacts', 'secret_bundles')
         AND privilege_type IN ('INSERT', 'UPDATE')
     `;
 
-    expect(writes).toHaveLength(0);
+    expect(writes.map((write) => write.table_name)).toEqual([]);
+  });
+});
+
+describe("the build worker role", () => {
+  test("creates artifacts but cannot write a revision", async () => {
+    const grants = await owner<{ table_name: string }[]>`
+      SELECT DISTINCT table_name
+      FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_forge'
+        AND privilege_type IN ('INSERT', 'UPDATE', 'DELETE')
+      ORDER BY table_name
+    `;
+
+    const writable = new Set(grants.map((grant) => grant.table_name));
+    // Guards the assertions below: an empty set would satisfy every "cannot write"
+    // check for the wrong reason.
+    expect(writable.size).toBeGreaterThan(0);
+
+    // Its output is an artifact, and an artifact is inert until a revision points at
+    // it. A builder that can write a revision can put an unbuilt image in production.
+    expect(writable.has("artifacts")).toBe(true);
+    expect(writable.has("revisions")).toBe(false);
+    expect(writable.has("secret_bundles")).toBe(false);
+    expect(writable.has("wallets")).toBe(false);
+    expect(writable.has("members")).toBe(false);
+  });
+
+  test("holds no DELETE anywhere", async () => {
+    const deletes = await owner<{ table_name: string }[]>`
+      SELECT table_name FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_forge' AND privilege_type = 'DELETE'
+    `;
+
+    expect(deletes.map((row) => row.table_name)).toEqual([]);
+  });
+
+  test("cannot read a customer's secrets", async () => {
+    const reads = await owner<{ table_name: string }[]>`
+      SELECT table_name FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_forge'
+        AND privilege_type = 'SELECT'
+        AND table_name IN ('secret_bundles', 'user_credentials', 'wallets')
+    `;
+
+    expect(reads.map((row) => row.table_name)).toEqual([]);
   });
 });
 
@@ -111,6 +156,9 @@ describe("every tenant table", () => {
       "secret_bundles",
       "revisions",
       "replicas",
+      "github_installations",
+      "deployments",
+      "deployment_log_lines",
     ];
 
     const state = await owner<{ relname: string; relrowsecurity: boolean; policies: number }[]>`

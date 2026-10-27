@@ -14,6 +14,10 @@ const OWNER_URL =
 const APP_URL =
   process.env["DATABASE_URL"] ?? "postgresql://ryokai_app:ryokai@127.0.0.1:55432/ryokai";
 
+// Raw column names, not camelCased. These tests assert against catalogue views whose
+// columns are named by Postgres, and silently renaming them would make an assertion
+// read a field that is always undefined — which passes whenever the assertion is
+// "this is empty".
 export const owner = postgres(OWNER_URL, { onnotice: () => {} });
 export const app = postgres(APP_URL, { onnotice: () => {} });
 
