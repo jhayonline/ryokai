@@ -224,6 +224,181 @@ impl std::fmt::Display for ProcessSize {
     }
 }
 
+/// Where an attempt to deploy has reached. This is the state a developer watches, so the names are the ones shown to them rather than internal stages.
+/// - `queued`: Accepted, waiting for a builder.
+/// - `detecting`: Reading the repository to work out how to build it.
+/// - `publishing`: Pushing the image to the registry.
+/// - `releasing`: Creating the revision and handing it to the controller.
+/// - `live`: Serving.
+/// - `cancelled`: Stopped by a person, or superseded by a newer commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeploymentStatus {
+    Queued,
+    Detecting,
+    Building,
+    Publishing,
+    Releasing,
+    Live,
+    Failed,
+    Cancelled,
+}
+
+impl DeploymentStatus {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Detecting => "detecting",
+            Self::Building => "building",
+            Self::Publishing => "publishing",
+            Self::Releasing => "releasing",
+            Self::Live => "live",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+impl std::fmt::Display for DeploymentStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What caused this attempt. Kept because 'why did this deploy at 3am' is a question support gets.
+/// - `push`: A commit arrived on the environment's branch.
+/// - `manual`: Someone pressed deploy.
+/// - `rollback`: An earlier revision was promoted; no build runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeploymentTrigger {
+    Push,
+    Manual,
+    Rollback,
+    Api,
+}
+
+impl DeploymentTrigger {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Push => "push",
+            Self::Manual => "manual",
+            Self::Rollback => "rollback",
+            Self::Api => "api",
+        }
+    }
+}
+
+impl std::fmt::Display for DeploymentTrigger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How an image is produced.
+/// - `buildpack`: Cloud Native Buildpacks. The default, and what makes a deploy need no configuration.
+/// - `dockerfile`: The repository's own Dockerfile. Always wins when present: a developer who wrote one has already made the decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Builder {
+    Buildpack,
+    Dockerfile,
+}
+
+impl Builder {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Buildpack => "buildpack",
+            Self::Dockerfile => "dockerfile",
+        }
+    }
+}
+
+impl std::fmt::Display for Builder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What detection concluded the repository is. Shown to the developer before the first deploy and editable, because a wrong guess is a product bug and they should not have to live with it.
+/// - `node`: A package.json with a start script and no more specific signal.
+/// - `static`: No server process. Served by the edge, so it has no compute charge and never cold-starts.
+/// - `dockerfile`: The repository builds itself.
+/// - `unknown`: Nothing matched. The developer is asked rather than guessed at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Framework {
+    Nextjs,
+    Nuxt,
+    Laravel,
+    Django,
+    Rails,
+    Go,
+    Node,
+    Static,
+    Dockerfile,
+    Unknown,
+}
+
+impl Framework {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Nextjs => "nextjs",
+            Self::Nuxt => "nuxt",
+            Self::Laravel => "laravel",
+            Self::Django => "django",
+            Self::Rails => "rails",
+            Self::Go => "go",
+            Self::Node => "node",
+            Self::Static => "static",
+            Self::Dockerfile => "dockerfile",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl std::fmt::Display for Framework {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Which stream a build log line came from.
+/// - `platform`: Ryokai's own commentary, not the builder's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogStream {
+    Stdout,
+    Stderr,
+    Platform,
+}
+
+impl LogStream {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+            Self::Platform => "platform",
+        }
+    }
+}
+
+impl std::fmt::Display for LogStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Observed state of one pod, as the controller last saw it. Named for the platform rather than mirroring Kubernetes verbatim, so a change upstream does not become a change to the API.
 /// - `pending`: Scheduled, not yet running.
 /// - `starting`: Running but not yet passing its readiness probe.
@@ -577,6 +752,95 @@ pub struct Replica {
 impl Replica {
     /// The Postgres table backing this entity.
     pub const TABLE: &'static str = "replicas";
+}
+
+/// A GitHub App installation a workspace has connected. A GitHub App rather than an OAuth token on purpose: access is per-repository and controlled by the customer, it survives the connecting person leaving the workspace, and the tokens it mints are short-lived.
+///
+/// Table: `github_installations`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubInstallation {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    /// GitHub's numeric installation id.
+    pub installation_id: String,
+    /// The user or organisation the app is installed on.
+    pub account_login: String,
+    /// 'User' or 'Organization', as GitHub reports it.
+    pub account_type: String,
+    pub connected_by_user_id: Option<Uuid>,
+    /// Set when GitHub reports the installation suspended; tokens stop working.
+    pub suspended_at: Option<DateTime<Utc>>,
+    /// Set when the installation is deleted on GitHub. Kept rather than deleted so a project still shows why it stopped building.
+    pub removed_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl GithubInstallation {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "github_installations";
+}
+
+/// One attempt to make an environment run new code, and the thing a developer watches. Separate from the revision it produces: a deployment is an event with a duration and a log, a revision is an immutable result, and most failed deployments never produce one.
+///
+/// Table: `deployments`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Deployment {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub environment_id: Uuid,
+    pub trigger: DeploymentTrigger,
+    pub status: DeploymentStatus,
+    pub source_branch: String,
+    /// The full commit SHA built. Empty until the repository has been read.
+    pub source_commit: String,
+    /// The commit subject, for the dashboard. Empty when unknown.
+    pub source_message: String,
+    pub builder: Builder,
+    pub framework: Framework,
+    /// Subdirectory built; empty string for the repository root.
+    pub root_directory: String,
+    /// Set once an image exists. Null for every deployment that failed before publishing.
+    pub artifact_id: Option<Uuid>,
+    /// Set once the artifact has been bound into a revision.
+    pub revision_id: Option<Uuid>,
+    /// The Kubernetes Job running the build, so it can be found and cancelled.
+    pub job_name: Option<String>,
+    /// One line, written for the developer rather than quoting an internal error.
+    pub failure_reason: Option<String>,
+    pub queued_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl Deployment {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "deployments";
+}
+
+/// One line of build output. Append-only, and redacted before it is written: a build log is the most common way a credential committed by accident becomes permanent.
+///
+/// Table: `deployment_log_lines`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentLogLine {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub deployment_id: Uuid,
+    /// Monotonic per deployment. Ordering by timestamp alone loses lines emitted in the same millisecond.
+    pub sequence: i32,
+    pub stream: LogStream,
+    pub message: String,
+    pub at: DateTime<Utc>,
+}
+
+impl DeploymentLogLine {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "deployment_log_lines";
 }
 
 /// An immutable record of a privileged action. Append-only: no updated_at, no deletion. Written for every secret, domain, member, billing and deletion change, and relied on for support disputes.

@@ -68,6 +68,57 @@ export type ProcessSize = (typeof PROCESS_SIZE)[number];
  */
 export const PROCESS_SIZE_DOC = PROCESS_SIZE;
 
+// Where an attempt to deploy has reached. This is the state a developer watches, so the names are the ones shown to them rather than internal stages.
+export const DEPLOYMENT_STATUS = ["queued", "detecting", "building", "publishing", "releasing", "live", "failed", "cancelled"] as const;
+export type DeploymentStatus = (typeof DEPLOYMENT_STATUS)[number];
+/**
+ * - `queued` — Accepted, waiting for a builder.
+ * - `detecting` — Reading the repository to work out how to build it.
+ * - `publishing` — Pushing the image to the registry.
+ * - `releasing` — Creating the revision and handing it to the controller.
+ * - `live` — Serving.
+ * - `cancelled` — Stopped by a person, or superseded by a newer commit.
+ */
+export const DEPLOYMENT_STATUS_DOC = DEPLOYMENT_STATUS;
+
+// What caused this attempt. Kept because 'why did this deploy at 3am' is a question support gets.
+export const DEPLOYMENT_TRIGGER = ["push", "manual", "rollback", "api"] as const;
+export type DeploymentTrigger = (typeof DEPLOYMENT_TRIGGER)[number];
+/**
+ * - `push` — A commit arrived on the environment's branch.
+ * - `manual` — Someone pressed deploy.
+ * - `rollback` — An earlier revision was promoted; no build runs.
+ */
+export const DEPLOYMENT_TRIGGER_DOC = DEPLOYMENT_TRIGGER;
+
+// How an image is produced.
+export const BUILDER = ["buildpack", "dockerfile"] as const;
+export type Builder = (typeof BUILDER)[number];
+/**
+ * - `buildpack` — Cloud Native Buildpacks. The default, and what makes a deploy need no configuration.
+ * - `dockerfile` — The repository's own Dockerfile. Always wins when present: a developer who wrote one has already made the decision.
+ */
+export const BUILDER_DOC = BUILDER;
+
+// What detection concluded the repository is. Shown to the developer before the first deploy and editable, because a wrong guess is a product bug and they should not have to live with it.
+export const FRAMEWORK = ["nextjs", "nuxt", "laravel", "django", "rails", "go", "node", "static", "dockerfile", "unknown"] as const;
+export type Framework = (typeof FRAMEWORK)[number];
+/**
+ * - `node` — A package.json with a start script and no more specific signal.
+ * - `static` — No server process. Served by the edge, so it has no compute charge and never cold-starts.
+ * - `dockerfile` — The repository builds itself.
+ * - `unknown` — Nothing matched. The developer is asked rather than guessed at.
+ */
+export const FRAMEWORK_DOC = FRAMEWORK;
+
+// Which stream a build log line came from.
+export const LOG_STREAM = ["stdout", "stderr", "platform"] as const;
+export type LogStream = (typeof LOG_STREAM)[number];
+/**
+ * - `platform` — Ryokai's own commentary, not the builder's.
+ */
+export const LOG_STREAM_DOC = LOG_STREAM;
+
 // Observed state of one pod, as the controller last saw it. Named for the platform rather than mirroring Kubernetes verbatim, so a change upstream does not become a change to the API.
 export const REPLICA_PHASE = ["pending", "starting", "ready", "unhealthy", "stopped"] as const;
 export type ReplicaPhase = (typeof REPLICA_PHASE)[number];
@@ -320,6 +371,77 @@ export interface Replica {
 }
 
 /**
+ * A GitHub App installation a workspace has connected. A GitHub App rather than an OAuth token on purpose: access is per-repository and controlled by the customer, it survives the connecting person leaving the workspace, and the tokens it mints are short-lived.
+ * @table github_installations
+ */
+export interface GithubInstallation {
+  id: string;
+  workspaceId: string;
+  /** GitHub's numeric installation id. */
+  installationId: string;
+  /** The user or organisation the app is installed on. */
+  accountLogin: string;
+  /** 'User' or 'Organization', as GitHub reports it. */
+  accountType: string;
+  connectedByUserId: string | null;
+  /** Set when GitHub reports the installation suspended; tokens stop working. */
+  suspendedAt: string | null;
+  /** Set when the installation is deleted on GitHub. Kept rather than deleted so a project still shows why it stopped building. */
+  removedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * One attempt to make an environment run new code, and the thing a developer watches. Separate from the revision it produces: a deployment is an event with a duration and a log, a revision is an immutable result, and most failed deployments never produce one.
+ * @table deployments
+ */
+export interface Deployment {
+  id: string;
+  workspaceId: string;
+  environmentId: string;
+  trigger: DeploymentTrigger;
+  status: DeploymentStatus;
+  sourceBranch: string;
+  /** The full commit SHA built. Empty until the repository has been read. */
+  sourceCommit: string;
+  /** The commit subject, for the dashboard. Empty when unknown. */
+  sourceMessage: string;
+  builder: Builder;
+  framework: Framework;
+  /** Subdirectory built; empty string for the repository root. */
+  rootDirectory: string;
+  /** Set once an image exists. Null for every deployment that failed before publishing. */
+  artifactId: string | null;
+  /** Set once the artifact has been bound into a revision. */
+  revisionId: string | null;
+  /** The Kubernetes Job running the build, so it can be found and cancelled. */
+  jobName: string | null;
+  /** One line, written for the developer rather than quoting an internal error. */
+  failureReason: string | null;
+  queuedAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * One line of build output. Append-only, and redacted before it is written: a build log is the most common way a credential committed by accident becomes permanent.
+ * @table deployment_log_lines
+ */
+export interface DeploymentLogLine {
+  id: string;
+  workspaceId: string;
+  deploymentId: string;
+  /** Monotonic per deployment. Ordering by timestamp alone loses lines emitted in the same millisecond. */
+  sequence: number;
+  stream: LogStream;
+  message: string;
+  at: string;
+}
+
+/**
  * An immutable record of a privileged action. Append-only: no updated_at, no deletion. Written for every secret, domain, member, billing and deletion change, and relied on for support disputes.
  * @table audit_log_entries
  */
@@ -356,5 +478,8 @@ export const TABLES = {
   SecretBundle: "secret_bundles",
   Revision: "revisions",
   Replica: "replicas",
+  GithubInstallation: "github_installations",
+  Deployment: "deployments",
+  DeploymentLogLine: "deployment_log_lines",
   AuditLogEntry: "audit_log_entries",
 } as const;

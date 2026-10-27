@@ -9,7 +9,8 @@
  * Scope note: entities are added in the phase that first needs them, so this file
  * grows with the platform rather than describing tables nobody writes to yet.
  * Phase 1 covers tenancy, team, projects, environments and the audit log; phase 2
- * adds what the Kubernetes controller reads and writes.
+ * adds what the Kubernetes controller reads and writes; phase 3 adds deployments —
+ * the attempt to turn a commit into an artifact.
  */
 
 import {
@@ -101,6 +102,70 @@ export const contract: Contract = {
         { value: "medium", doc: "2 GB, 1 vCPU." },
         { value: "large", doc: "4 GB, 2 vCPU." },
       ],
+    },
+    {
+      name: "DeploymentStatus",
+      pgName: "deployment_status",
+      doc: "Where an attempt to deploy has reached. This is the state a developer watches, so the names are the ones shown to them rather than internal stages.",
+      values: [
+        { value: "queued", doc: "Accepted, waiting for a builder." },
+        { value: "detecting", doc: "Reading the repository to work out how to build it." },
+        { value: "building" },
+        { value: "publishing", doc: "Pushing the image to the registry." },
+        { value: "releasing", doc: "Creating the revision and handing it to the controller." },
+        { value: "live", doc: "Serving." },
+        { value: "failed" },
+        { value: "cancelled", doc: "Stopped by a person, or superseded by a newer commit." },
+      ],
+    },
+    {
+      name: "DeploymentTrigger",
+      pgName: "deployment_trigger",
+      doc: "What caused this attempt. Kept because 'why did this deploy at 3am' is a question support gets.",
+      values: [
+        { value: "push", doc: "A commit arrived on the environment's branch." },
+        { value: "manual", doc: "Someone pressed deploy." },
+        { value: "rollback", doc: "An earlier revision was promoted; no build runs." },
+        { value: "api" },
+      ],
+    },
+    {
+      name: "Builder",
+      pgName: "builder",
+      doc: "How an image is produced.",
+      values: [
+        {
+          value: "buildpack",
+          doc: "Cloud Native Buildpacks. The default, and what makes a deploy need no configuration.",
+        },
+        {
+          value: "dockerfile",
+          doc: "The repository's own Dockerfile. Always wins when present: a developer who wrote one has already made the decision.",
+        },
+      ],
+    },
+    {
+      name: "Framework",
+      pgName: "framework",
+      doc: "What detection concluded the repository is. Shown to the developer before the first deploy and editable, because a wrong guess is a product bug and they should not have to live with it.",
+      values: [
+        { value: "nextjs" },
+        { value: "nuxt" },
+        { value: "laravel" },
+        { value: "django" },
+        { value: "rails" },
+        { value: "go" },
+        { value: "node", doc: "A package.json with a start script and no more specific signal." },
+        { value: "static", doc: "No server process. Served by the edge, so it has no compute charge and never cold-starts." },
+        { value: "dockerfile", doc: "The repository builds itself." },
+        { value: "unknown", doc: "Nothing matched. The developer is asked rather than guessed at." },
+      ],
+    },
+    {
+      name: "LogStream",
+      pgName: "log_stream",
+      doc: "Which stream a build log line came from.",
+      values: [{ value: "stdout" }, { value: "stderr" }, { value: "platform", doc: "Ryokai's own commentary, not the builder's." }],
     },
     {
       name: "ReplicaPhase",
@@ -314,6 +379,67 @@ export const contract: Contract = {
         timestamp("started_at"),
         timestamp("last_seen_at", "Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed."),
         nullable(timestamp("stopped_at")),
+      ],
+    },
+    {
+      name: "GithubInstallation",
+      table: "github_installations",
+      doc: "A GitHub App installation a workspace has connected. A GitHub App rather than an OAuth token on purpose: access is per-repository and controlled by the customer, it survives the connecting person leaving the workspace, and the tokens it mints are short-lived.",
+      fields: [
+        uuid("id"),
+        uuid("workspace_id"),
+        text("installation_id", "GitHub's numeric installation id."),
+        text("account_login", "The user or organisation the app is installed on."),
+        text("account_type", "'User' or 'Organization', as GitHub reports it."),
+        nullable(uuid("connected_by_user_id")),
+        nullable(timestamp("suspended_at", "Set when GitHub reports the installation suspended; tokens stop working.")),
+        nullable(timestamp("removed_at", "Set when the installation is deleted on GitHub. Kept rather than deleted so a project still shows why it stopped building.")),
+        ...timestamps(),
+      ],
+    },
+    {
+      name: "Deployment",
+      table: "deployments",
+      doc: "One attempt to make an environment run new code, and the thing a developer watches. Separate from the revision it produces: a deployment is an event with a duration and a log, a revision is an immutable result, and most failed deployments never produce one.",
+      fields: [
+        uuid("id"),
+        uuid("workspace_id"),
+        uuid("environment_id"),
+        enumRef("trigger", "DeploymentTrigger"),
+        enumRef("status", "DeploymentStatus"),
+
+        text("source_branch"),
+        text("source_commit", "The full commit SHA built. Empty until the repository has been read."),
+        text("source_message", "The commit subject, for the dashboard. Empty when unknown."),
+
+        enumRef("builder", "Builder"),
+        enumRef("framework", "Framework"),
+        text("root_directory", "Subdirectory built; empty string for the repository root."),
+
+        nullable(uuid("artifact_id", "Set once an image exists. Null for every deployment that failed before publishing.")),
+        nullable(uuid("revision_id", "Set once the artifact has been bound into a revision.")),
+
+        nullable(text("job_name", "The Kubernetes Job running the build, so it can be found and cancelled.")),
+        nullable(text("failure_reason", "One line, written for the developer rather than quoting an internal error.")),
+
+        timestamp("queued_at"),
+        nullable(timestamp("started_at")),
+        nullable(timestamp("finished_at")),
+        ...timestamps(),
+      ],
+    },
+    {
+      name: "DeploymentLogLine",
+      table: "deployment_log_lines",
+      doc: "One line of build output. Append-only, and redacted before it is written: a build log is the most common way a credential committed by accident becomes permanent.",
+      fields: [
+        uuid("id"),
+        uuid("workspace_id"),
+        uuid("deployment_id"),
+        int("sequence", "Monotonic per deployment. Ordering by timestamp alone loses lines emitted in the same millisecond."),
+        enumRef("stream", "LogStream"),
+        text("message"),
+        timestamp("at"),
       ],
     },
     {

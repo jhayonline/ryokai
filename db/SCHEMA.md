@@ -80,6 +80,68 @@ A named compute size. Named rather than numeric so pricing is a table in cedis p
 | `medium` | 2 GB, 1 vCPU. |
 | `large` | 4 GB, 2 vCPU. |
 
+### `deployment_status`
+
+Where an attempt to deploy has reached. This is the state a developer watches, so the names are the ones shown to them rather than internal stages.
+
+| Value | Meaning |
+| --- | --- |
+| `queued` | Accepted, waiting for a builder. |
+| `detecting` | Reading the repository to work out how to build it. |
+| `building` | — |
+| `publishing` | Pushing the image to the registry. |
+| `releasing` | Creating the revision and handing it to the controller. |
+| `live` | Serving. |
+| `failed` | — |
+| `cancelled` | Stopped by a person, or superseded by a newer commit. |
+
+### `deployment_trigger`
+
+What caused this attempt. Kept because 'why did this deploy at 3am' is a question support gets.
+
+| Value | Meaning |
+| --- | --- |
+| `push` | A commit arrived on the environment's branch. |
+| `manual` | Someone pressed deploy. |
+| `rollback` | An earlier revision was promoted; no build runs. |
+| `api` | — |
+
+### `builder`
+
+How an image is produced.
+
+| Value | Meaning |
+| --- | --- |
+| `buildpack` | Cloud Native Buildpacks. The default, and what makes a deploy need no configuration. |
+| `dockerfile` | The repository's own Dockerfile. Always wins when present: a developer who wrote one has already made the decision. |
+
+### `framework`
+
+What detection concluded the repository is. Shown to the developer before the first deploy and editable, because a wrong guess is a product bug and they should not have to live with it.
+
+| Value | Meaning |
+| --- | --- |
+| `nextjs` | — |
+| `nuxt` | — |
+| `laravel` | — |
+| `django` | — |
+| `rails` | — |
+| `go` | — |
+| `node` | A package.json with a start script and no more specific signal. |
+| `static` | No server process. Served by the edge, so it has no compute charge and never cold-starts. |
+| `dockerfile` | The repository builds itself. |
+| `unknown` | Nothing matched. The developer is asked rather than guessed at. |
+
+### `log_stream`
+
+Which stream a build log line came from.
+
+| Value | Meaning |
+| --- | --- |
+| `stdout` | — |
+| `stderr` | — |
+| `platform` | Ryokai's own commentary, not the builder's. |
+
 ### `replica_phase`
 
 Observed state of one pod, as the controller last saw it. Named for the platform rather than mirroring Kubernetes verbatim, so a change upstream does not become a change to the API.
@@ -294,6 +356,64 @@ A pod that exists, as the controller observed it. Observed state, not desired: t
 | `started_at` | `timestamptz` | no | — |
 | `last_seen_at` | `timestamptz` | no | Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed. |
 | `stopped_at` | `timestamptz` | yes | — |
+
+### `github_installations`
+
+A GitHub App installation a workspace has connected. A GitHub App rather than an OAuth token on purpose: access is per-repository and controlled by the customer, it survives the connecting person leaving the workspace, and the tokens it mints are short-lived.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `installation_id` | `text` | no | GitHub's numeric installation id. |
+| `account_login` | `text` | no | The user or organisation the app is installed on. |
+| `account_type` | `text` | no | 'User' or 'Organization', as GitHub reports it. |
+| `connected_by_user_id` | `uuid` | yes | — |
+| `suspended_at` | `timestamptz` | yes | Set when GitHub reports the installation suspended; tokens stop working. |
+| `removed_at` | `timestamptz` | yes | Set when the installation is deleted on GitHub. Kept rather than deleted so a project still shows why it stopped building. |
+| `created_at` | `timestamptz` | no | — |
+| `updated_at` | `timestamptz` | no | — |
+
+### `deployments`
+
+One attempt to make an environment run new code, and the thing a developer watches. Separate from the revision it produces: a deployment is an event with a duration and a log, a revision is an immutable result, and most failed deployments never produce one.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `environment_id` | `uuid` | no | — |
+| `trigger` | `deployment_trigger` | no | — |
+| `status` | `deployment_status` | no | — |
+| `source_branch` | `text` | no | — |
+| `source_commit` | `text` | no | The full commit SHA built. Empty until the repository has been read. |
+| `source_message` | `text` | no | The commit subject, for the dashboard. Empty when unknown. |
+| `builder` | `builder` | no | — |
+| `framework` | `framework` | no | — |
+| `root_directory` | `text` | no | Subdirectory built; empty string for the repository root. |
+| `artifact_id` | `uuid` | yes | Set once an image exists. Null for every deployment that failed before publishing. |
+| `revision_id` | `uuid` | yes | Set once the artifact has been bound into a revision. |
+| `job_name` | `text` | yes | The Kubernetes Job running the build, so it can be found and cancelled. |
+| `failure_reason` | `text` | yes | One line, written for the developer rather than quoting an internal error. |
+| `queued_at` | `timestamptz` | no | — |
+| `started_at` | `timestamptz` | yes | — |
+| `finished_at` | `timestamptz` | yes | — |
+| `created_at` | `timestamptz` | no | — |
+| `updated_at` | `timestamptz` | no | — |
+
+### `deployment_log_lines`
+
+One line of build output. Append-only, and redacted before it is written: a build log is the most common way a credential committed by accident becomes permanent.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `deployment_id` | `uuid` | no | — |
+| `sequence` | `integer` | no | Monotonic per deployment. Ordering by timestamp alone loses lines emitted in the same millisecond. |
+| `stream` | `log_stream` | no | — |
+| `message` | `text` | no | — |
+| `at` | `timestamptz` | no | — |
 
 ### `audit_log_entries`
 
