@@ -1,0 +1,243 @@
+/**
+ * Tenant isolation.
+ *
+ * These tests exist because the application scoping its own queries is not a
+ * boundary — it is a convention, and conventions are one forgotten WHERE clause away
+ * from a cross-tenant data leak. Everything here is asserted through the `ryokai_app`
+ * role, which is what the platform actually connects as.
+ */
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+  app,
+  asWorkspace,
+  closeConnections,
+  owner,
+  removeWorkspace,
+  seedWorkspace,
+  type SeededWorkspace,
+} from "./helpers.ts";
+
+let alpha: SeededWorkspace;
+let beta: SeededWorkspace;
+
+beforeAll(async () => {
+  alpha = await seedWorkspace("alpha");
+  beta = await seedWorkspace("beta");
+});
+
+afterAll(async () => {
+  await removeWorkspace(alpha.workspaceId);
+  await removeWorkspace(beta.workspaceId);
+  await closeConnections();
+});
+
+describe("the application role", () => {
+  test("cannot bypass row-level security", async () => {
+    const [role] = await owner<{ rolbypassrls: boolean; rolsuper: boolean }[]>`
+      SELECT rolbypassrls, rolsuper FROM pg_roles WHERE rolname = 'ryokai_app'
+    `;
+
+    expect(role?.rolbypassrls).toBe(false);
+    expect(role?.rolsuper).toBe(false);
+  });
+
+  test("owns no tables, so no policy exempts it", async () => {
+    const owned = await owner<{ tablename: string }[]>`
+      SELECT tablename FROM pg_tables
+      WHERE schemaname = 'public' AND tableowner = 'ryokai_app'
+    `;
+
+    expect(owned).toHaveLength(0);
+  });
+});
+
+describe("every tenant table", () => {
+  test("has row-level security enabled and at least one policy", async () => {
+    const tables = [
+      "workspaces",
+      "members",
+      "wallets",
+      "projects",
+      "git_sources",
+      "environments",
+      "audit_log_entries",
+    ];
+
+    const state = await owner<{ relname: string; relrowsecurity: boolean; policies: number }[]>`
+      SELECT c.relname,
+             c.relrowsecurity,
+             (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid)::int AS policies
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relname = ANY (${tables})
+    `;
+
+    expect(state).toHaveLength(tables.length);
+    for (const row of state) {
+      expect(row.relrowsecurity).toBe(true);
+      expect(row.policies).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("an unscoped request", () => {
+  test("reads no projects at all", async () => {
+    const rows = await asWorkspace({}, (tx) => tx`SELECT id FROM projects`);
+    expect(rows).toHaveLength(0);
+  });
+
+  test("reads no environments, wallets or audit entries", async () => {
+    const [projects, environments, wallets, audit] = await asWorkspace({}, async (tx) => [
+      await tx`SELECT id FROM projects`,
+      await tx`SELECT id FROM environments`,
+      await tx`SELECT id FROM wallets`,
+      await tx`SELECT id FROM audit_log_entries`,
+    ]);
+
+    expect(projects).toHaveLength(0);
+    expect(environments).toHaveLength(0);
+    expect(wallets).toHaveLength(0);
+    expect(audit).toHaveLength(0);
+  });
+});
+
+describe("a request scoped to one workspace", () => {
+  test("sees only its own projects", async () => {
+    const rows = await asWorkspace({ workspaceId: alpha.workspaceId }, (tx) =>
+      tx<{ id: string; workspace_id: string }[]>`SELECT id, workspace_id FROM projects`,
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.id).toBe(alpha.projectId);
+  });
+
+  test("cannot read another workspace's project even by its exact id", async () => {
+    const rows = await asWorkspace({ workspaceId: alpha.workspaceId }, (tx) =>
+      tx`SELECT id FROM projects WHERE id = ${beta.projectId}`,
+    );
+
+    expect(rows).toHaveLength(0);
+  });
+
+  test("cannot read another workspace's environment, wallet or audit log", async () => {
+    const [environments, wallets, audit] = await asWorkspace(
+      { workspaceId: alpha.workspaceId },
+      async (tx) => [
+        await tx`SELECT id FROM environments WHERE id = ${beta.environmentId}`,
+        await tx`SELECT id FROM wallets WHERE workspace_id = ${beta.workspaceId}`,
+        await tx`SELECT id FROM audit_log_entries WHERE workspace_id = ${beta.workspaceId}`,
+      ],
+    );
+
+    expect(environments).toHaveLength(0);
+    expect(wallets).toHaveLength(0);
+    expect(audit).toHaveLength(0);
+  });
+
+  test("cannot write a row belonging to another workspace", async () => {
+    const attempt = asWorkspace({ workspaceId: alpha.workspaceId }, (tx) =>
+      tx`
+        INSERT INTO projects (workspace_id, name, slug)
+        VALUES (${beta.workspaceId}, 'Smuggled', 'smuggled')
+      `,
+    );
+
+    await expect(attempt).rejects.toThrow(/row-level security/i);
+  });
+
+  test("cannot update another workspace's row", async () => {
+    const result = await asWorkspace({ workspaceId: alpha.workspaceId }, (tx) =>
+      tx`UPDATE projects SET name = 'Renamed' WHERE id = ${beta.projectId}`,
+    );
+
+    expect(result.count).toBe(0);
+
+    const [untouched] = await owner<{ name: string }[]>`
+      SELECT name FROM projects WHERE id = ${beta.projectId}
+    `;
+    expect(untouched?.name).not.toBe("Renamed");
+  });
+
+  test("cannot delete another workspace's row", async () => {
+    const result = await asWorkspace({ workspaceId: alpha.workspaceId }, (tx) =>
+      tx`DELETE FROM projects WHERE id = ${beta.projectId}`,
+    );
+
+    expect(result.count).toBe(0);
+
+    const stillThere = await owner`SELECT id FROM projects WHERE id = ${beta.projectId}`;
+    expect(stillThere).toHaveLength(1);
+  });
+});
+
+describe("a user without a workspace scope", () => {
+  test("can list the workspaces they belong to, and only those", async () => {
+    const rows = await asWorkspace({ userId: alpha.userId }, (tx) =>
+      tx<{ id: string }[]>`SELECT id FROM workspaces`,
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.id).toBe(alpha.workspaceId);
+  });
+
+  test("can list their own memberships, and only those", async () => {
+    const rows = await asWorkspace({ userId: alpha.userId }, (tx) =>
+      tx<{ workspace_id: string }[]>`SELECT workspace_id FROM members`,
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.workspace_id).toBe(alpha.workspaceId);
+  });
+
+  test("cannot see another user's memberships", async () => {
+    const rows = await asWorkspace({ userId: alpha.userId }, (tx) =>
+      tx`SELECT id FROM members WHERE user_id = ${beta.userId}`,
+    );
+
+    expect(rows).toHaveLength(0);
+  });
+});
+
+describe("the audit log", () => {
+  test("accepts appends within scope", async () => {
+    const rows = await asWorkspace({ workspaceId: alpha.workspaceId }, async (tx) => {
+      await tx`
+        INSERT INTO audit_log_entries (workspace_id, actor_user_id, action, subject_type, subject_id)
+        VALUES (${alpha.workspaceId}, ${alpha.userId}, 'project.created', 'Project', ${alpha.projectId})
+      `;
+      return tx<{ action: string }[]>`SELECT action FROM audit_log_entries`;
+    });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.action).toBe("project.created");
+  });
+
+  test("refuses an update, even in scope", async () => {
+    const attempt = asWorkspace({ workspaceId: alpha.workspaceId }, (tx) =>
+      tx`UPDATE audit_log_entries SET action = 'project.deleted' WHERE workspace_id = ${alpha.workspaceId}`,
+    );
+
+    await expect(attempt).rejects.toThrow(/permission denied/i);
+  });
+
+  test("refuses a delete, even in scope", async () => {
+    const attempt = asWorkspace({ workspaceId: alpha.workspaceId }, (tx) =>
+      tx`DELETE FROM audit_log_entries WHERE workspace_id = ${alpha.workspaceId}`,
+    );
+
+    await expect(attempt).rejects.toThrow(/permission denied/i);
+  });
+});
+
+describe("scope leakage", () => {
+  test("does not survive the transaction that set it", async () => {
+    await asWorkspace({ workspaceId: alpha.workspaceId }, (tx) => tx`SELECT 1`);
+
+    // A pooled connection is reused. If scope were set at session level rather than
+    // transaction level, this next unscoped read would inherit the previous one's
+    // workspace — one request quietly serving another's data.
+    const rows = await app`SELECT current_workspace_id() AS scope`;
+    expect(rows[0]?.["scope"]).toBeNull();
+  });
+});
