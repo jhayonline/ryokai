@@ -140,6 +140,7 @@ Where a project's code comes from. One per project.
 | --- | --- | --- | --- |
 | `id` | `uuid` | no | — |
 | `project_id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | Denormalised from the project so tenant isolation never needs a join. |
 | `provider` | `git_provider` | no | — |
 | `installation_id` | `text` | no | Provider's installation identifier, not a user token. |
 | `repository_id` | `text` | no | Provider's stable numeric repository id. Survives a rename. |

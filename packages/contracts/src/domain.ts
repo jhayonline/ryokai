@@ -153,6 +153,7 @@ export const contract: Contract = {
       fields: [
         uuid("id"),
         uuid("project_id"),
+        uuid("workspace_id", "Denormalised from the project so tenant isolation never needs a join."),
         enumRef("provider", "GitProvider"),
         text("installation_id", "Provider's installation identifier, not a user token."),
         text("repository_id", "Provider's stable numeric repository id. Survives a rename."),

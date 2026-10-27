@@ -281,6 +281,8 @@ impl Project {
 pub struct GitSource {
     pub id: Uuid,
     pub project_id: Uuid,
+    /// Denormalised from the project so tenant isolation never needs a join.
+    pub workspace_id: Uuid,
     pub provider: GitProvider,
     /// Provider's installation identifier, not a user token.
     pub installation_id: String,

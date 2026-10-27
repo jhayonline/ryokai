@@ -136,6 +136,8 @@ export interface Project {
 export interface GitSource {
   id: string;
   projectId: string;
+  /** Denormalised from the project so tenant isolation never needs a join. */
+  workspaceId: string;
   provider: GitProvider;
   /** Provider's installation identifier, not a user token. */
   installationId: string;
