@@ -52,6 +52,46 @@ describe("the application role", () => {
   });
 });
 
+describe("the controller role", () => {
+  // The two roles exist to be different. If a future grant blurs them — the
+  // application gaining BYPASSRLS, or the controller gaining the ability to destroy a
+  // rollback target — this is where it surfaces.
+  test("can read across workspaces, which the application role cannot", async () => {
+    const [role] = await owner<{ rolbypassrls: boolean; rolsuper: boolean }[]>`
+      SELECT rolbypassrls, rolsuper FROM pg_roles WHERE rolname = 'ryokai_conductor'
+    `;
+
+    expect(role?.rolbypassrls).toBe(true);
+    expect(role?.rolsuper).toBe(false);
+  });
+
+  test("cannot delete a revision or an artifact", async () => {
+    // A controller that can drop a revision is a controller that can lose the
+    // rollback target an incident depends on.
+    const grants = await owner<{ tableName: string; privilegeType: string }[]>`
+      SELECT table_name, privilege_type
+      FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_conductor'
+        AND table_name IN ('revisions', 'artifacts', 'secret_bundles', 'environments')
+        AND privilege_type = 'DELETE'
+    `;
+
+    expect(grants).toHaveLength(0);
+  });
+
+  test("cannot write a customer's revisions or secrets", async () => {
+    const writes = await owner<{ tableName: string; privilegeType: string }[]>`
+      SELECT table_name, privilege_type
+      FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_conductor'
+        AND table_name IN ('revisions', 'artifacts', 'secret_bundles')
+        AND privilege_type IN ('INSERT', 'UPDATE')
+    `;
+
+    expect(writes).toHaveLength(0);
+  });
+});
+
 describe("every tenant table", () => {
   test("has row-level security enabled and at least one policy", async () => {
     // Every table added by a later migration belongs here too. A tenant table with
