@@ -152,7 +152,10 @@ pub fn build_job(request: &BuildRequest) -> Job {
                         ..PodSecurityContext::default()
                     }),
 
-                    init_containers: Some(vec![fetch_container(request)]),
+                    init_containers: Some(vec![
+                        fetch_container(request),
+                        configure_container(request),
+                    ]),
                     containers: vec![creator_container(request, &app_dir)],
                     volumes: Some(vec![
                         scratch("workspace"),
@@ -200,6 +203,54 @@ fn fetch_container(request: &BuildRequest) -> Container {
     }
 }
 
+/// Writes detection's `BP_*` variables into the platform directory.
+///
+/// This step exists because setting them as container environment variables does not
+/// work, which costs a confusing build to discover: the lifecycle reads its own
+/// configuration from the process environment, but buildpacks read theirs from
+/// `/platform/env/<NAME>` files. A static site built with `BP_WEB_SERVER` set only as
+/// an env var gets as far as `nginx provides unused nginx` and then
+/// `No buildpack groups passed detection` — which reads like the buildpack is missing
+/// rather than like its configuration never arrived.
+///
+/// The values are written from the container's own environment rather than
+/// interpolated into the script, so nothing ends up on a command line.
+fn configure_container(request: &BuildRequest) -> Container {
+    let env: Vec<EnvVar> = request
+        .build_env
+        .iter()
+        .map(|(key, value)| EnvVar {
+            name: key.clone(),
+            value: Some(value.clone()),
+            ..EnvVar::default()
+        })
+        .collect();
+
+    Container {
+        name: "configure".to_owned(),
+        image: Some("busybox:1.37".to_owned()),
+        command: Some(vec!["sh".to_owned(), "-c".to_owned()]),
+        args: Some(vec![
+            // No eval, and no values in the script text: the loop reads names and
+            // values out of the environment it was given.
+            r#"set -e
+mkdir -p /platform/env
+env | while IFS='=' read -r name value; do
+  case "$name" in
+    BP_*) printf '%s' "$value" > "/platform/env/$name" ;;
+  esac
+done
+echo "wrote $(ls /platform/env | wc -l) build variables""#
+                .to_owned(),
+        ]),
+        env: Some(env),
+        volume_mounts: Some(vec![mount("platform", "/platform")]),
+        security_context: Some(hardened()),
+        resources: Some(resources("50m", "32Mi", "100m", "64Mi")),
+        ..Container::default()
+    }
+}
+
 /// Runs the Cloud Native Buildpacks lifecycle, which detects, builds and pushes in one
 /// pass without a Docker daemon anywhere.
 fn creator_container(request: &BuildRequest, app_dir: &str) -> Container {
@@ -221,21 +272,13 @@ fn creator_container(request: &BuildRequest, app_dir: &str) -> Container {
     // The image reference is positional and must come last.
     args.push(request.image_ref.clone());
 
-    let mut env = vec![EnvVar {
+    // Only the lifecycle's own configuration. Buildpack configuration goes through
+    // /platform/env, written by the configure step above.
+    let env = vec![EnvVar {
         name: "CNB_PLATFORM_API".to_owned(),
         value: Some(PLATFORM_API.to_owned()),
         ..EnvVar::default()
     }];
-
-    // Detection's BP_* variables. Sorted so the same detection produces the same Job,
-    // which makes a diff between two builds mean something.
-    for (key, value) in &request.build_env {
-        env.push(EnvVar {
-            name: key.clone(),
-            value: Some(value.clone()),
-            ..EnvVar::default()
-        });
-    }
 
     Container {
         name: "build".to_owned(),
@@ -398,7 +441,7 @@ mod tests {
             .chain(spec.containers.iter())
             .collect();
 
-        assert_eq!(containers.len(), 2);
+        assert_eq!(containers.len(), 3);
         for container in containers {
             let security = container.security_context.clone().unwrap();
             assert_eq!(security.allow_privilege_escalation, Some(false));
@@ -532,19 +575,49 @@ mod tests {
         assert_eq!(api.value.as_deref(), Some(PLATFORM_API));
     }
 
+    // The finding that cost a confusing build: buildpacks read their configuration
+    // from /platform/env files, not from the container's environment. Set only as env
+    // vars, a static site fails with "nginx provides unused nginx" and then "No
+    // buildpack groups passed detection", which reads like a missing buildpack.
     #[test]
-    fn detection_env_reaches_the_build_deterministically() {
-        let env = pod(&request()).containers[0].env.clone().unwrap();
-        let names: Vec<String> = env.iter().map(|v| v.name.clone()).collect();
+    fn detection_env_is_written_to_the_platform_directory() {
+        let spec = pod(&request());
+        let configure = &spec.init_containers.as_ref().unwrap()[1];
 
+        assert_eq!(configure.name, "configure");
+        let names: Vec<String> = configure
+            .env
+            .clone()
+            .unwrap()
+            .iter()
+            .map(|v| v.name.clone())
+            .collect();
         assert!(names.contains(&"BP_NODE_RUN_SCRIPTS".to_owned()));
         assert!(names.contains(&"BP_WEB_SERVER".to_owned()));
 
-        // Same detection, same Job — so a diff between two builds means something.
-        assert_eq!(
-            pod(&request()).containers[0].env,
-            pod(&request()).containers[0].env
+        let script = configure.args.clone().unwrap().join(" ");
+        assert!(script.contains("/platform/env"));
+        // Values come out of the environment rather than being interpolated into the
+        // script, so nothing reaches a command line.
+        assert!(
+            !script.contains("nginx"),
+            "a value was baked into the script"
         );
+        assert!(!script.contains("eval"));
+    }
+
+    #[test]
+    fn the_build_container_carries_only_lifecycle_configuration() {
+        let env = pod(&request()).containers[0].env.clone().unwrap();
+        let names: Vec<String> = env.iter().map(|v| v.name.clone()).collect();
+
+        assert_eq!(names, vec!["CNB_PLATFORM_API".to_owned()]);
+    }
+
+    #[test]
+    fn the_same_detection_produces_the_same_job() {
+        // So a diff between two builds means something.
+        assert_eq!(build_job(&request()), build_job(&request()));
     }
 
     #[test]
