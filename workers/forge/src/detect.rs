@@ -53,6 +53,17 @@ impl Repository {
         self.contents.get(path).map(String::as_str)
     }
 
+    /// The version in `.python-version`, ignoring comments and blank lines.
+    fn pinned_python(&self) -> Option<String> {
+        let contents = self.read(".python-version")?;
+
+        contents
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(str::to_owned)
+    }
+
     /// Any path whose last two segments are `<something>/wsgi.py`.
     fn wsgi_module(&self) -> Option<String> {
         self.files.iter().find_map(|path| {
@@ -241,6 +252,19 @@ fn django(repo: &Repository) -> Detection {
     let mut detection =
         Detection::new(Framework::Django, Builder::Buildpack).note("Django detected.");
 
+    // Before the Procfile branch below, which returns early: the pinned version
+    // applies however the start command is decided.
+    //
+    // Passed through rather than left for the buildpack to find, so an unavailable
+    // version fails with "3.15 is not available" instead of the buildpack quietly
+    // choosing an older one — which then fails much later as four thousand characters
+    // of pip output about a package version it could not match.
+    if let Some(version) = repo.pinned_python() {
+        detection = detection
+            .env("BP_CPYTHON_VERSION", &version)
+            .note(&format!("Your .python-version asks for Python {version}."));
+    }
+
     if let Some(procfile_web) = procfile_web(repo) {
         return detection
             .start(&procfile_web)
@@ -255,7 +279,7 @@ fn django(repo: &Repository) -> Detection {
             .start(&format!(
                 "gunicorn {module}.wsgi:application --bind 0.0.0.0:$PORT"
             ))
-            .note(format!("Serving {module}.wsgi with gunicorn.").as_str());
+            .note(&format!("Serving {module}.wsgi with gunicorn."));
     } else {
         detection = detection.note(
             "No wsgi.py was found next to manage.py, so we could not work out the \
@@ -582,6 +606,32 @@ mod tests {
             detection.start_command.as_deref(),
             Some("gunicorn shop.wsgi:application --bind 0.0.0.0:$PORT")
         );
+    }
+
+    #[test]
+    fn django_passes_through_a_pinned_python_version() {
+        let repo = Repository::new(
+            ["manage.py", "shop/wsgi.py", ".python-version"]
+                .iter()
+                .map(|f| (*f).to_owned()),
+        )
+        .with_file(".python-version", "# The Python version to use.\n3.13\n");
+
+        let detection = detect(&repo);
+
+        // Passed on so an unavailable version fails loudly, rather than the buildpack
+        // quietly choosing an older one that the project's own dependencies reject.
+        assert_eq!(
+            detection.build_env.get("BP_CPYTHON_VERSION"),
+            Some(&"3.13".to_owned())
+        );
+        assert!(detection.notes.iter().any(|note| note.contains("3.13")));
+    }
+
+    #[test]
+    fn django_without_a_pinned_python_leaves_the_choice_to_the_buildpack() {
+        let detection = detect(&repo(&["manage.py", "shop/wsgi.py"]));
+        assert!(!detection.build_env.contains_key("BP_CPYTHON_VERSION"));
     }
 
     #[test]

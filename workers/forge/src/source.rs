@@ -16,7 +16,12 @@ use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
 /// Files detection parses rather than merely notices.
-const READ_FILES: [&str; 3] = ["package.json", "Procfile", "composer.json"];
+const READ_FILES: [&str; 4] = [
+    "package.json",
+    "Procfile",
+    "composer.json",
+    ".python-version",
+];
 
 /// How deep the walk goes.
 ///
