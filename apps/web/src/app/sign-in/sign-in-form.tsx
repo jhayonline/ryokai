@@ -1,13 +1,28 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { Field, FormProblem, Submit } from "@/components/field.tsx";
 import { post, type ApiFailure } from "@/lib/api.ts";
 
+/**
+ * Only same-origin paths are followed.
+ *
+ * `next` arrives in the query string, so it is attacker-supplied: anything that is
+ * not a plain relative path — an absolute URL, a protocol-relative `//evil.test` —
+ * is discarded rather than followed, or signing in becomes a way to bounce someone
+ * off Ryokai onto a convincing copy of it.
+ */
+function safeDestination(next: string | null): string {
+  if (next === null) return "/dashboard";
+  if (!next.startsWith("/") || next.startsWith("//")) return "/dashboard";
+  return next;
+}
+
 export function SignInForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
 
@@ -31,8 +46,9 @@ export function SignInForm() {
       return;
     }
 
-    // Which workspace is a server-side question, so the landing route resolves it.
-    router.push("/dashboard");
+    // Back to wherever they were headed; /dashboard resolves the workspace when
+    // there was no particular destination.
+    router.push(safeDestination(searchParams.get("next")));
   }
 
   return (
