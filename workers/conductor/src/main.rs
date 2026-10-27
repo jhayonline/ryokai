@@ -5,9 +5,11 @@
 //! holds no state of its own, so it can be restarted at any point in a reconcile
 //! without losing or duplicating anything.
 
+mod config;
 mod desired;
 mod naming;
 mod objects;
+mod secrets;
 mod sizes;
 
 fn main() {
