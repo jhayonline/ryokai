@@ -1,0 +1,38 @@
+# dependencies
+node_modules/
+.pnp.*
+.yarn/
+
+# builds
+.next/
+out/
+dist/
+build/
+target/
+
+# environment
+.env
+.env.*
+!.env.example
+
+# logs
+*.log
+npm-debug.log*
+bun-debug.log*
+
+# editors
+.vscode/
+.idea/
+*.swp
+
+# os
+.DS_Store
+Thumbs.db
+
+# test and coverage
+coverage/
+.nyc_output/
+
+# local state
+.cache/
+*.tsbuildinfo
