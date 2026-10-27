@@ -17,10 +17,10 @@ Kubernetes for the runtime, on infrastructure operated locally.
 
 ## Where it is
 
-**Phase 1 of 11 is complete.** There is a working multi-tenant control plane with
-accounts, workspaces, teams and an audit trail — and nothing yet that deploys code.
-Phase 2 stands up the cluster; phase 4 is the first point at which a repository becomes
-a running URL.
+**Phases 1 and 2 of 11 are complete.** There is a working multi-tenant control plane
+and a cluster that runs containers from a database row. What is missing is the part
+that turns a repository into that row: phase 3 builds images, and phase 4 joins the two
+into `GitHub → pick a repository → live URL`.
 
 What works today:
 
@@ -29,8 +29,13 @@ What works today:
 | Accounts | Sign up, sign in, email verification, password reset, rotating refresh tokens with reuse detection |
 | Workspaces | One per account at sign-up, renameable, with a prepaid wallet record |
 | Teams | Four roles, invitations by email, role changes and removal, with the invariants enforced |
-| Isolation | Row-level security on every tenant table, asserted by tests through the application's own database role |
+| Isolation | Row-level security on every tenant table, asserted through the application's own database role |
 | Audit | Every privileged action recorded, append-only at the database level |
+| Cluster | k3s with Cilium, cert-manager, a wildcard certificate, and separate control-plane and tenant node pools |
+| Runtime | A revision in Postgres becomes a namespace, quota, limits, four network policies, a Deployment, a Service and an Ingress — reachable over verified HTTPS |
+
+Not there yet: building an image from source, the dashboard having any way to deploy,
+metering, the wallet, and scale-to-zero.
 
 ## Running it
 
@@ -61,17 +66,26 @@ bun run generate:check    # generated types still match the contract
 cargo test --manifest-path workers/Cargo.toml
 ```
 
-CI runs all of these on every push.
+CI runs all of these on every push. The cluster suite is separate, because it builds a
+Kubernetes cluster from nothing and takes minutes:
+
+```sh
+deploy/cluster/toolchain.sh     # kubectl, k3d, helm into .bin — nothing system-wide
+deploy/cluster/cluster.sh up
+bun test deploy/cluster/tests
+```
+
+See [deploy/cluster/README.md](./deploy/cluster/README.md).
 
 ## Layout
 
 ```
 apps/web/          Next.js — marketing, dashboard, API, webhooks
-workers/           Rust cargo workspace; one crate per infrastructure worker
+workers/           Rust cargo workspace: shared types, and the conductor
 packages/contracts The domain contract, and the generators that keep TypeScript,
                    Rust and the schema reference in step
 db/                Forward-only migrations, the migration runner, isolation tests
-deploy/            Local compose file; cluster manifests arrive in phase 2
+deploy/            Local compose file, and the cluster: k3d config, bootstrap, manifests
 docs/              Architecture and roadmap
 ```
 
