@@ -1,0 +1,15 @@
+{
+  "name": "@ryokai/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./generated": "./src/generated/domain.ts"
+  },
+  "scripts": {
+    "generate": "bun run scripts/generate.ts",
+    "generate:check": "bun run scripts/generate.ts --check",
+    "typecheck": "tsc --noEmit"
+  }
+}
