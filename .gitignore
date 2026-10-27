@@ -37,3 +37,5 @@ coverage/
 .cache/
 *.tsbuildinfo
 
+apps/web/.next/
+apps/web/next-env.d.ts
