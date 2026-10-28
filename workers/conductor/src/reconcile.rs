@@ -275,6 +275,49 @@ impl Reconciler {
     /// paused keeps its namespace, because deleting it would take its persistent
     /// volumes too, and a controller that destroys data to tidy up is worse than an
     /// untidy cluster.
+    /// Scales every Deployment in a namespace to zero, leaving everything else alone.
+    async fn stop_workloads(&self, namespace: &str, environment_id: Uuid) -> Result<()> {
+        let deployments: Api<Deployment> = Api::namespaced(self.client.clone(), namespace);
+        let found = deployments
+            .list(&ListParams::default())
+            .await
+            .with_context(|| format!("listing workloads in {namespace}"))?;
+
+        for deployment in found.items {
+            let running = deployment
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.replicas)
+                .unwrap_or(0);
+
+            if running == 0 {
+                continue;
+            }
+
+            let name = deployment.name_any();
+            tracing::info!(environment = %environment_id, %name, "stopping workload");
+
+            // A scale patch rather than a full apply: this must not become a path that
+            // rewrites a pod template from a revision the environment is no longer
+            // pointing at.
+            deployments
+                .patch_scale(
+                    &name,
+                    &PatchParams::apply(FIELD_MANAGER).force(),
+                    &Patch::Apply(serde_json::json!({
+                        "apiVersion": "autoscaling/v1",
+                        "kind": "Scale",
+                        "metadata": { "name": name, "namespace": namespace },
+                        "spec": { "replicas": 0 }
+                    })),
+                )
+                .await
+                .with_context(|| format!("scaling {name} to zero"))?;
+        }
+
+        Ok(())
+    }
+
     async fn sweep(&self, store: &Store, reconciled: &HashSet<Uuid>) -> Result<()> {
         let namespaces: Api<Namespace> = Api::all(self.client.clone());
         let managed = namespaces
@@ -296,10 +339,13 @@ impl Reconciler {
             }
 
             if !store.environment_is_removable(id).await? {
-                tracing::debug!(
-                    environment = %id,
-                    "namespace kept: the environment still exists without an active revision"
-                );
+                // The environment exists and is live but points at no revision: paused
+                // by hand, or rolled back with nothing to fall back to. Its workloads
+                // are stopped rather than left running, because what they would
+                // otherwise do is crash-loop indefinitely against a revision nobody
+                // asked for — but the namespace, its volumes and its secrets stay,
+                // because "paused" must never mean "data destroyed".
+                self.stop_workloads(&namespace.name_any(), id).await?;
                 continue;
             }
 
