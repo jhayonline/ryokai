@@ -277,6 +277,129 @@ describe("the application role and usage", () => {
   });
 });
 
+describe("the treasury role", () => {
+  test("appends to the ledger and can never edit it", async () => {
+    // The ledger is the authority a balance is reconciled against. An authority its
+    // own writer can rewrite is not one.
+    const grants = await owner<{ privilege_type: string }[]>`
+      SELECT DISTINCT privilege_type FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_treasury' AND table_name = 'ledger_entries'
+    `;
+
+    expect(grants.map((grant) => grant.privilege_type).sort()).toEqual(["INSERT", "SELECT"]);
+  });
+
+  test("cannot delete anything at all", async () => {
+    const deletes = await owner<{ table_name: string }[]>`
+      SELECT table_name FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_treasury' AND privilege_type = 'DELETE'
+    `;
+
+    expect(deletes).toEqual([]);
+  });
+
+  test("can stop an environment and nothing else about it", async () => {
+    // Suspension retains every byte. A treasury that could clear an active revision
+    // or soft-delete an environment could turn a missed payment into data loss.
+    const columns = await owner<{ column_name: string }[]>`
+      SELECT column_name FROM information_schema.column_privileges
+      WHERE grantee = 'ryokai_treasury' AND table_name = 'environments'
+        AND privilege_type = 'UPDATE'
+    `;
+
+    expect(columns.map((column) => column.column_name).sort()).toEqual([
+      "status",
+      "updated_at",
+    ]);
+  });
+
+  test("cannot move a wallet's own configuration", async () => {
+    // It owns the balance and the cursors. The threshold is the customer's.
+    const columns = await owner<{ column_name: string }[]>`
+      SELECT column_name FROM information_schema.column_privileges
+      WHERE grantee = 'ryokai_treasury' AND table_name = 'wallets'
+        AND privilege_type = 'UPDATE'
+    `;
+
+    const granted = columns.map((column) => column.column_name);
+    expect(granted).not.toContain("low_balance_threshold_pesewas");
+    expect(granted).not.toContain("currency");
+    expect(granted).toContain("balance_pesewas");
+  });
+
+  test("can read a payment and cannot invent one", async () => {
+    // Creating a pending attempt belongs to the web tier, downstream of a person.
+    // The treasury only settles what a verified webhook confirmed — but it does have
+    // to be able to see it, which the first version of this grant forgot.
+    const table = await owner<{ privilege_type: string }[]>`
+      SELECT DISTINCT privilege_type FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_treasury' AND table_name = 'top_ups'
+    `;
+
+    expect(table.map((grant) => grant.privilege_type)).toEqual(["SELECT"]);
+
+    // The UPDATE is column-scoped, so it appears here rather than above.
+    const columns = await owner<{ column_name: string }[]>`
+      SELECT column_name FROM information_schema.column_privileges
+      WHERE grantee = 'ryokai_treasury' AND table_name = 'top_ups'
+        AND privilege_type = 'UPDATE'
+    `;
+
+    expect(columns.map((column) => column.column_name)).toContain("status");
+    expect(columns.map((column) => column.column_name)).not.toContain("amount_pesewas");
+  });
+
+  test("cannot read secrets or credentials", async () => {
+    const reads = await owner<{ table_name: string }[]>`
+      SELECT table_name FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_treasury'
+        AND table_name IN ('secret_bundles', 'user_credentials', 'github_installations')
+    `;
+
+    expect(reads.map((read) => read.table_name)).toEqual([]);
+  });
+});
+
+describe("the application role and money", () => {
+  test("reads the ledger and cannot write it", async () => {
+    // A compromised web tier must not be able to mint a balance.
+    const grants = await owner<{ privilege_type: string }[]>`
+      SELECT DISTINCT privilege_type FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_app' AND table_name = 'ledger_entries'
+    `;
+
+    expect(grants.map((grant) => grant.privilege_type)).toEqual(["SELECT"]);
+  });
+
+  test("can change the alert threshold and not the balance", async () => {
+    const columns = await owner<{ column_name: string }[]>`
+      SELECT column_name FROM information_schema.column_privileges
+      WHERE grantee = 'ryokai_app' AND table_name = 'wallets'
+        AND privilege_type = 'UPDATE'
+    `;
+
+    expect(columns.map((column) => column.column_name).sort()).toEqual([
+      "low_balance_threshold_pesewas",
+      "updated_at",
+    ]);
+  });
+
+  test("can start a payment and cannot settle one", async () => {
+    // Status is the provider's word, relayed through a verified webhook. A web tier
+    // that could set it to succeeded would be a free-money endpoint.
+    const columns = await owner<{ column_name: string }[]>`
+      SELECT column_name FROM information_schema.column_privileges
+      WHERE grantee = 'ryokai_app' AND table_name = 'top_ups'
+        AND privilege_type = 'UPDATE'
+    `;
+
+    const granted = columns.map((column) => column.column_name);
+    expect(granted).not.toContain("status");
+    expect(granted).not.toContain("amount_pesewas");
+    expect(granted).not.toContain("settled_at");
+  });
+});
+
 describe("every tenant table", () => {
   test("has row-level security enabled and at least one policy", async () => {
     // Every table added by a later migration belongs here too. A tenant table with
@@ -300,6 +423,9 @@ describe("every tenant table", () => {
       "deployments",
       "deployment_log_lines",
       "usage_ticks",
+      "top_ups",
+      "ledger_entries",
+      "budget_rules",
     ];
 
     const state = await owner<{ relname: string; relrowsecurity: boolean; policies: number }[]>`
