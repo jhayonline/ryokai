@@ -281,9 +281,13 @@ impl Store {
         // crash-loop, and nothing is deleted.
         transaction
             .execute(
+                // The CASE is cast explicitly: its branches are text literals, and
+                // assigning text to an enum column is an error rather than an
+                // implicit conversion.
                 "UPDATE environments
                  SET active_revision_id = $2,
-                     status = CASE WHEN $2::uuid IS NULL THEN 'failed' ELSE 'running' END,
+                     status = (CASE WHEN $2::uuid IS NULL THEN 'failed' ELSE 'deploying' END)
+                              ::environment_status,
                      updated_at = now()
                  WHERE id = $1",
                 &[&work.environment_id, &previous],
