@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { SleepMeter } from "@/components/sleep-meter.tsx";
+import { AccraGlobe } from "@/components/accra-globe.tsx";
 
 /** Indicative until phase 0 settles real rates. Labelled as such on the page. */
 const SIZES = [
@@ -244,7 +245,7 @@ export default function Home() {
               </div>
               <p>When your audience is in Ghana, your application should not take the scenic route through another continent. Ryokai keeps your application close to the people it is for.</p>
             </div>
-            <RegionField />
+            <div className="globe-frame"><AccraGlobe /><div className="globe-frame__label"><span>Accra</span><small>local region · online</small></div></div>
           </section>
 
           <section className="chapter-section">
@@ -305,10 +306,6 @@ function DeployJournal() {
     <div className="deploy-journal__steps"><span>GitHub</span><i /> <span>Build image</span><i /> <span>Accra region</span><i /> <span className="is-live">Live</span></div>
     <div className="deploy-journal__terminal"><div><span>ryokai</span> / ama-studio / production</div><p><b>✓</b> Repository connected</p><p><b>✓</b> Framework detected: Next.js</p><p><b>✓</b> Certificate issued</p><p><b>✓</b> Release is serving in Accra</p><footer><span>release 0042</span><span>ready</span></footer></div>
   </div>;
-}
-
-function RegionField() {
-  return <div className="region-field"><svg viewBox="0 0 1000 360" aria-hidden="true"><path d="M55 254C220 120 365 310 502 191S777 81 951 132" /><path d="M79 78C260 181 401 58 630 174S826 265 950 226" /><circle cx="502" cy="191" r="42" /><circle cx="502" cy="191" r="7" /></svg><div className="region-field__copy"><strong>Accra</strong><span>local region</span></div><div className="region-field__notes"><span>your repository</span><span>your users</span></div></div>;
 }
 
 function WalletLedger() {
