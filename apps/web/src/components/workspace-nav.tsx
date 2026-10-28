@@ -52,6 +52,13 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M8 8.4v6" />
     </Glyph>
   ),
+  billing: (
+    <Glyph>
+      <rect x="1.8" y="3.6" width="12.4" height="8.8" rx="1.6" />
+      <path d="M1.8 6.8h12.4" />
+      <path d="M4.4 10.2h2.4" />
+    </Glyph>
+  ),
   usage: (
     <Glyph>
       <path d="M2 13.2h12" />
@@ -100,6 +107,13 @@ export function WorkspaceNav({
       exact: false,
     },
     { href: `/${slug}/usage`, label: "Usage", icon: "usage", show: showUsage, exact: false },
+    {
+      href: `/${slug}/billing`,
+      label: "Billing",
+      icon: "billing",
+      show: showUsage,
+      exact: false,
+    },
     { href: `/${slug}/team`, label: "Team", icon: "team", show: showTeam, exact: false },
     {
       href: `/${slug}/settings`,
