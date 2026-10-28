@@ -137,6 +137,7 @@ data:
               - WORKER_HOST:9101
               - WORKER_HOST:9102
               - WORKER_HOST:9103
+              - WORKER_HOST:9104
         relabel_configs:
           - source_labels: [__address__]
             target_label: worker
@@ -150,6 +151,10 @@ data:
             target_label: worker
             regex: .*:9103
             replacement: releaser
+          - source_labels: [__address__]
+            target_label: worker
+            regex: .*:9104
+            replacement: meter
 
 ---
 apiVersion: v1
@@ -213,6 +218,35 @@ data:
                 that the collector's credentials still work; the live stream through
                 relay is unaffected, so this will not be visible to a customer
                 tailing their logs.
+
+          - alert: MeterStalled
+            expr: time() - ryokai_meter_last_pass_timestamp_seconds > 180
+            for: 3m
+            labels:
+              severity: critical
+            annotations:
+              summary: "The meter has not completed a pass in over three minutes"
+              detail: >-
+                Usage is not being counted. Unlike a stalled controller this does not
+                stop working for a customer, which is why it needs an alert: nothing
+                visibly breaks, and minutes outside the meter lookback cannot be
+                recovered afterwards.
+
+          # The failure a liveness check cannot see. A meter that is running,
+          # connected and accruing nothing looks healthy by every other measure, and
+          # the minutes it misses are gone once they fall outside its lookback.
+          - alert: MeterFallingBehind
+            expr: ryokai_meter_accrual_lag_seconds > 900
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The newest counted minute is more than fifteen minutes old"
+              detail: >-
+                The meter is up but not keeping up. Check that the controller is still
+                writing replica rows — usage is derived from those, so a stalled
+                reconcile loop shows up here as an idle platform rather than a broken
+                one.
 
           - alert: BuildQueueBacked
             expr: ryokai_forge_queue_depth > 5
