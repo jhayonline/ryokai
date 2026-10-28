@@ -1,0 +1,222 @@
+# Object storage for retained logs.
+#
+# MinIO, speaking the S3 API, because that is the interface every log shipper and
+# every backup tool already has a sink for — and because the production intent is the
+# same API in front of real capacity in Accra rather than a different one. Swapping
+# the endpoint is then a configuration change instead of a rewrite.
+#
+# One instance on an emptyDir in development. This is deliberately not durable: a
+# development cluster that pretended to keep logs across a rebuild would be lying
+# about the one property object storage exists to provide. Real capacity gets a
+# PersistentVolumeClaim and more than one instance.
+
+apiVersion: v1
+kind: Secret
+metadata:
+  name: object-storage
+  namespace: ryokai-system
+type: Opaque
+stringData:
+  # Development credentials, committed on purpose: this MinIO is reachable only from
+  # inside the cluster, holds nothing but a development cluster's own logs, and a
+  # bootstrap that invented a password would be a bootstrap nobody could run twice.
+  # Real capacity reads these from the secret store, and the manifest does not change.
+  accessKeyId: ryokai-dev
+  secretAccessKey: ryokai-dev-secret
+  bucket: ryokai-logs
+  region: accra
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: object-storage
+  namespace: ryokai-system
+spec:
+  selector:
+    app.kubernetes.io/name: object-storage
+  ports:
+    - name: s3
+      port: 9000
+      targetPort: s3
+    - name: console
+      port: 9001
+      targetPort: console
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: object-storage
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: object-storage
+    app.kubernetes.io/part-of: ryokai
+spec:
+  replicas: 1
+  # Recreate rather than RollingUpdate: two instances cannot hold the same volume, so
+  # a rolling update would wedge on a pod that can never become ready.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: object-storage
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: object-storage
+        app.kubernetes.io/part-of: ryokai
+    spec:
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        # So the emptyDir is writable by a process that is not root.
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: minio
+          image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+          args: ["server", "/data", "--console-address", ":9001"]
+          env:
+            - name: MINIO_ROOT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: object-storage
+                  key: accessKeyId
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: object-storage
+                  key: secretAccessKey
+            # Named for where this will actually run, so a log object's metadata says
+            # Accra rather than a default inherited from somewhere else.
+            - name: MINIO_REGION
+              valueFrom:
+                secretKeyRef:
+                  name: object-storage
+                  key: region
+          ports:
+            - name: s3
+              containerPort: 9000
+            - name: console
+              containerPort: 9001
+          livenessProbe:
+            httpGet:
+              path: /minio/health/live
+              port: s3
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /minio/health/ready
+              port: s3
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 768Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: 4Gi
+
+---
+# Creates the bucket. A Job rather than a step in the shipper's startup, because a
+# collector that creates its own bucket needs credentials that can create buckets, and
+# the collector should only be able to write objects.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: object-storage-bucket
+  namespace: ryokai-system
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: ryokai
+    spec:
+      restartPolicy: OnFailure
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: create-bucket
+          image: quay.io/minio/mc:RELEASE.2025-04-16T18-13-26Z
+          env:
+            - name: ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: object-storage
+                  key: accessKeyId
+            - name: SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: object-storage
+                  key: secretAccessKey
+            - name: BUCKET
+              valueFrom:
+                secretKeyRef:
+                  name: object-storage
+                  key: bucket
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              # The Service answers before MinIO is ready on a cold bootstrap.
+              until mc alias set store http://object-storage:9000 \
+                "$ACCESS_KEY_ID" "$SECRET_ACCESS_KEY" >/dev/null 2>&1; do
+                echo "waiting for object storage"
+                sleep 2
+              done
+
+              # Idempotent: the Job is re-applied on every bootstrap.
+              mc mb --ignore-existing "store/$BUCKET"
+
+              # Logs are kept for thirty days. Stated here rather than left to a
+              # cleanup script, so the retention is a property of the bucket and
+              # survives everything that writes to it.
+              mc ilm rule add --expire-days 30 "store/$BUCKET" 2>/dev/null \
+                || echo "expiry rule already present"
+
+              mc ls "store/$BUCKET"
+              echo "bucket ready: $BUCKET"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi

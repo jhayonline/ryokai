@@ -127,19 +127,36 @@ metrics() {
   $K -n ryokai-system rollout status deployment/vmalert --timeout=5m
 }
 
+logs() {
+  echo "==> object storage"
+  $K apply -f "$ROOT/deploy/cluster/manifests/70-object-storage.yaml"
+  $K -n ryokai-system rollout status deployment/object-storage --timeout=5m
+  $K -n ryokai-system wait --for=condition=complete job/object-storage-bucket --timeout=5m
+
+  echo "==> log collector"
+  $K apply -f "$ROOT/deploy/cluster/manifests/71-logs.yaml"
+
+  # The config is a ConfigMap, and a running collector does not re-read it. Restarted
+  # unconditionally so re-running this target actually applies what was just changed.
+  $K -n ryokai-logs rollout restart daemonset/log-collector
+  $K -n ryokai-logs rollout status daemonset/log-collector --timeout=5m
+}
+
 case "${1:-all}" in
   cilium) cilium ;;
   certs) certs ;;
   datastores) datastores ;;
   metrics) metrics ;;
+  logs) logs ;;
   all)
     cilium
     certs
     datastores
     metrics
+    logs
     ;;
   *)
-    echo "usage: bootstrap.sh [all|cilium|certs|datastores|metrics]" >&2
+    echo "usage: bootstrap.sh [all|cilium|certs|datastores|metrics|logs]" >&2
     exit 1
     ;;
 esac

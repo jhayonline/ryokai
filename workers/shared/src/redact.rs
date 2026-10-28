@@ -36,7 +36,12 @@ pub mod patterns {
     pub const PREFIXED_TOKENS: &str = r"\b(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,})";
 
     /// `NAME=value` where the name says it is a secret.
-    pub const NAMED_SECRET: &str = r"(?i)\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|ACCESS_KEY|CREDENTIAL)[A-Z0-9_]*)(\s*[=:]\s*)(\x22[^\x22]*\x22|'[^']*'|[^\s\x22']+)";
+    ///
+    /// Both quote characters are written `\x22` and `\x27` rather than literally, so
+    /// the pattern can be embedded in any host syntax — Rust here, a quoted VRL
+    /// literal in the log pipeline — without being escaped differently in each and
+    /// drifting apart.
+    pub const NAMED_SECRET: &str = r"(?i)\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|ACCESS_KEY|CREDENTIAL)[A-Z0-9_]*)(\s*[=:]\s*)(\x22[^\x22]*\x22|\x27[^\x27]*\x27|[^\s\x22\x27]+)";
 
     /// `Authorization: Bearer …` and friends.
     pub const AUTH_HEADER: &str =
@@ -44,6 +49,17 @@ pub mod patterns {
 
     /// The first line of a PEM private key.
     pub const PEM_HEADER: &str = r"-----BEGIN [A-Z ]*PRIVATE KEY-----";
+
+    /// A line that is nothing but a base64 block.
+    ///
+    /// How the log pipeline suppresses the body of a private key. [`super::Redactor`]
+    /// does better — it tracks the block and drops it outright — but that needs state
+    /// across lines, and the pipeline sees each line as an independent event with no
+    /// memory of the one before it.
+    ///
+    /// Narrow on purpose: anchored, long, and containing nothing but base64. Real log
+    /// output does not look like this, and a key body always does.
+    pub const BASE64_BLOCK: &str = r"^[A-Za-z0-9+/]{40,}={0,2}$";
 }
 
 /// Credentials embedded in a URL.
