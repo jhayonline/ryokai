@@ -295,6 +295,11 @@ impl Store {
             .await
             .context("restoring the previous revision")?;
 
+        // Capped: Kubernetes' pull errors repeat the whole image reference three
+        // times and run past nine hundred characters. A status field that long is not
+        // read, and the useful part is the beginning.
+        let reason = truncate(reason, 400);
+
         transaction
             .execute(
                 "UPDATE deployments
@@ -339,4 +344,14 @@ impl Store {
             .context("appending a release log line")?;
         Ok(())
     }
+}
+
+/// Keeps a message to a readable length, saying so rather than cutting silently.
+fn truncate(message: &str, limit: usize) -> String {
+    if message.chars().count() <= limit {
+        return message.to_owned();
+    }
+
+    let kept: String = message.chars().take(limit).collect();
+    format!("{kept}…")
 }
