@@ -118,10 +118,12 @@ metrics() {
   sed "s/WORKER_HOST/${worker_host}/g" \
     "$ROOT/deploy/cluster/manifests/61-metrics.yaml" | $K apply -f -
 
-  # The scrape config is a ConfigMap, and a running VictoriaMetrics re-reads it on its
-  # own schedule rather than on change — so a changed address would otherwise take a
-  # minute to take effect, which looks like a broken target.
+  # Both read their config from a ConfigMap and neither re-reads it on change, so
+  # without this a changed scrape target or a new alert rule is applied, reported as
+  # applied, and quietly not in effect. vmalert is the worse of the two to miss: a
+  # rule that was never loaded looks exactly like a rule that is not firing.
   $K -n ryokai-system rollout restart deployment/victoria-metrics
+  $K -n ryokai-system rollout restart deployment/vmalert
 
   $K -n ryokai-system rollout status deployment/victoria-metrics --timeout=5m
   $K -n ryokai-system rollout status deployment/vmalert --timeout=5m

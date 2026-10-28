@@ -90,6 +90,26 @@ data:
             regex: (.+?)(?::\d+)?
             replacement: ${1}:9100
 
+      # The log collector, one per node. A pipeline that has stopped shipping loses
+      # logs silently — nothing fails, the objects simply stop appearing — so its own
+      # counters are the only way to find out before someone goes looking for a log
+      # that is not there.
+      - job_name: ryokai-log-collector
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [ryokai-logs]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_ryokai_dev_scrape]
+            action: keep
+            regex: .+
+          - source_labels: [__address__, __meta_kubernetes_pod_label_ryokai_dev_scrape]
+            target_label: __address__
+            regex: (.+?)(?::\d+)?;(\d+)
+            replacement: ${1}:${2}
+          - source_labels: [__meta_kubernetes_pod_node_name]
+            target_label: node
+
       # Ryokai's own workers, once they run in the cluster. Finds nothing in
       # development, where they run on the host — see the job below.
       - job_name: ryokai-workers-in-cluster
@@ -177,6 +197,23 @@ data:
           # A queue that grows while the builder is alive means builds are failing to
           # claim or taking longer than they should — a different problem from a
           # builder that has stopped, and invisible if only staleness were alerted.
+          # Losing a log line is not an error anywhere: the collector reports the
+          # drop and carries on, the objects simply stop appearing, and nobody finds
+          # out until they go looking for a log that is not there.
+          - alert: LogsNotReachingStorage
+            expr: >-
+              sum(rate(vector_component_discarded_events_total{component_id="archive"}[5m])) > 0
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The log pipeline is dropping events on the way to storage"
+              detail: >-
+                Retained logs are being lost. Check the object store is reachable and
+                that the collector's credentials still work; the live stream through
+                relay is unaffected, so this will not be visible to a customer
+                tailing their logs.
+
           - alert: BuildQueueBacked
             expr: ryokai_forge_queue_depth > 5
             for: 10m

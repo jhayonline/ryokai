@@ -91,12 +91,18 @@ data:
   vector.yaml: |
     data_dir: /vector-data
 
-    # Vector's own health, scraped by VictoriaMetrics like every other component.
+    # Vector's own health endpoint, used by the probes below. Metrics are a separate
+    # port, because this one speaks GraphQL rather than Prometheus.
     api:
       enabled: true
       address: 0.0.0.0:8686
 
     sources:
+      # Vector's own counters, so a pipeline that has stopped shipping is visible.
+      # The API on 8686 is GraphQL and not scrapeable; this is.
+      internal:
+        type: internal_metrics
+
       # Tenant namespaces only, selected by the label the conductor puts on every
       # namespace it creates. The platform's own components are deliberately excluded:
       # their logs are an operator concern and do not belong in a bucket whose
@@ -162,6 +168,11 @@ data:
           }
 
     sinks:
+      metrics:
+        type: prometheus_exporter
+        inputs: [internal]
+        address: 0.0.0.0:9598
+
       archive:
         type: aws_s3
         inputs: [redact]
@@ -220,6 +231,7 @@ spec:
       labels:
         app.kubernetes.io/name: log-collector
         app.kubernetes.io/part-of: ryokai
+        ryokai.dev/scrape: "9598"
     spec:
       serviceAccountName: log-collector
       # A DaemonSet, so it lands on both pools. Tenant pods only ever run on the
@@ -254,6 +266,8 @@ spec:
           ports:
             - name: api
               containerPort: 8686
+            - name: metrics
+              containerPort: 9598
           readinessProbe:
             httpGet:
               path: /health
@@ -332,7 +346,7 @@ spec:
               kubernetes.io/metadata.name: ryokai-system
       ports:
         - protocol: TCP
-          port: 8686
+          port: 9598
   egress:
     - to:
         - namespaceSelector:
