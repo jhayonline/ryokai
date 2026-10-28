@@ -1,4 +1,5 @@
 import { unscoped } from "@/server/db.ts";
+import { insertIgnoringDuplicate } from "@/server/http/duplicate.ts";
 import { paymentProvider } from "@/server/payments/index.ts";
 import { respond } from "@/server/http/guard.ts";
 import { failure, noContent } from "@/server/http/responses.ts";
@@ -28,23 +29,24 @@ export async function POST(request: Request): Promise<Response> {
       return failure("forbidden", { message: "Invalid signature." });
     }
 
-    // Answered 200 even when it changes nothing. A provider that gets an error
+    // Answered 204 even when it changes nothing. A provider that gets an error
     // retries, and retries on our own faults are how duplicate deliveries pile up;
-    // the unique index below is what makes recording one twice harmless.
-    await unscoped()`
-      INSERT INTO payment_events (
-        provider, delivery_id, event_name, provider_reference, provider_status,
-        amount_pesewas, fee_pesewas, channel, account_hint, payload
-      )
-      VALUES (
-        ${paymentProvider().name}, ${delivery.deliveryId}, ${delivery.eventName},
-        ${delivery.reference}, ${delivery.status},
-        ${delivery.amountPesewas.toString()}, ${delivery.feePesewas.toString()},
-        ${delivery.channel}, ${delivery.accountHint},
-        ${JSON.stringify(delivery.payload)}::jsonb
-      )
-      ON CONFLICT (provider, delivery_id) DO NOTHING
-    `;
+    // the unique index is what makes recording one twice harmless.
+    await insertIgnoringDuplicate(
+      () => unscoped()`
+        INSERT INTO payment_events (
+          provider, delivery_id, event_name, provider_reference, provider_status,
+          amount_pesewas, fee_pesewas, channel, account_hint, payload
+        )
+        VALUES (
+          ${paymentProvider().name}, ${delivery.deliveryId}, ${delivery.eventName},
+          ${delivery.reference}, ${delivery.status},
+          ${delivery.amountPesewas.toString()}, ${delivery.feePesewas.toString()},
+          ${delivery.channel}, ${delivery.accountHint},
+          ${JSON.stringify(delivery.payload)}::jsonb
+        )
+      `,
+    );
 
     return noContent();
   });

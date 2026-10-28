@@ -1,4 +1,5 @@
 import { unscoped } from "@/server/db.ts";
+import { insertIgnoringDuplicate } from "@/server/http/duplicate.ts";
 import { isEmptyCommit, parse, signatureIsValid } from "@/server/github/webhook.ts";
 import { respond } from "@/server/http/guard.ts";
 import { failure, noContent } from "@/server/http/responses.ts";
@@ -52,15 +53,20 @@ export async function POST(request: Request): Promise<Response> {
 
     // Unique on the delivery id, so GitHub's own retries — including retries of our
     // 500s — cannot queue a second build for one push.
-    await unscoped()`
-      INSERT INTO git_events
-        (provider, event_name, delivery_id, installation_id, repository_id,
-         full_name, branch, commit_sha, commit_message)
-      VALUES ('github', ${eventName}, ${deliveryId}, ${event.installationId},
-              ${event.repositoryId}, ${event.fullName}, ${event.branch},
-              ${event.commit}, ${event.message})
-      ON CONFLICT (provider, delivery_id) DO NOTHING
-    `;
+    // Not ON CONFLICT: that clause reads the arbiter index, so Postgres wants SELECT
+    // on the table, and this role deliberately cannot read git_events at all. A
+    // redelivery therefore raised a unique violation and answered 500 — which GitHub
+    // responds to by redelivering.
+    await insertIgnoringDuplicate(
+      () => unscoped()`
+        INSERT INTO git_events
+          (provider, event_name, delivery_id, installation_id, repository_id,
+           full_name, branch, commit_sha, commit_message)
+        VALUES ('github', ${eventName}, ${deliveryId}, ${event.installationId},
+                ${event.repositoryId}, ${event.fullName}, ${event.branch},
+                ${event.commit}, ${event.message})
+      `,
+    );
 
     return noContent();
   });
