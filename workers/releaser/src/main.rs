@@ -8,6 +8,7 @@
 //! production should be does not require the ability to change the cluster, so this
 //! process does not have it.
 
+mod metrics;
 mod store;
 
 use anyhow::{Context, Result};
@@ -52,6 +53,12 @@ async fn main() -> Result<()> {
 
     let mut store = Store::connect(&database_url).await?;
 
+    let gauges = std::sync::Arc::new(metrics::Metrics::default());
+    metrics::serve(
+        std::sync::Arc::clone(&gauges),
+        std::env::var("RYOKAI_METRICS_LISTEN").unwrap_or_else(|_| "0.0.0.0:9103".to_owned()),
+    );
+
     tracing::info!(
         %region,
         readiness_seconds = readiness_deadline.num_seconds(),
@@ -77,14 +84,16 @@ async fn main() -> Result<()> {
                     }
                 }
 
-                if let Err(error) = promote_ready(&mut store, &region).await {
+                if let Err(error) = promote_ready(&mut store, &region, &gauges).await {
                     tracing::error!("promotion pass failed: {error:#}");
                 }
                 if let Err(error) =
-                    confirm_or_roll_back(&mut store, &region, readiness_deadline).await
+                    confirm_or_roll_back(&mut store, &region, readiness_deadline, &gauges).await
                 {
                     tracing::error!("readiness pass failed: {error:#}");
                 }
+
+                gauges.last_pass.touch();
             }
             _ = interrupt.recv() => break,
             _ = terminate.recv() => break,
@@ -95,7 +104,7 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn promote_ready(store: &mut Store, region: &str) -> Result<()> {
+async fn promote_ready(store: &mut Store, region: &str, gauges: &metrics::Metrics) -> Result<()> {
     for work in store.promotable(region).await? {
         match store.promote(&work).await {
             Ok((revision_id, version)) => {
@@ -105,6 +114,7 @@ async fn promote_ready(store: &mut Store, region: &str) -> Result<()> {
                     version,
                     "promoted"
                 );
+                gauges.promotions.increment();
                 store
                     .log(
                         work.workspace_id,
@@ -129,8 +139,12 @@ async fn confirm_or_roll_back(
     store: &mut Store,
     region: &str,
     deadline: chrono::Duration,
+    gauges: &metrics::Metrics,
 ) -> Result<()> {
-    for work in store.awaiting(region).await? {
+    let waiting = store.awaiting(region).await?;
+    gauges.awaiting_readiness.set(waiting.len() as u64);
+
+    for work in waiting {
         if is_serving(&work) {
             store.mark_live(work.deployment_id).await?;
             store
@@ -140,6 +154,7 @@ async fn confirm_or_roll_back(
                     &format!("Revision {} is serving.", work.revision_version),
                 )
                 .await?;
+            gauges.confirmations.increment();
             tracing::info!(deployment = %work.deployment_id, "live");
             continue;
         }

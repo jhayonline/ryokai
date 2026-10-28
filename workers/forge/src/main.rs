@@ -8,6 +8,7 @@
 mod config;
 mod detect;
 mod job;
+mod metrics;
 mod redact;
 mod registry;
 mod source;
@@ -58,6 +59,12 @@ async fn main() -> Result<()> {
     let registry = registry::Registry::new(&config.registry_api)?;
     let mut store = Store::connect(&config.database_url).await?;
 
+    let gauges = std::sync::Arc::new(metrics::Metrics::default());
+    metrics::serve(
+        std::sync::Arc::clone(&gauges),
+        std::env::var("RYOKAI_METRICS_LISTEN").unwrap_or_else(|_| "0.0.0.0:9102".to_owned()),
+    );
+
     tracing::info!(
         region = %config.region,
         builder = %config.builder_image,
@@ -89,14 +96,28 @@ async fn main() -> Result<()> {
                 // arrived during the last build is picked up on this tick rather than
                 // the next one.
                 match store.process_git_events().await {
-                    Ok(queued) if queued > 0 => tracing::info!(queued, "queued from pushes"),
-                    Ok(_) => {}
+                    Ok(queued) => {
+                        if queued > 0 {
+                            tracing::info!(queued, "queued from pushes");
+                            gauges.queued_from_pushes.add(queued as u64);
+                        }
+                    }
                     Err(error) => tracing::error!("could not process git events: {error:#}"),
                 }
 
-                if let Err(error) = take_one(&store, &kube, &registry, &config).await {
-                    tracing::error!("build attempt failed: {error:#}");
+                if let Ok(waiting) = store.queue_depth(&config.region).await {
+                    gauges.queue_depth.set(waiting);
                 }
+
+                match take_one(&store, &kube, &registry, &config).await {
+                    Ok(Some(true)) => gauges.builds_succeeded.increment(),
+                    Ok(Some(false)) => gauges.builds_failed.increment(),
+                    // Nothing was claimed, which is the usual case.
+                    Ok(None) => {}
+                    Err(error) => tracing::error!("build attempt failed: {error:#}"),
+                }
+
+                gauges.last_pass.touch();
             }
             _ = interrupt.recv() => break,
             _ = terminate.recv() => break,
@@ -107,14 +128,15 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// Returns whether a deployment was claimed, and whether it succeeded.
 async fn take_one(
     store: &Store,
     kube: &kube::Client,
     registry: &registry::Registry,
     config: &Config,
-) -> Result<()> {
+) -> Result<Option<bool>> {
     let Some(work) = store.claim(&config.region).await? else {
-        return Ok(());
+        return Ok(None);
     };
 
     tracing::info!(deployment = %work.deployment_id, repository = %work.repository_full_name, "claimed");
@@ -130,9 +152,10 @@ async fn take_one(
         store
             .fail(work.deployment_id, &first_line(&error.to_string()))
             .await?;
+        return Ok(Some(false));
     }
 
-    Ok(())
+    Ok(Some(true))
 }
 
 async fn build(

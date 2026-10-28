@@ -205,6 +205,24 @@ impl Store {
         Ok(())
     }
 
+    /// How many deployments are waiting for a builder in this region.
+    pub async fn queue_depth(&self, region: &str) -> Result<u64> {
+        let row = self
+            .client
+            .query_one(
+                "SELECT count(*)::bigint AS waiting
+                 FROM deployments d
+                 JOIN environments e ON e.id = d.environment_id
+                 WHERE d.status = 'queued' AND e.region = $1 AND e.deleted_at IS NULL",
+                &[&region],
+            )
+            .await
+            .context("counting the build queue")?;
+
+        let waiting: i64 = row.get("waiting");
+        Ok(u64::try_from(waiting).unwrap_or(0))
+    }
+
     pub async fn set_status(&self, deployment_id: Uuid, status: &str) -> Result<()> {
         self.client
             .execute(
