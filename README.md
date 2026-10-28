@@ -17,11 +17,14 @@ Kubernetes for the runtime, on infrastructure operated locally.
 
 ## Where it is
 
-**Phases 1 to 3 of 11 are complete.** A repository becomes a digest-pinned image, and
-a database row becomes a running container with a TLS URL. The two halves are not yet
-joined: nothing creates the revision that would put a freshly built image into
-production. That is phase 4, and it is the point at which
-`GitHub → pick a repository → live URL` works end to end.
+**Phases 1 to 4 of 11 are complete.** `GitHub → pick a repository → live URL` works
+end to end: a commit becomes a digest-pinned image, the image becomes a revision, and
+the revision becomes a running container on a TLS URL — with a rollback that runs no
+build and an automatic one when a revision will not start.
+
+What is missing from here on is the money and the sleeping: metering, the prepaid
+wallet, mobile money, spending limits, and scale-to-zero. Phase 5 is observability,
+and a free pilot can open after it.
 
 What works today:
 
@@ -36,9 +39,11 @@ What works today:
 | Runtime | A revision in Postgres becomes a namespace, quota, limits, four network policies, a Deployment, a Service and an Ingress — reachable over verified HTTPS |
 | Builds | Framework detection, Cloud Native Buildpacks in a sandboxed Job, a layer cache, a digest-pinned artifact, and the build log with secrets redacted before storage |
 | GitHub | App authentication, repository and branch listing, signed webhook receipt, push-to-deploy |
+| Release | Artifact → revision → serving, readiness-gated, with an automatic rollback when a revision will not start and a one-click one that runs no build |
+| Configuration | Encrypted environment variables, versioned per environment, read one at a time |
 
-Not there yet: releasing a built image into an environment, metering, the wallet,
-scale-to-zero, and managed databases.
+Not there yet: metering, the wallet and mobile money, spending limits, scale-to-zero,
+and managed databases.
 
 ## Running it
 
@@ -92,10 +97,11 @@ deploy/            Local compose file, and the cluster: k3d config, bootstrap, m
 docs/              Architecture and roadmap
 ```
 
-`workers/` holds the two workers: `conductor` reconciles the cluster towards the
-database, `forge` turns a repository into an image. Neither is reachable from the web
-tier, and between them they hold every credential that can change the cluster or
-create an artifact.
+`workers/` holds the three workers: `forge` turns a repository into an image,
+`releaser` binds an image to an environment as a revision, and `conductor` reconciles
+the cluster towards the database. None is reachable from the web tier, and the split
+is deliberate — no single one of them can both build an image and put it into
+production.
 
 `packages/contracts` is the thing to read first. The domain is described once in
 `src/domain.ts`, and the TypeScript types, the Rust types and `db/SCHEMA.md` are all

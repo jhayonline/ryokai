@@ -140,6 +140,15 @@ Process sizes are named, not numeric, so pricing can be stated as a table in ced
 
 **PostgreSQL is authoritative; Kubernetes is a projection.** The controller's job is to make the cluster match the database, and to write back what it observes. This ordering means the controller is restartable with no state of its own, and rollback semantics are exact because they are a database operation.
 
+**The release step is its own process, added in phase 4.** The architecture above
+originally had the builder hand finished work straight to the controller, and building
+it showed why that cannot be: the builder must not be able to create a revision, or a
+compromised builder puts an arbitrary image into production, and the controller must
+not either, or a controller bug can lose the rollback target an incident depends on.
+So the step that turns "an image exists" into "this is what production should be" is a
+third process with a third narrow grant — it can insert a revision and point an
+environment at one, and nothing else. It holds no cluster credentials at all.
+
 **One exception, decided up front:** live log tailing and live build output are long-lived streaming connections, which is the one workload Next.js handles poorly. `relay` exposes its own SSE endpoint on a separate subdomain and the browser connects to it directly, authenticated by a short-lived scoped token minted by the API. Streaming logs through Next.js route handlers works in development and disappoints in production.
 
 ### Work handoff
