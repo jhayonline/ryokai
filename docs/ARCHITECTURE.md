@@ -271,9 +271,22 @@ Every wake writes its latency to the `SleepWindow`. When a customer says "it was
 
 One `UsageTick` per billable resource per minute, append-only, unique on `(subject_id, resource, minute_start)`. A meter that restarts and re-reads a minute cannot double-bill, which is the only idempotency property that matters here.
 
-Each tick carries the resource shape and the rate applied **at the time of accrual**, not a foreign key to a rate table. Rates change; history must not.
+The subject is a **replica**, not an environment. Two replicas of different sizes running in the same minute are two ticks; keying uniqueness on the environment would collapse them into one and under-bill by however many replicas were running. Build minutes are subject to the deployment.
+
+Accrual is an `INSERT ... SELECT` over `generate_series` with `ON CONFLICT DO NOTHING`, so the unique constraint decides what has already been counted and there is no cursor to lose. The database also checks the arithmetic: `amount = quantity × rate` is a constraint, because nobody reviews a number that looks plausible.
+
+Each tick carries the resource shape and the rate applied **at the time of accrual**, not a foreign key to a rate table. Rates change; history must not. The rates themselves live in `packages/contracts` and are generated into both languages, so the amount recorded on a tick and the figure shown to a customer come from one source.
+
+Amounts are **micropesewas** — a millionth of a pesewa. A nano process minute costs 0.069 pesewas, so an integer-pesewa rate at minute resolution would round every tick to zero and meter nothing. The wallet and the ledger stay in integer pesewas; the rounding happens once, when accrued usage is settled into a debit.
 
 Billable resources:
+
+What is charged, and what is not, is decided from observed state rather than intent:
+
+- a minute is charged when a replica **overlapped any part of it**, since rounding the other way would make a pod that lived entirely inside one minute free;
+- a running replica's window ends at `last_seen_at`, not now, so a controller that has stopped reconciling stops the accrual rather than billing minutes nobody confirmed;
+- `pending` is not charged — scheduled, but no container, so no compute — while a crash-looping pod is, because it is holding the capacity it was given;
+- build minutes come from the build Job's own window, not the deployment's, because the deployment's spans the release step waiting on a readiness probe.
 
 | Resource | Charged | While asleep |
 | --- | --- | --- |
@@ -296,6 +309,8 @@ LedgerEntry kinds: `topup` (with provider reference), `usage_debit` (referencing
 The invariant: **balance equals the sum of the ledger.** A scheduled reconciliation recomputes it and alerts on drift rather than trusting the cached total. A wallet whose balance has silently diverged from its history cannot be explained to a customer, and is the one class of bug that destroys trust in a prepaid product permanently.
 
 `treasury` rolls accrued ticks into debits on a short cycle. The dashboard's live figure is **balance − accrued-not-yet-debited**, which is both honest and cheap to compute.
+
+Before the wallet exists, the usage page shows month-to-date, a projection and a burn rate. The projection is the **current burn applied to the minutes left in the month**, not a straight-line extrapolation of the month so far: an environment created yesterday would otherwise project as though it had run since the first. The burn rate is reported as *unknown* rather than zero when no ticks exist in the recent window, because an account with nothing running and an account whose meter has stopped produce the same figure and are completely different situations.
 
 ### Limits and the zero-balance path
 

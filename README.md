@@ -17,14 +17,18 @@ Kubernetes for the runtime, on infrastructure operated locally.
 
 ## Where it is
 
-**Phases 1 to 5 of 11 are complete.** `GitHub → pick a repository → live URL` works
+**Phases 1 to 6 of 11 are complete.** `GitHub → pick a repository → live URL` works
 end to end: a commit becomes a digest-pinned image, the image becomes a revision, and
 the revision becomes a running container on a TLS URL — with a rollback that runs no
 build and an automatic one when a revision will not start. A developer can now watch
 that build live, tail the running application, and see why it is slow.
 
-What is missing from here on is the money and the sleeping: metering, the prepaid
-wallet, mobile money, spending limits, and scale-to-zero. A free pilot can open now.
+Usage is now metered to the minute and priced in cedis, without charging anything —
+which is the point of doing it in that order: a pricing assumption corrected before
+the money moves costs an apology rather than a refund.
+
+What is missing from here on is the money and the sleeping: the prepaid wallet, mobile
+money, spending limits, and scale-to-zero.
 
 What works today:
 
@@ -44,9 +48,14 @@ What works today:
 | Logs | The build log and the running application streamed live over SSE, and every line retained for thirty days in object storage with secrets redacted in the pipeline |
 | Metrics | Request rate, p95 latency, error rate, CPU and memory against the size ceiling — from the proxy and the container runtime, with nothing asked of the application |
 | Alerts | A stalled worker, a backed-up build queue, releases not reaching readiness, and logs not reaching storage — evaluated by vmalert, each one verified by causing the failure it watches for |
+| Metering | One append-only row per minute per billable resource, from observed replica and build lifetimes. A restarted meter cannot double-count: the unique minute key is a constraint, and the database checks that amount equals quantity times rate |
+| Pricing | A generated price list in cedis, so the amount recorded on a tick and the figure shown to a customer come from one source. Amounts in micropesewas, because a nano minute costs 0.069 pesewas and integer pesewas would round every tick to zero |
+| Usage | Month to date, a projection from the current burn, and breakdowns by resource and by environment. No wallet, no charge — numbers only |
 
-Not there yet: metering, the wallet and mobile money, spending limits, scale-to-zero,
-and managed databases. There is also no internal dashboard — the operator-facing side
+Not there yet: the wallet and mobile money, spending limits, scale-to-zero, and
+managed databases. Four of the ten published rates — storage, managed databases,
+egress and always-warm — are priced but not yet counted, and the price list says so
+per line rather than leaving it to be inferred. There is also no internal dashboard — the operator-facing side
 of phase 5 is the alerts plus the metrics store's own query API, and a console for it
 has not been built.
 
@@ -94,7 +103,7 @@ See [deploy/cluster/README.md](./deploy/cluster/README.md).
 
 ```
 apps/web/          Next.js — marketing, dashboard, API, webhooks
-workers/           Rust cargo workspace: shared types, and the conductor
+workers/           Rust cargo workspace: shared types, and the five workers
 packages/contracts The domain contract, and the generators that keep TypeScript,
                    Rust and the schema reference in step
 db/                Forward-only migrations, the migration runner, isolation tests
@@ -102,11 +111,16 @@ deploy/            Local compose file, and the cluster: k3d config, bootstrap, m
 docs/              Architecture and roadmap
 ```
 
-`workers/` holds the three workers: `forge` turns a repository into an image,
-`releaser` binds an image to an environment as a revision, and `conductor` reconciles
-the cluster towards the database. None is reachable from the web tier, and the split
-is deliberate — no single one of them can both build an image and put it into
-production.
+`workers/` holds five processes. `forge` turns a repository into an image, `releaser`
+binds an image to an environment as a revision, and `conductor` reconciles the cluster
+towards the database; `relay` streams logs, and `meter` counts minutes. None is
+reachable from the web tier.
+
+The split is deliberate rather than tidy. No single one of them can both build an
+image and put it into production, `relay` can write nothing at all, and `meter` cannot
+rewrite a usage record it has already written — each holds a database role narrow
+enough to read in one sitting, and `db/tests` asserts the grants rather than trusting
+the migration that wrote them.
 
 `packages/contracts` is the thing to read first. The domain is described once in
 `src/domain.ts`, and the TypeScript types, the Rust types and `db/SCHEMA.md` are all
