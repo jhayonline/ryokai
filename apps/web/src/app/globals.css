@@ -143,9 +143,7 @@
 
   .hero-content {
     max-width: 38rem;
-    padding: 2rem;
-    background: #08110c;
-    border: 1px solid color-mix(in oklab, #edf3eb 22%, transparent);
+    padding: 0;
   }
 
   .hero-lede {
