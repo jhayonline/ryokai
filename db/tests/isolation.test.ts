@@ -189,6 +189,30 @@ describe("the release role", () => {
   });
 });
 
+describe("the log service role", () => {
+  test("is read-only", async () => {
+    // The process most exposed to the public internet, holding long-lived
+    // connections. It should not be able to change anything at all.
+    const writes = await owner<{ privilege_type: string }[]>`
+      SELECT DISTINCT privilege_type FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_relay' AND privilege_type <> 'SELECT'
+    `;
+
+    expect(writes.map((write) => write.privilege_type)).toEqual([]);
+  });
+
+  test("cannot read secrets, credentials or money", async () => {
+    const reads = await owner<{ table_name: string }[]>`
+      SELECT table_name FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_relay'
+        AND table_name IN ('secret_bundles', 'user_credentials', 'wallets',
+                           'members', 'users', 'audit_log_entries')
+    `;
+
+    expect(reads.map((read) => read.table_name)).toEqual([]);
+  });
+});
+
 describe("every tenant table", () => {
   test("has row-level security enabled and at least one policy", async () => {
     // Every table added by a later migration belongs here too. A tenant table with
