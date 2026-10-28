@@ -43,10 +43,12 @@ What works today:
 | Configuration | Encrypted environment variables, versioned per environment, read one at a time |
 | Logs | The build log and the running application streamed live over SSE, and every line retained for thirty days in object storage with secrets redacted in the pipeline |
 | Metrics | Request rate, p95 latency, error rate, CPU and memory against the size ceiling — from the proxy and the container runtime, with nothing asked of the application |
-| Alerts | A stalled worker, a backed-up build queue, releases not reaching readiness, and logs not reaching storage |
+| Alerts | A stalled worker, a backed-up build queue, releases not reaching readiness, and logs not reaching storage — evaluated by vmalert, each one verified by causing the failure it watches for |
 
 Not there yet: metering, the wallet and mobile money, spending limits, scale-to-zero,
-and managed databases.
+and managed databases. There is also no internal dashboard — the operator-facing side
+of phase 5 is the alerts plus the metrics store's own query API, and a console for it
+has not been built.
 
 ## Running it
 

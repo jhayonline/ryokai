@@ -31,6 +31,7 @@ Three commitments drive every decision below.
 | Tenant databases | CloudNativePG (PostgreSQL), Valkey |
 | Edge | ingress + TLS via cert-manager, request activator for sleeping workloads |
 | Metrics / logs | VictoriaMetrics, Vector |
+| Object storage | SeaweedFS (S3 API) |
 
 ---
 
@@ -187,7 +188,9 @@ Static sites deserve the explicit row: they need no pod at all, so they cost not
 
 **4. Build.** A Kubernetes Job in an isolated build namespace, using Cloud Native Buildpacks for detected frameworks and BuildKit for Dockerfiles. The Job gets no cluster API access, a CPU and memory ceiling, a hard timeout, and a layer cache keyed on the lockfile hash. Output is pushed to the internal registry and pinned by digest.
 
-Build logs stream to `relay` line by line as they are produced. Secret scanning runs on the stream before anything is persisted, so a customer's accidentally-committed credential is redacted rather than archived.
+Build logs are redacted line by line by `forge` as it reads them and written to Postgres with a sequence number; `relay` serves them from there, by cursor, so a developer who opens the page mid-build gets the backlog and then the live tail from the same endpoint. Redaction happens before the insert, so the stored line never contained the credential — a stronger claim than deleting it afterwards.
+
+*As built, this differs from the original plan of streaming through `relay` directly. A build's output has to be durable anyway — someone will read it an hour later — so writing it once to the durable store and serving every reader from there means one copy and one redaction point, rather than a live path and an archive path that can disagree.*
 
 **5. Release.** A Revision is created from the Artifact, the current SecretBundle and the RuntimeProfile. `conductor` materialises it: namespace, Secret, Deployment per process type, Service, Ingress, HorizontalPodAutoscaler, PodDisruptionBudget.
 
@@ -342,7 +345,11 @@ Non-negotiables:
 
 **Monitoring.** VictoriaMetrics for metrics — materially lighter than Prometheus at this cluster size — scraping cAdvisor and application endpoints. Customer-facing: request rate, p50/p95 latency, error rate, CPU and memory against the size ceiling, sleep and wake events. Internally: the same, plus queue depth, reconcile lag, wake latency distribution and ledger drift.
 
-**Logs.** Vector as a DaemonSet, shipping to object storage for retention and to `relay` for live tail. Retention by tier. Secret redaction happens in the pipeline, before persistence.
+**Logs.** Vector as a DaemonSet, shipping to object storage for retention, keyed by environment then date so one environment's logs are a prefix listing rather than a scan. Thirty days, with retention by tier to follow. Secret redaction happens in the pipeline, before persistence.
+
+Live tail does not go through Vector: `relay` reads pod logs from the Kubernetes API directly. Two reasons. The retention path is batched on a one-minute timer, which is the wrong latency for someone watching a deploy; and routing the live stream through the shipper would make a developer's ability to see their own logs depend on the archive being healthy, when the two have nothing to do with each other.
+
+The consequence is that redaction exists twice — in Rust for the build log, in VRL for the archive — and a pattern that drifts leaves one path masking less than the other. The patterns are therefore defined once, as constants in `workers/shared/src/redact.rs`, copied verbatim into the Vector config, and a test fails if the two stop matching. Vector is itself Rust and uses the same regex crate, which is what makes the text portable.
 
 ---
 
