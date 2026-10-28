@@ -30,7 +30,15 @@ interface InstantResult {
   readonly value: [number, string];
 }
 
-async function query(expression: string): Promise<InstantResult[]> {
+/**
+ * Runs one query.
+ *
+ * `null` means the store could not be reached; an empty array means it answered and
+ * had nothing. The distinction is the whole reason this does not just return a number:
+ * an unreachable metrics store and an idle application produce identical readings and
+ * are completely different problems.
+ */
+async function query(expression: string): Promise<InstantResult[] | null> {
   const url = new URL(`${metricsUrl()}/api/v1/query`);
   url.searchParams.set("query", expression);
 
@@ -38,12 +46,10 @@ async function query(expression: string): Promise<InstantResult[]> {
   try {
     response = await fetch(url, { signal: AbortSignal.timeout(8000) });
   } catch {
-    // Metrics being unavailable is not the application being unavailable, and the
-    // caller renders the difference rather than showing zeros.
-    return [];
+    return null;
   }
 
-  if (!response.ok) return [];
+  if (!response.ok) return null;
 
   const body = (await response.json()) as {
     data?: { result?: InstantResult[] };
@@ -52,8 +58,8 @@ async function query(expression: string): Promise<InstantResult[]> {
   return body.data?.result ?? [];
 }
 
-function firstValue(results: InstantResult[]): number | null {
-  const raw = results[0]?.value[1];
+function firstValue(results: InstantResult[] | null): number | null {
+  const raw = results?.[0]?.value[1];
   if (raw === undefined) return null;
   const value = Number(raw);
   return Number.isFinite(value) ? value : null;
@@ -120,18 +126,23 @@ export async function environmentMetrics(
     query(
       `histogram_quantile(0.95, sum by (le) (rate(traefik_service_request_duration_seconds_bucket{service=~"${service}"}[${rate}])))`,
     ),
+    // `or vector(0)` because an application that has served no 5xx has no 5xx series
+    // at all, and dividing by a series that does not exist yields nothing — so "no
+    // errors" would read as "no data", which is the opposite of reassuring.
     query(
-      `sum(rate(traefik_service_requests_total{service=~"${service}",code=~"5.."}[${rate}]))` +
+      `(sum(rate(traefik_service_requests_total{service=~"${service}",code=~"5.."}[${rate}])) or vector(0))` +
         ` / clamp_min(sum(rate(traefik_service_requests_total{service=~"${service}"}[${rate}])), 1)`,
     ),
     query(`sum(rate(container_cpu_usage_seconds_total{namespace="${namespace}",container!=""}[${rate}]))`),
     query(`sum(container_memory_working_set_bytes{namespace="${namespace}",container!=""})`),
   ]);
 
-  // Distinguished from "zero traffic": an unreachable metrics store and a quiet
-  // application look identical in the numbers and are completely different problems.
-  const available =
-    requests.length > 0 || cpu.length > 0 || memory.length > 0 || latency.length > 0;
+  // Reachability, not emptiness. Every query returning null means the store could not
+  // be reached; an answer with no rows is an idle application, which is fine and
+  // should not be reported as a platform problem.
+  const available = [requests, latency, errors, cpu, memory].some(
+    (result) => result !== null,
+  );
 
   return {
     window,
