@@ -1,20 +1,59 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { priceList } from "@/lib/money.ts";
 import Home from "./page.tsx";
 
+/**
+ * What the landing page has to say.
+ *
+ * Asserted on meaning rather than on wording wherever possible: a copy edit should
+ * not break a test, but losing the price list, the region, or the sentence admitting
+ * that storage keeps charging should.
+ */
 describe("public landing page", () => {
-  test("makes Ryokai's local deployment promise and product proof visible", () => {
-    const markup = renderToStaticMarkup(<Home />);
+  const markup = renderToStaticMarkup(<Home />);
 
-    expect(markup).toContain("Ship close to your");
-    expect(markup).toContain("users.");
-    expect(markup).toContain("Accra, Ghana");
-    expect(markup).toContain("GitHub repository");
-    expect(markup).toContain("Cedi wallet");
-    expect(markup).toContain("Live release surface");
-    expect(markup).toContain("From commit to customer");
-    expect(markup).toContain("Infrastructure that stays nearby");
-    expect(markup).toContain("A wallet with a hard edge");
-    expect(markup).toContain("Ready when your repository is");
+  test("states both halves of the promise", () => {
+    expect(markup).toContain("Deploy from GitHub");
+    expect(markup).toContain("Billed in cedis");
+    expect(markup).toContain("Accra");
+  });
+
+  test("quotes the real rates rather than its own", () => {
+    // The page reads the generated price list, so a reprice reaches marketing without
+    // anyone remembering to edit it. If these ever diverge, one of them is lying to a
+    // customer about money.
+    for (const rate of priceList().filter((entry) => entry.metered)) {
+      expect(markup).toContain(rate.price);
+    }
+  });
+
+  test("admits what keeps charging while an application sleeps", () => {
+    // The uncomfortable half of scale-to-zero. A page that only shows the ₵0.00 is
+    // selling something the bill will not match.
+    expect(markup).toContain("Storage keeps charging while you sleep");
+    expect(markup).toContain("still charging");
+    expect(markup).toMatch(/keeps its disk and its database/);
+  });
+
+  test("names what is priced but not yet counted", () => {
+    expect(markup).toContain("Priced, not yet counted");
+    for (const rate of priceList().filter((entry) => !entry.metered)) {
+      expect(markup).toContain(rate.price);
+    }
+  });
+
+  test("offers the same action everywhere it asks for one", () => {
+    // One verb for one outcome: the button says what happens, and says it the same
+    // way in the masthead, the hero and the closing block.
+    const starts = markup.match(/Start deploying/g) ?? [];
+    expect(starts.length).toBeGreaterThanOrEqual(3);
+  });
+
+  test("does not invent customers", () => {
+    // There are none yet. A logo wall here would be the one thing a hosting company
+    // cannot come back from.
+    expect(markup).not.toMatch(/trusted by/i);
+    expect(markup).not.toMatch(/customers love/i);
   });
 });

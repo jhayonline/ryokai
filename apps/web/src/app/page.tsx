@@ -1,313 +1,468 @@
 import Link from "next/link";
 import { SleepMeter } from "@/components/sleep-meter.tsx";
-import { AccraGlobe } from "@/components/accra-globe.tsx";
+import {
+  DeploySurface,
+  LogSurface,
+  MetricsSurface,
+  OverviewSurface,
+  WalletSurface,
+} from "@/components/product-surfaces.tsx";
+import { priceList } from "@/lib/money.ts";
 
-/** Indicative until phase 0 settles real rates. Labelled as such on the page. */
-const SIZES = [
-  { name: "nano", memory: "256 MB", cpu: "0.1 vCPU", rate: "0.09" },
-  { name: "micro", memory: "512 MB", cpu: "0.25 vCPU", rate: "0.22" },
-  { name: "small", memory: "1 GB", cpu: "0.5 vCPU", rate: "0.44" },
-  { name: "medium", memory: "2 GB", cpu: "1 vCPU", rate: "0.88" },
-  { name: "large", memory: "4 GB", cpu: "2 vCPU", rate: "1.76" },
-];
+const RESOURCE_LABELS: Record<string, string> = {
+  process_compute: "Compute",
+  build_minutes: "Builds",
+  persistent_volume: "Storage",
+  managed_database: "Database",
+  egress_bandwidth: "Bandwidth",
+  reserved_capacity: "Always-warm",
+};
 
 export default function Home() {
+  // The same table the meter charges from. A marketing page quoting its own numbers
+  // is how a price list and a bill end up disagreeing.
+  const rates = priceList();
+
   return (
-    <div className="min-h-screen overflow-hidden">
-      <header className="site-masthead">
-        <div className="mx-auto flex max-w-6xl items-center gap-5 px-5 py-5 sm:px-8">
-          <Link href="/" className="brand-mark" aria-label="Ryokai home">
-            <span aria-hidden="true" className="brand-mark__glyph">R</span>
-            <span>Ryokai</span>
-          </Link>
-          <span className="hidden h-5 w-px bg-ink/25 sm:block" aria-hidden="true" />
-          <p className="hidden text-sm text-ink-soft sm:block">Hosting in cedis</p>
-          <nav className="ml-auto flex items-center gap-2 text-sm sm:gap-6 sm:text-base" aria-label="Main navigation">
-            <a href="#cost" className="nav-link">
-            What it costs
-            </a>
-            <Link href="/sign-in" className="nav-link">
-            Sign in
-            </Link>
-            <Link href="/sign-up" className="nav-cta">
-              Start free <span aria-hidden="true">↗</span>
-            </Link>
-          </nav>
-        </div>
-      </header>
+    <div className="lattice min-h-screen">
+      <Masthead />
 
       <main>
-        <section className="hero-shell">
-          <div className="hero-grid mx-auto max-w-6xl px-5 py-12 sm:px-8 sm:py-16 lg:min-h-[39rem] lg:py-20">
-            <div className="hero-content relative z-10 flex max-w-[39rem] flex-col justify-center">
-              <p className="eyebrow eyebrow--light">A calmer way to ship</p>
-              <h1 className="hero-title mt-5">
-                Ship close to your <em>users.</em>
-              </h1>
-              <p className="hero-lede mt-7 max-w-[37rem] text-lg leading-relaxed sm:text-xl">
-                Ryokai builds from GitHub, runs near your customers in Accra, and lets idle
-                apps sleep. You only pay for the minutes your compute actually works.
-              </p>
+        <Hero />
 
-              <div className="mt-9 flex flex-wrap items-center gap-3">
-                <Link href="/sign-up" className="hero-cta">
-                  Start deploying <span aria-hidden="true">→</span>
-                </Link>
-                <a href="#cost" className="hero-secondary">
-                  Explore the pricing
-                </a>
-              </div>
+        <Chapter
+          ordinal="1"
+          stage="DEPLOY"
+          trace="ama-studio/checkout · next.js detected · live in 54s"
+        />
+        <DeploySection />
 
-              <dl className="proof-rail mt-12 grid max-w-[42rem] grid-cols-3">
-                <div>
-                  <dt>Source</dt>
-                  <dd>GitHub repository</dd>
-                </div>
-                <div>
-                  <dt>Region</dt>
-                  <dd>Accra, Ghana</dd>
-                </div>
-                <div>
-                  <dt>Billing</dt>
-                  <dd>Cedi wallet</dd>
-                </div>
-              </dl>
-            </div>
+        <Chapter
+          ordinal="2"
+          stage="RUN"
+          trace="production · accra-1 · 3 replicas · p95 47ms"
+        />
+        <RunSection />
 
-            <ReleaseSurface />
-          </div>
-        </section>
+        <Chapter
+          ordinal="3"
+          stage="SPEND"
+          trace="wallet ₵48.60 · compute ₵12.40 · asleep 14h today"
+        />
+        <SpendSection />
 
-        <section className="mx-auto max-w-6xl px-5 sm:px-8">
-          <div className="hero-caption grid border-x border-b border-ink/15 sm:grid-cols-[1.1fr_1fr]">
-            <p className="px-5 py-4 text-sm leading-relaxed text-ink-soft sm:px-7">
-              Built for the moments between a first commit and a real customer. No server
-              arithmetic, no foreign-currency surprise.
-            </p>
-            <p className="border-t border-ink/15 px-5 py-4 text-sm text-ink-soft sm:border-l sm:border-t-0 sm:px-7">
-              <span className="mr-3 text-cedi">●</span> Local region active · Accra
-            </p>
-          </div>
-        </section>
-
-        <div className="mx-auto max-w-6xl px-5 sm:px-8">
-          <section className="grid gap-12 py-16 lg:grid-cols-[1fr_22rem] lg:gap-16 lg:py-24">
-            <div className="max-w-[42rem]">
-              <p className="eyebrow">Metered, not mysterious</p>
-              <h2 className="mt-4 font-display text-4xl leading-none tracking-tight sm:text-5xl">
-                An idle app should cost nothing.
-              </h2>
-
-              <p className="mt-6 max-w-[52ch] text-lg leading-relaxed text-ink-soft">
-                Everything is measured by the minute and visible before you deploy. Set a spending
-                limit, top up with mobile money, and keep control without learning cloud billing.
-              </p>
-
-              <a href="#cost" className="text-link mt-7 inline-flex">
-                Read the rates <span aria-hidden="true">→</span>
-              </a>
-            </div>
-
-            <SleepMeter />
-          </section>
-
-          <section id="cost" className="scroll-mt-8 border-t border-ink pt-12">
-            <p className="eyebrow">Transparent pricing</p>
-            <h2 className="mt-3 font-display text-3xl">What it costs</h2>
-          <p className="mt-4 max-w-[62ch] text-base leading-relaxed text-ink-soft">
-            Everything is metered by the minute and shown live in your dashboard. You set a
-            spending limit; when the wallet runs out, apps stop and nothing is deleted.
-          </p>
-
-          <table className="mt-8 w-full border-collapse text-base">
-            <caption className="sr-only">Compute sizes and indicative hourly rates</caption>
-            <thead>
-              <tr className="border-b border-ink text-left">
-                <th scope="col" className="py-2 pr-4 font-normal">
-                  Size
-                </th>
-                <th scope="col" className="py-2 pr-4 font-normal">
-                  Memory
-                </th>
-                <th scope="col" className="hidden py-2 pr-4 font-normal sm:table-cell">
-                  CPU
-                </th>
-                <th scope="col" className="py-2 pr-4 text-right font-normal">
-                  Running
-                </th>
-                <th scope="col" className="py-2 text-right font-normal">
-                  Asleep
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {SIZES.map((size) => (
-                <tr key={size.name} className="border-b border-ink/15">
-                  <td className="py-2.5 pr-4">{size.name}</td>
-                  <td className="py-2.5 pr-4 tabular-nums text-ink-soft">{size.memory}</td>
-                  <td className="hidden py-2.5 pr-4 tabular-nums text-ink-soft sm:table-cell">
-                    {size.cpu}
-                  </td>
-                  <td className="py-2.5 pr-4 text-right tabular-nums">₵{size.rate}/hr</td>
-                  <td className="py-2.5 text-right tabular-nums text-cedi">₵0.00</td>
-                </tr>
-              ))}
-              <tr className="border-b border-ink/15">
-                <td className="py-2.5 pr-4">storage</td>
-                {/* One cell per column rather than a colSpan: the CPU column is hidden
-                    at small widths, and a spanned cell would stop lining up there. */}
-                <td className="py-2.5 pr-4 text-ink-soft">per GB</td>
-                <td className="hidden py-2.5 pr-4 sm:table-cell" />
-                <td className="py-2.5 pr-4 text-right tabular-nums">₵0.90/mo</td>
-                <td className="py-2.5 text-right tabular-nums text-charge">₵0.90/mo</td>
-              </tr>
-            </tbody>
-          </table>
-
-          <p className="mt-5 max-w-[62ch] text-sm leading-relaxed text-ink-faint">
-            Storage is the column worth reading twice: a sleeping app still keeps its disk
-            and its database, and those still cost something. Rates here are indicative while
-            we finish pricing. The real figures appear before you deploy anything, not after.
-          </p>
-          </section>
-
-          <section className="mt-16 border-t border-ink pt-12">
-          <h2 className="font-display text-3xl">Getting there</h2>
-          <ol className="mt-8 grid gap-px bg-ink/20 sm:grid-cols-3">
-            {[
-              {
-                step: "Connect GitHub",
-                detail:
-                  "Install the Ryokai app on the repositories you choose. Nothing else gets read.",
-              },
-              {
-                step: "Pick a repository",
-                detail:
-                  "We work out the framework, the build and the start command, and show you what we found.",
-              },
-              {
-                step: "Deploy",
-                detail:
-                  "A URL with a certificate, in about the time it takes to install your dependencies.",
-              },
-            ].map((item) => (
-              <li key={item.step} className="bg-paper p-6">
-                <h3 className="text-lg">{item.step}</h3>
-                <p className="mt-2 text-base leading-relaxed text-ink-soft">{item.detail}</p>
-              </li>
-            ))}
-          </ol>
-          </section>
-
-          <section className="mt-16 grid gap-12 border-t border-ink pt-12 sm:grid-cols-2">
-          <div>
-            <h2 className="font-display text-3xl">Paying</h2>
-            <p className="mt-4 max-w-[46ch] text-base leading-relaxed text-ink-soft">
-              Top up your wallet with MTN MoMo, Telecel Cash or AT Money. Cards work too, for
-              anyone paying from outside Ghana.
-            </p>
-            <p className="mt-4 max-w-[46ch] text-base leading-relaxed text-ink-soft">
-              Because the wallet is prepaid, the worst a bad month can cost you is what you
-              put in it. We tell you when the balance is getting low, and again before
-              anything stops.
-            </p>
-          </div>
-
-          <div>
-            <h2 className="font-display text-3xl">Where it runs</h2>
-            <p className="mt-4 max-w-[46ch] text-base leading-relaxed text-ink-soft">
-              On infrastructure in Accra, peered locally, so a request from Kumasi does not
-              travel to Frankfurt and back before your app sees it.
-            </p>
-            <p className="mt-4 max-w-[46ch] text-base leading-relaxed text-ink-soft">
-              Managed Postgres, backups and point-in-time restore are part of the platform
-              rather than a separate bill in a different currency.
-            </p>
-          </div>
-          </section>
-
-          <section className="chapter-section">
-            <ChapterLabel number="01" label="Deploy" detail="repository → build → live" />
-            <div className="chapter-intro">
-              <p className="eyebrow">From commit to customer</p>
-              <h2>Shipping should feel like sending a message.</h2>
-              <p>Connect only the repositories you choose. Ryokai detects the work, prepares the release, and gives it a home close to the people using it.</p>
-            </div>
-            <DeployJournal />
-          </section>
-
-          <section className="chapter-section">
-            <ChapterLabel number="02" label="Run nearby" detail="Accra-first infrastructure" />
-            <div className="chapter-intro chapter-intro--split">
-              <div>
-                <p className="eyebrow">Infrastructure that stays nearby</p>
-                <h2>Built here. Served here.</h2>
-              </div>
-              <p>When your audience is in Ghana, your application should not take the scenic route through another continent. Ryokai keeps your application close to the people it is for.</p>
-            </div>
-            <div className="globe-frame"><AccraGlobe /><div className="globe-frame__label"><span>Accra</span><small>local region · online</small></div></div>
-          </section>
-
-          <section className="chapter-section">
-            <ChapterLabel number="03" label="Spend with intent" detail="prepaid, visible, controlled" />
-            <div className="wallet-layout">
-              <div className="chapter-intro">
-                <p className="eyebrow">A wallet with a hard edge</p>
-                <h2>Cloud costs should never be a surprise.</h2>
-                <p>Top up in cedis, see exactly what is running, and choose the point at which compute stops. Your application sleeps; your data stays put.</p>
-                <Link href="/sign-up" className="text-link mt-7 inline-flex">Create your wallet <span aria-hidden="true">→</span></Link>
-              </div>
-              <WalletLedger />
-            </div>
-          </section>
-
-          <section className="closing-cta">
-            <p className="eyebrow">Your next release</p>
-            <h2>Ready when your repository is.</h2>
-            <p>Start with the code you have. Keep the control you need.</p>
-            <div className="mt-8 flex flex-wrap gap-3">
-              <Link href="/sign-up" className="hero-cta">Start deploying <span aria-hidden="true">→</span></Link>
-              <Link href="/sign-in" className="closing-cta__secondary">Sign in</Link>
-            </div>
-          </section>
-        </div>
+        <Pricing rates={rates} />
+        <Closing />
       </main>
 
-      <footer className="site-footer">
-        <div className="mx-auto grid max-w-6xl gap-12 px-5 py-14 sm:px-8 md:grid-cols-[1.1fr_1fr]">
+      <Footer />
+    </div>
+  );
+}
+
+function Masthead() {
+  return (
+    <header className="site-masthead">
+      <div className="shell flex h-16 items-center gap-8">
+        <Link href="/" className="brand-mark" aria-label="Ryokai home">
+          <span aria-hidden="true" className="brand-mark__glyph">
+            ★
+          </span>
+          <span>Ryokai</span>
+        </Link>
+
+        <nav className="ml-auto flex items-center gap-6" aria-label="Main">
+          <a href="#rates" className="nav-link hidden sm:inline">
+            Rates
+          </a>
+          <a href="#deploy" className="nav-link hidden sm:inline">
+            How it works
+          </a>
+          <Link href="/sign-in" className="nav-link">
+            Sign in
+          </Link>
+          <Link href="/sign-up" className="nav-cta">
+            Start deploying
+          </Link>
+        </nav>
+      </div>
+    </header>
+  );
+}
+
+function Hero() {
+  return (
+    <section className="field">
+      <div className="shell pt-20 pb-14 text-center sm:pt-24 sm:pb-16">
+        <h1 className="display mx-auto max-w-[20ch]">
+          <span className="block">
+            Deploy from GitHub<span className="stop">.</span>
+          </span>
+          <span className="block">
+            Billed in cedis<span className="stop">.</span>
+          </span>
+        </h1>
+
+        <p className="lede mx-auto mt-7 text-balance">
+          Ryokai builds your repository, runs it close to your users in Accra, and stops
+          charging for compute the moment it goes idle.
+        </p>
+
+        <div className="mt-9 flex flex-wrap items-center justify-center gap-3">
+          <Link href="/sign-up" className="hero-cta">
+            Start deploying
+          </Link>
+          <a href="#rates" className="btn btn--ghost">
+            See the rates
+          </a>
+        </div>
+      </div>
+
+      <div className="shell pb-16">
+        <OverviewSurface />
+      </div>
+
+      {/* Four facts rather than four customer logos. There are no customers yet, and
+          inventing them is the one thing a hosting company cannot come back from. */}
+      <div className="shell">
+        <dl className="cells cells--2 cells--tight sm:grid-cols-4">
+          {[
+            { term: "Region", detail: "Accra, Ghana" },
+            { term: "Source", detail: "GitHub App, per repository" },
+            { term: "Payment", detail: "MTN MoMo, Telecel, AT" },
+            { term: "Idle compute", detail: "Not charged" },
+          ].map((fact) => (
+            <div key={fact.term}>
+              <dt className="text-[0.8125rem] text-ink-faint">{fact.term}</dt>
+              <dd className="mt-0.5 text-[0.9375rem] text-ink">{fact.detail}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </section>
+  );
+}
+
+function Chapter({
+  ordinal,
+  stage,
+  trace,
+}: {
+  ordinal: string;
+  stage: string;
+  trace: string;
+}) {
+  return (
+    <div className="chapter">
+      <div className="shell flex">
+        <div className="chapter__row min-w-0 flex-1">
+          <span className="chapter__ordinal">{ordinal}</span>
+          <span className="chapter__stage">{stage}</span>
+          <span className="chapter__trace">{trace}</span>
+        </div>
+        <span className="chapter__end" aria-hidden="true" />
+      </div>
+    </div>
+  );
+}
+
+function DeploySection() {
+  return (
+    <section id="deploy" className="scroll-mt-16">
+      <div className="shell pt-16 pb-12 sm:pt-20">
+        <h2 className="title max-w-[20ch]">Never configure a server</h2>
+        <p className="lede mt-5">
+          Connect a repository and Ryokai works out the rest. No Dockerfile to write, no
+          pipeline to maintain, nothing to patch at midnight.
+        </p>
+      </div>
+
+      <div className="shell">
+        <div className="cells cells--2">
           <div>
-            <Link href="/" className="brand-mark brand-mark--footer"><span aria-hidden="true" className="brand-mark__glyph">R</span><span>Ryokai</span></Link>
-            <p className="mt-5 max-w-sm text-base leading-relaxed">Application hosting, operated in Ghana. Built for people who would rather ship than administer servers.</p>
+            <p className="claim">
+              <b>Ryokai reads your repository.</b> It works out the framework, the build
+              command and the start command, then shows you what it found before anything
+              runs — so a wrong guess is a correction, not an incident.
+            </p>
+            <div className="mt-6">
+              <DeploySurface />
+            </div>
           </div>
-          <div className="grid grid-cols-2 gap-8 text-sm">
-            <div><p className="footer-label">Platform</p><a href="#cost">Pricing</a><a href="#cost">Scale to zero</a><Link href="/sign-up">Deploy an app</Link></div>
-            <div><p className="footer-label">Account</p><Link href="/sign-in">Sign in</Link><Link href="/sign-up">Create account</Link><span>Accra, Ghana</span></div>
+
+          <div>
+            <p className="claim">
+              <b>Every push deploys.</b> Each release is immutable, so going back to the
+              one that worked promotes an image you already have instead of building it
+              again.
+            </p>
+            <div className="mt-6 space-y-3">
+              {[
+                { release: "0042", state: "live", detail: "add checkout receipts" },
+                { release: "0041", state: "rolled back", detail: "tighten cart totals" },
+                { release: "0040", state: "superseded", detail: "bump dependencies" },
+              ].map((item) => (
+                <div
+                  key={item.release}
+                  className="flex items-center gap-3 border border-rule bg-paper-sunk px-3.5 py-2.5"
+                >
+                  <span
+                    className={`pip ${item.state === "live" ? "" : "pip--asleep"}`}
+                    aria-hidden="true"
+                  />
+                  <span className="font-mono text-[0.8125rem] text-ink">
+                    {item.release}
+                  </span>
+                  <span className="truncate text-[0.875rem] text-ink-soft">
+                    {item.detail}
+                  </span>
+                  <span className="ml-auto shrink-0 font-mono text-[0.75rem] text-ink-faint">
+                    {item.state}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
-      </footer>
-    </div>
+      </div>
+    </section>
   );
 }
 
-function ReleaseSurface() {
+function RunSection() {
   return (
-    <div className="release-surface" aria-label="Live release surface">
-      <span>Live release surface</span><strong>Accra · GH</strong><i />
-    </div>
+    <section id="run" className="scroll-mt-16">
+      <div className="shell pt-16 pb-12 sm:pt-20">
+        <h2 className="title max-w-[17ch] text-balance">
+          Know why it is slow, not just that it is
+        </h2>
+        <p className="lede mt-5">
+          Logs and measurements are part of the platform. Nothing to instrument, nothing
+          to wire up, nothing extra to pay for.
+        </p>
+      </div>
+
+      <div className="shell">
+        <div className="cells cells--2">
+          <div>
+            <p className="claim">
+              <b>Logs as they happen.</b> Build output and your running application,
+              streamed live and kept for thirty days — with anything shaped like a
+              credential removed before it is written down.
+            </p>
+            <div className="mt-6">
+              <LogSurface />
+            </div>
+          </div>
+
+          <div>
+            <p className="claim">
+              <b>Five numbers, read from the edge.</b> Request rate, latency, errors, and
+              CPU and memory against the ceiling your size allows. Your application does
+              not have to report any of it.
+            </p>
+            <div className="mt-6">
+              <MetricsSurface />
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }
 
-function ChapterLabel({ number, label, detail }: { number: string; label: string; detail: string }) {
-  return <div className="chapter-label"><span>{number}</span><strong>{label}</strong><small>{detail}</small></div>;
+function SpendSection() {
+  return (
+    <section id="spend" className="scroll-mt-16">
+      <div className="shell pt-16 pb-12 sm:pt-20">
+        <h2 className="title max-w-[15ch] text-balance">
+          An idle app costs nothing to run
+        </h2>
+        <p className="lede mt-5">
+          Compute is counted by the minute, and a minute nobody used is a minute nobody
+          pays for. Watch it stop.
+        </p>
+      </div>
+
+      <div className="shell">
+        <div className="cells cells--2">
+          <div>
+            <p className="claim">
+              <b>Storage keeps charging while you sleep.</b> Compute stops the minute the
+              last request does. The disk and the database do not, and the second figure
+              below is the one nobody else puts on their landing page.
+            </p>
+            <div className="mt-6">
+              <SleepMeter />
+            </div>
+          </div>
+
+          <div className="flex flex-col">
+            <p className="claim">
+              <b>The wallet is prepaid.</b> Top up with MTN MoMo, Telecel Cash or AT
+              Money. The worst a bad month can cost you is what you put in it, and
+              compute stops at a limit you set.
+            </p>
+            <div className="mt-6">
+              <WalletSurface />
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
 }
 
-function DeployJournal() {
-  return <div className="deploy-journal">
-    <div className="deploy-journal__steps"><span>GitHub</span><i /> <span>Build image</span><i /> <span>Accra region</span><i /> <span className="is-live">Live</span></div>
-    <div className="deploy-journal__terminal"><div><span>ryokai</span> / ama-studio / production</div><p><b>✓</b> Repository connected</p><p><b>✓</b> Framework detected: Next.js</p><p><b>✓</b> Certificate issued</p><p><b>✓</b> Release is serving in Accra</p><footer><span>release 0042</span><span>ready</span></footer></div>
-  </div>;
+function Pricing({ rates }: { rates: ReturnType<typeof priceList> }) {
+  const live = rates.filter((rate) => rate.metered);
+  const planned = rates.filter((rate) => !rate.metered);
+
+  return (
+    <section id="rates" className="scroll-mt-16">
+      <div className="shell pt-16 pb-12 sm:pt-20">
+        <h2 className="title">What it costs</h2>
+        <p className="lede mt-5">
+          Every figure below is the one the meter charges from. Compute is quoted per
+          30-day month; you are billed for the minutes you actually use.
+        </p>
+      </div>
+
+      <div className="shell pb-16">
+        <table className="w-full border-collapse text-[0.9375rem]">
+          <caption className="sr-only">Ryokai rates in Ghana cedis</caption>
+          <thead>
+            <tr className="border-y border-rule text-left text-[0.8125rem] text-ink-faint">
+              <th scope="col" className="py-2.5 pr-4 font-medium">
+                Resource
+              </th>
+              <th scope="col" className="py-2.5 pr-4 font-medium">
+                Size
+              </th>
+              <th scope="col" className="py-2.5 pr-4 text-right font-medium">
+                Price
+              </th>
+              <th scope="col" className="py-2.5 text-right font-medium">
+                While asleep
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {live.map((rate) => {
+              const charges = rate.resource !== "process_compute" && rate.resource !== "build_minutes";
+
+              return (
+                <tr
+                  key={`${rate.resource}-${rate.shape ?? ""}`}
+                  className="border-b border-rule-soft"
+                >
+                  <td className="py-2.5 pr-4">{RESOURCE_LABELS[rate.resource]}</td>
+                  <td className="py-2.5 pr-4 text-ink-soft">{rate.shape ?? "—"}</td>
+                  <td className="py-2.5 pr-4 text-right font-mono tabular-nums">
+                    {rate.price}
+                    <span className="text-ink-faint"> / {rate.quotedPer}</span>
+                  </td>
+                  <td
+                    className={`py-2.5 text-right font-mono tabular-nums ${
+                      charges ? "text-charge" : "text-cedi"
+                    }`}
+                  >
+                    {rate.resource === "build_minutes"
+                      ? "—"
+                      : charges
+                        ? "charged"
+                        : "₵0.00"}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+
+        <p className="mt-5 max-w-[62ch] text-[0.9375rem] leading-relaxed text-ink-soft">
+          The last column is the one worth reading twice. Compute really does fall to
+          nothing while an application sleeps — but a sleeping application keeps its disk
+          and its database, and those keep costing at the storage rate below. That is the
+          whole catch, and it is on this page rather than in a footnote.
+        </p>
+
+        <div className="mt-8 border-t border-rule pt-5">
+          <p className="text-[0.9375rem] text-ink">Priced, not yet counted</p>
+          <p className="mt-1.5 max-w-[62ch] text-[0.9375rem] leading-relaxed text-ink-soft">
+            These are published so you can work out a bill before committing to anything.
+            Nothing accrues against them yet.
+          </p>
+          <ul className="mt-4 flex flex-wrap gap-x-8 gap-y-2 text-[0.9375rem] text-ink-soft">
+            {planned.map((rate) => (
+              <li key={`${rate.resource}-${rate.shape ?? ""}`}>
+                {RESOURCE_LABELS[rate.resource]}
+                {rate.shape !== null && (
+                  <span className="text-ink-faint"> ({rate.shape})</span>
+                )}
+                <span className="ml-2 font-mono tabular-nums text-ink">{rate.price}</span>
+                <span className="text-ink-faint"> / {rate.quotedPer}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </section>
+  );
 }
 
-function WalletLedger() {
-  return <aside className="wallet-ledger"><header><span>RYOKAI WALLET</span><b>₵ 48.60</b></header><div><span>Compute this month</span><strong>₵ 12.40</strong></div><div><span>Storage this month</span><strong>₵ 3.00</strong></div><div><span>Spending limit</span><strong>₵ 60.00</strong></div><div className="wallet-ledger__meter"><span /><small>₵ 11.40 remaining before pause</small></div><footer><i /> compute pauses at your limit</footer></aside>;
+function Closing() {
+  return (
+    <section className="band">
+      <div className="shell py-20 text-center sm:py-24">
+        <h2 className="title mx-auto max-w-[16ch] text-balance">
+          Your repository is already ready
+        </h2>
+        <p className="lede mx-auto mt-5 text-balance">
+          Connect it, watch it build, and keep the first month under a hundred cedis.
+        </p>
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <Link href="/sign-up" className="hero-cta">
+            Start deploying
+          </Link>
+          <Link href="/sign-in" className="btn btn--ghost">
+            Sign in
+          </Link>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Footer() {
+  return (
+    <footer className="site-footer">
+      <div className="shell grid gap-10 py-14 md:grid-cols-[1.4fr_1fr_1fr]">
+        <div>
+          <Link href="/" className="brand-mark" aria-label="Ryokai home">
+            <span aria-hidden="true" className="brand-mark__glyph">
+              ★
+            </span>
+            <span>Ryokai</span>
+          </Link>
+          <p className="mt-4 max-w-[38ch] text-[0.9375rem] leading-relaxed">
+            Application hosting operated in Ghana, for people who would rather ship than
+            administer servers.
+          </p>
+        </div>
+
+        <div className="site-footer__links text-[0.9375rem]">
+          <p className="footer-label">Platform</p>
+          <a href="#rates">Rates</a>
+          <a href="#deploy">How it works</a>
+          <Link href="/sign-up">Deploy an app</Link>
+        </div>
+
+        <div className="site-footer__links text-[0.9375rem]">
+          <p className="footer-label">Account</p>
+          <Link href="/sign-in">Sign in</Link>
+          <Link href="/sign-up">Create an account</Link>
+          <p className="pt-0.5 text-ink-faint">Accra, Ghana</p>
+        </div>
+      </div>
+    </footer>
+  );
 }
