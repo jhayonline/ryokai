@@ -288,9 +288,20 @@ async fn build(
         .await
         .context("creating the build job")?;
 
+    // The metered window opens here and closes when the Job stops, rather than
+    // spanning the whole deployment — the release step waits on a readiness probe and
+    // a customer should not pay build rates for the platform waiting.
+    store.mark_build_started(work.deployment_id).await?;
+
     log.platform(store, "Building").await;
 
-    let succeeded = watch_build(kube, store, work, log, &job_name).await?;
+    let succeeded = watch_build(kube, store, work, log, &job_name).await;
+
+    // Closed before the result is examined, so a failed build is metered for the
+    // capacity it used rather than slipping through unbilled.
+    store.mark_build_finished(work.deployment_id).await?;
+
+    let succeeded = succeeded?;
     if !succeeded {
         anyhow::bail!("the build did not complete successfully");
     }

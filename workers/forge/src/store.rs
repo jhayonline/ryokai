@@ -236,6 +236,41 @@ impl Store {
         Ok(())
     }
 
+    /// Stamps the build Job's own window.
+    ///
+    /// Separate from `started_at` and `finished_at`, which cover the whole attempt
+    /// including the release step's wait on a readiness probe. Build minutes are
+    /// metered on this window, so a customer is not charged for the platform waiting.
+    pub async fn mark_build_started(&self, deployment_id: Uuid) -> Result<()> {
+        self.client
+            .execute(
+                "UPDATE deployments
+                 SET build_started_at = coalesce(build_started_at, now()), updated_at = now()
+                 WHERE id = $1",
+                &[&deployment_id],
+            )
+            .await
+            .context("recording when the build started")?;
+        Ok(())
+    }
+
+    /// Closes the window, whether the build succeeded or not.
+    ///
+    /// A failed build consumed the same capacity as a successful one, so it is metered
+    /// the same way. Only `coalesce` keeps a retry from moving the first attempt's end.
+    pub async fn mark_build_finished(&self, deployment_id: Uuid) -> Result<()> {
+        self.client
+            .execute(
+                "UPDATE deployments
+                 SET build_finished_at = now(), updated_at = now()
+                 WHERE id = $1 AND build_started_at IS NOT NULL",
+                &[&deployment_id],
+            )
+            .await
+            .context("recording when the build finished")?;
+        Ok(())
+    }
+
     /// Ends a deployment with a reason written for the developer.
     ///
     /// The schema requires a failure to carry one, so an unexplained failure is a
