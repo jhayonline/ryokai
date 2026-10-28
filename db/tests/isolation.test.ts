@@ -137,6 +137,58 @@ describe("the build worker role", () => {
   });
 });
 
+describe("the release role", () => {
+  test("creates revisions but never changes or removes one", async () => {
+    // A revision is immutable, and the rollback target of an incident three months
+    // from now depends on it staying that way.
+    const grants = await owner<{ privilege_type: string }[]>`
+      SELECT privilege_type FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_releaser' AND table_name = 'revisions'
+      ORDER BY privilege_type
+    `;
+
+    expect(grants.map((grant) => grant.privilege_type)).toEqual(["INSERT", "SELECT"]);
+  });
+
+  test("can point an environment at a revision and nothing else", async () => {
+    const columns = await owner<{ column_name: string }[]>`
+      SELECT column_name FROM information_schema.role_column_grants
+      WHERE grantee = 'ryokai_releaser'
+        AND table_name = 'environments'
+        AND privilege_type = 'UPDATE'
+      ORDER BY column_name
+    `;
+
+    // Column-scoped on purpose: it cannot rename an environment, move its region or
+    // change the branch it deploys.
+    expect(columns.map((column) => column.column_name)).toEqual([
+      "active_revision_id",
+      "status",
+      "updated_at",
+    ]);
+  });
+
+  test("cannot create an artifact or write a secret", async () => {
+    const writes = await owner<{ table_name: string }[]>`
+      SELECT DISTINCT table_name FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_releaser'
+        AND privilege_type IN ('INSERT', 'UPDATE', 'DELETE')
+        AND table_name IN ('artifacts', 'secret_bundles', 'wallets', 'members')
+    `;
+
+    expect(writes.map((write) => write.table_name)).toEqual([]);
+  });
+
+  test("holds no DELETE anywhere", async () => {
+    const deletes = await owner<{ table_name: string }[]>`
+      SELECT table_name FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_releaser' AND privilege_type = 'DELETE'
+    `;
+
+    expect(deletes.map((row) => row.table_name)).toEqual([]);
+  });
+});
+
 describe("every tenant table", () => {
   test("has row-level security enabled and at least one policy", async () => {
     // Every table added by a later migration belongs here too. A tenant table with

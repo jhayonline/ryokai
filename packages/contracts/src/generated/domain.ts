@@ -364,6 +364,8 @@ export interface Replica {
   processType: ProcessType;
   phase: ReplicaPhase;
   nodeName: string | null;
+  /** Why the pod is in this phase, when Kubernetes says: a container's waiting reason and message. The one thing a developer needs when a deploy will not go ready. */
+  detail: string | null;
   startedAt: string;
   /** Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed. */
   lastSeenAt: string;

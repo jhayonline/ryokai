@@ -743,6 +743,8 @@ pub struct Replica {
     pub process_type: ProcessType,
     pub phase: ReplicaPhase,
     pub node_name: Option<String>,
+    /// Why the pod is in this phase, when Kubernetes says: a container's waiting reason and message. The one thing a developer needs when a deploy will not go ready.
+    pub detail: Option<String>,
     pub started_at: DateTime<Utc>,
     /// Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed.
     pub last_seen_at: DateTime<Utc>,

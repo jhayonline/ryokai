@@ -353,6 +353,7 @@ A pod that exists, as the controller observed it. Observed state, not desired: t
 | `process_type` | `process_type` | no | — |
 | `phase` | `replica_phase` | no | — |
 | `node_name` | `text` | yes | — |
+| `detail` | `text` | yes | Why the pod is in this phase, when Kubernetes says: a container's waiting reason and message. The one thing a developer needs when a deploy will not go ready. |
 | `started_at` | `timestamptz` | no | — |
 | `last_seen_at` | `timestamptz` | no | Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed. |
 | `stopped_at` | `timestamptz` | yes | — |

@@ -376,6 +376,12 @@ export const contract: Contract = {
         enumRef("process_type", "ProcessType"),
         enumRef("phase", "ReplicaPhase"),
         nullable(text("node_name")),
+        nullable(
+          text(
+            "detail",
+            "Why the pod is in this phase, when Kubernetes says: a container's waiting reason and message. The one thing a developer needs when a deploy will not go ready.",
+          ),
+        ),
         timestamp("started_at"),
         timestamp("last_seen_at", "Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed."),
         nullable(timestamp("stopped_at")),
