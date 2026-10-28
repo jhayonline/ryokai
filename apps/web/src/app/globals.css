@@ -1,41 +1,54 @@
 @import "tailwindcss";
 
 /*
- * Ryokai's visual language is printed currency: muted intaglio inks on toned
- * security paper, fine rules that carry information, precise figures, and no
- * gradients or drop shadows anywhere. The product's central promise is that you can
- * see exactly what you are spending, so the surface it lives on is the surface money
- * is printed on.
+ * Ryokai's surface is a sheet of graph paper with a hairline lattice ruled across it.
  *
- * Colours are named after what they do, not after their hue, so a later change of
- * ink does not require renaming every use.
+ * The lattice is the page's structure rather than its decoration: a rule appears
+ * where one kind of thing ends and another begins, and nowhere else. Everything sits
+ * inside a cell. There are no drop shadows, no gradient washes and no rounded cards
+ * floating on a background — depth here comes from a line being present or absent.
+ *
+ * Colour is rationed to two accents, each with a job. Cedi green means running,
+ * credited, live. Amber means money is still moving while the application is asleep —
+ * the one uncomfortable fact this product has to tell you, so it gets its own ink and
+ * is never used for emphasis.
  */
 @theme {
-  /* Toned security paper — cool, so it does not read as the usual warm cream. */
-  --color-paper: #0b1410;
-  --color-paper-deep: #132019;
-  --color-paper-bright: #1a2a21;
+  --color-paper: #ffffff;
+  /* Artifact beds and illustration panels. Cool rather than warm, so a screenshot of
+   * the product does not sit on a cream rectangle. */
+  --color-paper-sunk: #fafbfc;
+  --color-paper-deep: #f4f6f8;
 
-  /* Ink. A dark green-black, which is a real printing ink rather than a tinted grey. */
-  --color-ink: #edf3eb;
-  --color-ink-soft: #b8c6ba;
-  --color-ink-faint: #839489;
+  /* The lattice. Two weights: structural rules, and the fainter ones inside a cell. */
+  --color-rule: #e4e8ec;
+  --color-rule-soft: #eef1f4;
 
-  /* The ten-cedi note: the colour of something running. */
-  --color-cedi: #2f6b4f;
-  /* Intaglio maroon: the colour of something being charged for. */
-  --color-charge: #8c2b2b;
-  /* Black-star gold, spent in exactly one place. */
-  --color-gold: #b9872b;
-  /* Secondary data, engraved-plate blue. */
-  --color-plate: #3a4a6b;
+  /* Near-black with a trace of blue, which keeps it from going brown against the
+   * green accent. Headlines only reach full weight here. */
+  --color-ink: #0d0f14;
+  --color-ink-soft: #596170;
+  --color-ink-faint: #99a1af;
 
-  --font-display: var(--font-bodoni), Georgia, serif;
-  --font-sans: var(--font-archivo), ui-sans-serif, system-ui, sans-serif;
+  /* The ten-cedi note. Running, credited, live, and every link. */
+  --color-cedi: #0d6b45;
+  --color-cedi-bright: #11875a;
+  --color-cedi-wash: #effaf4;
 
-  --text-display: 4.25rem;
-  --text-display--line-height: 0.96;
-  --text-display--letter-spacing: -0.02em;
+  /* Charging while asleep. Rationed to exactly that meaning. */
+  --color-charge: #9a5b0a;
+  --color-charge-wash: #fdf6ec;
+
+  --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, "SF Mono", monospace;
+
+  --text-display: clamp(2.75rem, 1.4rem + 4.6vw, 5.25rem);
+  --text-display--line-height: 1.02;
+  --text-display--letter-spacing: -0.038em;
+
+  --text-title: clamp(2rem, 1.3rem + 2.4vw, 3.25rem);
+  --text-title--line-height: 1.08;
+  --text-title--letter-spacing: -0.03em;
 }
 
 @layer base {
@@ -43,413 +56,532 @@
     background-color: var(--color-paper);
     color: var(--color-ink);
     -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
 
   body {
     font-family: var(--font-sans);
     font-size: 1rem;
-    line-height: 1.6;
+    line-height: 1.65;
   }
 
-  /* Money and measurements line up in columns. Tabular figures do that without
-   * reaching for a monospace face, which would look like a data label and read as
-   * decoration here. */
+  /* Money lines up in columns. Tabular figures do that without reaching for a
+   * monospace face, which inside running prose reads as a data label. */
   table,
   [data-figures] {
     font-variant-numeric: tabular-nums;
   }
 
+  /* Headings carry their own weight and tracking, so a page does not have to say so
+   * every time. This replaces the separate display face the old palette used. */
+  h1,
+  h2,
+  h3 {
+    font-weight: 700;
+    letter-spacing: -0.022em;
+    line-height: 1.15;
+  }
+
   :focus-visible {
-    outline: 2px solid var(--color-gold);
-    outline-offset: 2px;
+    outline: 2px solid var(--color-cedi);
+    outline-offset: 3px;
+    border-radius: 2px;
   }
 
   ::selection {
-    background-color: var(--color-gold);
-    color: var(--color-paper-bright);
+    background-color: var(--color-cedi-wash);
+    color: var(--color-cedi);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+    }
   }
 }
 
 @layer components {
+  /* --- the lattice ---------------------------------------------------------
+   *
+   * Two rules running the full height of the viewport, fixed so they stay put while
+   * the page scrolls past them. Drawn behind everything and ignored by the pointer.
+   * Below the container width they disappear rather than crowding a phone. */
+  .lattice {
+    position: relative;
+  }
+
+  .lattice::before,
+  .lattice::after {
+    content: "";
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--color-rule);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .lattice::before {
+    left: max(0px, calc(50% - 37rem));
+  }
+
+  .lattice::after {
+    left: min(100%, calc(50% + 37rem));
+  }
+
+  @media (max-width: 80rem) {
+    .lattice::before,
+    .lattice::after {
+      display: none;
+    }
+  }
+
+  /* One cell of the lattice: the measure everything is set to. */
+  .shell {
+    position: relative;
+    z-index: 1;
+    margin-inline: auto;
+    max-width: 74rem;
+    padding-inline: 1.5rem;
+  }
+
+  @media (min-width: 48rem) {
+    .shell {
+      padding-inline: 3rem;
+    }
+  }
+
+  /* A horizontal rule that reaches past the container to the viewport edge, the way
+   * a ruled sheet does. */
+  .band {
+    border-top: 1px solid var(--color-rule);
+  }
+
+  /* --- masthead ------------------------------------------------------------ */
   .site-masthead {
-    background: #08110c;
-    border-bottom: 1px solid color-mix(in oklab, var(--color-ink) 15%, transparent);
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: color-mix(in oklab, var(--color-paper) 88%, transparent);
+    backdrop-filter: saturate(1.4) blur(10px);
+    border-bottom: 1px solid var(--color-rule);
   }
 
   .brand-mark {
     display: inline-flex;
     align-items: center;
-    gap: 0.55rem;
+    gap: 0.6rem;
     color: var(--color-ink);
-    font-family: var(--font-display);
-    font-size: 1.45rem;
+    font-size: 1.0625rem;
+    font-weight: 700;
+    letter-spacing: -0.025em;
     line-height: 1;
-    letter-spacing: -0.04em;
   }
 
+  /* The black star, squared off. Ghana's mark, drawn as a printer's dingbat rather
+   * than a flag, so it reads as a maker's stamp on the page. */
   .brand-mark__glyph {
     display: grid;
-    width: 1.7rem;
-    height: 1.7rem;
+    width: 1.5rem;
+    height: 1.5rem;
     place-items: center;
+    border-radius: 0.3rem;
     background: var(--color-ink);
-    color: var(--color-paper-bright);
-    font-family: var(--font-sans);
-    font-size: 0.72rem;
+    color: var(--color-paper);
+    font-size: 0.7rem;
     font-weight: 700;
     letter-spacing: 0;
   }
 
   .nav-link {
     color: var(--color-ink-soft);
-    transition: color 160ms ease;
+    font-size: 0.9375rem;
+    font-weight: 500;
+    transition: color 140ms ease;
   }
 
   .nav-link:hover {
-    color: var(--color-cedi);
-  }
-
-  .nav-cta {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    border: 1px solid var(--color-ink);
-    background: var(--color-ink);
-    padding: 0.56rem 0.8rem;
-    color: var(--color-paper-bright);
-    transition: background-color 160ms ease, border-color 160ms ease;
-  }
-
-  .nav-cta:hover {
-    border-color: var(--color-cedi);
-    background: var(--color-cedi);
-  }
-
-  .hero-shell {
-    position: relative;
-    background-color: #08110c;
-    background-image: url("/images/ryokai-hero-launch.png");
-    background-position: right center;
-    background-repeat: no-repeat;
-    background-size: cover;
     color: var(--color-ink);
   }
 
-  .hero-shell::before {
-    position: absolute;
-    z-index: 0;
-    inset: 0;
-    width: 68%;
-    background: #08110c;
-    clip-path: polygon(0 0, 88% 0, 68% 100%, 0 100%);
-    content: "";
-  }
-
-  .hero-grid {
-    position: relative;
-    display: grid;
-    align-items: stretch;
-    min-height: 43rem;
-  }
-
-  .hero-content {
-    max-width: 38rem;
-    padding: 0;
-  }
-
-  .hero-lede {
-    color: #dce8dd;
-  }
-
-  .eyebrow {
-    color: var(--color-cedi);
-    font-size: 0.7rem;
-    font-weight: 700;
-    letter-spacing: 0.13em;
-    line-height: 1.2;
-    text-transform: uppercase;
-  }
-
-  .eyebrow--light {
-    color: #b8c9b9;
-  }
-
-  .hero-title {
-    max-width: 11ch;
-    font-family: var(--font-display);
-    color: #f6faf4;
-    font-size: clamp(3rem, 5.6vw, 5.5rem);
-    font-weight: 500;
-    letter-spacing: -0.055em;
-    line-height: 0.9;
-  }
-
-  .hero-title em {
-    color: #b9d4bd;
-    font-style: italic;
-    font-weight: 400;
-  }
-
-  .hero-cta,
-  .hero-secondary {
+  /* --- buttons -------------------------------------------------------------
+   *
+   * Two weights only. The filled one is the thing to do; the outlined one is the way
+   * out. No third style, because a third style means the page could not decide. */
+  .btn {
     display: inline-flex;
-    min-height: 3.1rem;
     align-items: center;
     justify-content: center;
-    gap: 0.75rem;
-    padding: 0.7rem 1.1rem;
-    font-size: 1rem;
+    gap: 0.5rem;
+    height: 2.75rem;
+    padding-inline: 1.15rem;
+    border-radius: 0.5rem;
+    font-size: 0.9375rem;
     font-weight: 600;
-    transition: transform 160ms ease, background-color 160ms ease, color 160ms ease;
+    letter-spacing: -0.005em;
+    white-space: nowrap;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .btn--solid,
+  .nav-cta,
+  .hero-cta {
+    background: var(--color-ink);
+    color: var(--color-paper);
+    border: 1px solid var(--color-ink);
+  }
+
+  .btn--solid:hover,
+  .nav-cta:hover,
+  .hero-cta:hover {
+    background: var(--color-cedi);
+    border-color: var(--color-cedi);
+  }
+
+  .nav-cta,
+  .hero-cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    height: 2.5rem;
+    padding-inline: 1rem;
+    border-radius: 0.5rem;
+    font-size: 0.9375rem;
+    font-weight: 600;
   }
 
   .hero-cta {
-    background: var(--color-cedi);
-    color: #fff;
+    height: 2.875rem;
+    padding-inline: 1.35rem;
   }
 
-  .hero-cta:hover {
-    background: var(--color-gold);
-    color: #08110c;
-    transform: translateY(-2px);
-  }
-
-  .hero-secondary {
-    border: 1px solid #dce8dd;
-    background: transparent;
-    color: #f6faf4;
-  }
-
-  .hero-secondary:hover {
-    border-color: var(--color-gold);
-    background: #1a2a21;
-  }
-
-  .proof-rail {
-    border-top: 1px solid color-mix(in oklab, var(--color-paper-bright) 25%, transparent);
-    padding: 0;
-  }
-
-  .proof-rail > div {
-    min-width: 0;
-    padding: 0.85rem 0.85rem 0.15rem 0;
-  }
-
-  .proof-rail > div + div {
-    border-left: 1px solid color-mix(in oklab, var(--color-paper-bright) 18%, transparent);
-    padding-left: 0.85rem;
-  }
-
-  .proof-rail dt {
-    color: #a9baaa;
-    font-size: 0.65rem;
-    font-weight: 700;
-    letter-spacing: 0.11em;
-    text-transform: uppercase;
-  }
-
-  .proof-rail dd {
-    margin-top: 0.3rem;
-    color: #f0f6ef;
-    font-size: 0.78rem;
-    line-height: 1.25;
-  }
-
-  .deployment-field {
-    position: absolute;
-    inset: 0 -5vw 0 39%;
-    overflow: hidden;
-    pointer-events: none;
-  }
-
-  .deployment-field__grid {
-    position: absolute;
-    inset: 7% 0 0;
-    width: 100%;
-    height: 90%;
-    stroke: color-mix(in oklab, var(--color-paper-bright) 9%, transparent);
-    stroke-width: 1;
-  }
-
-  .deployment-field__route {
-    stroke: var(--color-cedi);
-    stroke-width: 2;
-  }
-
-  .deployment-field__route--quiet {
-    stroke: color-mix(in oklab, var(--color-paper-bright) 36%, transparent);
-    stroke-width: 1;
-  }
-
-  .field-node {
-    position: absolute;
-    display: grid;
-    width: 3.25rem;
-    height: 3.25rem;
-    place-items: center;
-    border: 1px solid color-mix(in oklab, var(--color-paper-bright) 45%, transparent);
-    border-radius: 999px;
-    background: var(--color-ink);
-    color: var(--color-paper-bright);
-    font-size: 0.7rem;
-    line-height: 1;
-  }
-
-  .field-node small {
-    position: absolute;
-    top: calc(100% + 0.5rem);
-    color: color-mix(in oklab, var(--color-paper-bright) 55%, transparent);
-    font-size: 0.62rem;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
-  }
-
-  .field-node--source { top: 59%; left: 18%; }
-  .field-node--edge { top: 42%; left: 45%; border-color: var(--color-gold); color: var(--color-gold); }
-  .field-node--wallet { top: 17%; right: 7%; border-color: var(--color-cedi); color: var(--color-cedi); }
-
-  .field-node--accra {
-    top: 28%;
-    left: 63%;
-    width: 5.7rem;
-    height: 5.7rem;
-    border: 2px solid var(--color-paper-bright);
-    background: var(--color-cedi);
-  }
-
-  .field-node--accra strong { position: relative; z-index: 1; font-size: 0.95rem; }
-  .field-node--accra small { color: var(--color-paper-bright); }
-
-  .field-node__pulse {
-    position: absolute;
-    width: 7rem;
-    height: 7rem;
-    border: 1px solid color-mix(in oklab, var(--color-cedi) 72%, transparent);
-    border-radius: inherit;
-    animation: regional-pulse 2.8s ease-out infinite;
-  }
-
-  .deployment-field__legend {
-    position: absolute;
-    right: 4%;
-    bottom: 8%;
-    color: color-mix(in oklab, var(--color-paper-bright) 47%, transparent);
-    font-size: 0.62rem;
-    letter-spacing: 0.12em;
-  }
-
-  .release-console { position: relative; z-index: 1; align-self: center; margin: 2rem 0 2rem 8%; border: 1px solid color-mix(in oklab, var(--color-paper-bright) 36%, transparent); background: var(--color-paper-bright); color: var(--color-ink); box-shadow: 12px 12px 0 color-mix(in oklab, var(--color-cedi) 52%, transparent); }
-  .release-surface { position: absolute; z-index: 2; right: 0; bottom: 2rem; display: flex; align-items: center; gap: .65rem; border: 1px solid color-mix(in oklab, var(--color-paper-bright) 34%, transparent); background: color-mix(in oklab, var(--color-ink) 78%, transparent); padding: .7rem .85rem; color: var(--color-paper-bright); font-size: .68rem; letter-spacing: .08em; text-transform: uppercase; } .release-surface strong { color: var(--color-paper); font-size: .68rem; } .release-surface i { width: .45rem; height: .45rem; border-radius: 50%; background: var(--color-cedi); }
-  .release-console header { display: flex; align-items: center; gap: .55rem; border-bottom: 1px solid color-mix(in oklab, var(--color-ink) 16%, transparent); padding: .85rem 1rem; font-size: .78rem; } .release-console header small { color: var(--color-ink-faint); } .release-console header b { margin-left: auto; color: var(--color-cedi); font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; }
-  .release-console__dot { width: .6rem; height: .6rem; border-radius: 50%; background: var(--color-cedi); } .release-console__body { padding: 1.4rem; } .release-console__path { color: var(--color-ink-faint); font-family: ui-monospace, monospace; font-size: .68rem; }
-  .release-console__url { display: grid; grid-template-columns: auto 1fr; column-gap: .6rem; margin-top: 1.6rem; padding: 1rem; background: var(--color-ink); color: var(--color-paper-bright); } .release-console__url span { color: var(--color-gold); } .release-console__url strong { font-size: .9rem; } .release-console__url small { grid-column: 2; margin-top: .2rem; color: color-mix(in oklab, var(--color-paper-bright) 60%, transparent); font-size: .68rem; }
-  .release-console dl { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 1.3rem; } .release-console dl div + div { border-left: 1px solid color-mix(in oklab, var(--color-ink) 14%, transparent); padding-left: .7rem; } .release-console dt { color: var(--color-ink-faint); font-size: .65rem; letter-spacing: .08em; text-transform: uppercase; } .release-console dd { margin-top: .2rem; font-size: .8rem; font-weight: 700; } .release-console__note { margin-top: 1.3rem; border-top: 1px solid color-mix(in oklab, var(--color-ink) 14%, transparent); padding-top: .8rem; color: var(--color-ink-soft); font-size: .72rem; } .release-console__note i { display: inline-block; width: .5rem; height: .5rem; margin-right: .35rem; border-radius: 50%; background: var(--color-cedi); }
-
-  .hero-caption { margin-top: -1px; }
-
-  .text-link {
-    align-items: center;
-    gap: 0.65rem;
-    border-bottom: 1px solid color-mix(in oklab, var(--color-ink) 40%, transparent);
-    padding-bottom: 0.2rem;
+  .btn--ghost {
+    background: var(--color-paper);
     color: var(--color-ink);
+    border: 1px solid var(--color-rule);
+  }
+
+  .btn--ghost:hover {
+    border-color: var(--color-ink-faint);
+  }
+
+  /* --- links ---------------------------------------------------------------- */
+  .text-link {
+    color: var(--color-cedi);
     font-weight: 600;
-    transition: border-color 160ms ease, color 160ms ease;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.2em;
+    text-decoration-color: color-mix(in oklab, var(--color-cedi) 35%, transparent);
+    transition: text-decoration-color 140ms ease;
   }
 
   .text-link:hover {
-    border-color: var(--color-cedi);
+    text-decoration-color: var(--color-cedi);
+  }
+
+  /* --- type ----------------------------------------------------------------- */
+  /* A full stop at eighty-odd pixels carries the sidebearing it was drawn with, which
+   * is invisible at reading size and reads as a space here. Pulled back by hand, the
+   * way it would be set. */
+  .display .stop,
+  .title .stop {
+    margin-left: -0.055em;
+  }
+
+  .display {
+    font-size: var(--text-display);
+    line-height: var(--text-display--line-height);
+    letter-spacing: var(--text-display--letter-spacing);
+    font-weight: 700;
+  }
+
+  .title {
+    font-size: var(--text-title);
+    line-height: var(--text-title--line-height);
+    letter-spacing: var(--text-title--letter-spacing);
+    font-weight: 700;
+  }
+
+  .lede {
+    font-size: 1.1875rem;
+    line-height: 1.6;
+    color: var(--color-ink-soft);
+    max-width: 58ch;
+  }
+
+  /* A feature paragraph: the claim in ink, the explanation in grey, one sentence
+   * each, inside a single block of prose. The weight change is the whole hierarchy,
+   * so these need no heading above them. */
+  .claim {
+    font-size: 1.0625rem;
+    line-height: 1.6;
+    color: var(--color-ink-soft);
+    max-width: 44ch;
+  }
+
+  .claim b {
+    color: var(--color-ink);
+    font-weight: 700;
+  }
+
+  /* --- the chapter rule ----------------------------------------------------
+   *
+   * A log line used as a section divider: an ordinal, what the stage is called, and
+   * the kind of machine output you would actually see at that stage. This is the one
+   * place capitals and a monospace face are allowed, because here they are not a
+   * label style — the thing really is machine output. */
+  .chapter {
+    border-top: 1px solid var(--color-rule);
+    border-bottom: 1px solid var(--color-rule);
+    font-family: var(--font-mono);
+    font-size: 0.78125rem;
+  }
+
+  .chapter__row {
+    display: flex;
+    align-items: baseline;
+    gap: 1.25rem;
+    padding-block: 0.9rem;
+  }
+
+  .chapter__ordinal {
+    color: var(--color-ink-faint);
+    width: 1rem;
+  }
+
+  /* Hatching at the end of the line, the way a ruled form closes off a field that has
+   * nothing left to record. */
+  .chapter__end {
+    flex: none;
+    width: 2.5rem;
+    align-self: stretch;
+    background-image: repeating-linear-gradient(
+      -45deg,
+      var(--color-rule) 0 1px,
+      transparent 1px 6px
+    );
+  }
+
+  @media (max-width: 48rem) {
+    .chapter__end {
+      display: none;
+    }
+  }
+
+  .chapter__stage {
     color: var(--color-cedi);
+    font-weight: 500;
+    letter-spacing: 0.08em;
   }
 
-  .chapter-section { margin-top: 7rem; border-top: 1px solid color-mix(in oklab, var(--color-ink) 20%, transparent); }
-  .chapter-label { display: grid; grid-template-columns: 3.5rem 1fr auto; gap: 1rem; border-bottom: 1px solid color-mix(in oklab, var(--color-ink) 14%, transparent); padding: .8rem 0; font-size: .7rem; letter-spacing: .1em; text-transform: uppercase; }
-  .chapter-label span, .chapter-label strong { color: var(--color-cedi); font-weight: 700; }
-  .chapter-label small { color: var(--color-ink-faint); font-size: .67rem; }
-  .chapter-intro { max-width: 47rem; padding: 4rem 0 3rem; }
-  .chapter-intro h2, .closing-cta h2 { margin-top: 1rem; font-family: var(--font-display); font-size: clamp(2.8rem, 5vw, 4.8rem); font-weight: 500; letter-spacing: -.05em; line-height: .94; }
-  .chapter-intro > p:not(.eyebrow) { margin-top: 1.5rem; max-width: 40rem; color: var(--color-ink-soft); font-size: 1.1rem; line-height: 1.7; }
-  .chapter-intro--split { display: grid; max-width: none; gap: 2rem; }
-  .deploy-journal { border: 1px solid color-mix(in oklab, var(--color-ink) 19%, transparent); background: var(--color-paper-bright); }
-  .deploy-journal__steps { display: flex; align-items: center; gap: .8rem; overflow: auto; border-bottom: 1px solid color-mix(in oklab, var(--color-ink) 15%, transparent); padding: 1.1rem 1.3rem; color: var(--color-ink-soft); font-size: .8rem; white-space: nowrap; }
-  .deploy-journal__steps i { width: 1.5rem; height: 1px; background: var(--color-ink-faint); } .deploy-journal__steps .is-live { color: var(--color-cedi); font-weight: 700; }
-  .deploy-journal__terminal { margin: 1.3rem; padding: 1.5rem; background: var(--color-ink); color: var(--color-paper); font-family: ui-monospace, monospace; font-size: .84rem; line-height: 1.8; }
-  .deploy-journal__terminal div { margin-bottom: 1rem; color: color-mix(in oklab, var(--color-paper) 60%, transparent); } .deploy-journal__terminal div span, .deploy-journal__terminal b { color: var(--color-gold); }
-  .deploy-journal__terminal footer { display: flex; justify-content: space-between; margin-top: 1rem; border-top: 1px solid color-mix(in oklab, var(--color-paper) 18%, transparent); padding-top: .8rem; color: color-mix(in oklab, var(--color-paper) 58%, transparent); }
-  .region-field { position: relative; min-height: 22rem; overflow: hidden; border: 1px solid color-mix(in oklab, var(--color-ink) 15%, transparent); background: var(--color-paper-bright); }
-  .region-field svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: color-mix(in oklab, var(--color-plate) 65%, transparent); stroke-width: 1.5; } .region-field svg path:first-child { stroke: var(--color-cedi); stroke-width: 2; } .region-field svg circle:first-of-type { stroke: var(--color-gold); } .region-field svg circle:last-child { fill: var(--color-cedi); stroke: none; }
-  .region-field__copy { position: absolute; top: 43%; left: 50%; display: grid; transform: translate(-50%, -50%); text-align: center; } .region-field__copy strong { font-family: var(--font-display); font-size: 2rem; } .region-field__copy span { color: var(--color-ink-faint); font-size: .75rem; letter-spacing: .1em; text-transform: uppercase; }
-  .region-field__notes { position: absolute; inset: auto 1.5rem 1rem; display: flex; justify-content: space-between; color: var(--color-ink-faint); font-size: .72rem; text-transform: uppercase; letter-spacing: .1em; }
-  .globe-frame { position: relative; min-height: 30rem; overflow: hidden; border: 1px solid color-mix(in oklab, var(--color-ink) 16%, transparent); background: #0c1510; }
-  .accra-globe { position: absolute; inset: 0; } .accra-globe canvas { width: 100% !important; height: 100% !important; }
-  .globe-frame__label { position: absolute; left: 1.5rem; bottom: 1.4rem; display: grid; border-left: 2px solid var(--color-gold); padding-left: .75rem; color: var(--color-paper-bright); } .globe-frame__label span { font-family: var(--font-display); font-size: 2rem; line-height: .9; } .globe-frame__label small { margin-top: .35rem; color: color-mix(in oklab, var(--color-paper-bright) 64%, transparent); font-size: .68rem; letter-spacing: .1em; text-transform: uppercase; }
-  .wallet-layout { display: grid; gap: 3rem; padding: 4rem 0; }
-  .wallet-ledger { border: 1px solid var(--color-ink); background: var(--color-paper-bright); align-self: center; } .wallet-ledger header { display: flex; justify-content: space-between; padding: 1.1rem 1.25rem; background: var(--color-ink); color: var(--color-paper-bright); font-size: .72rem; letter-spacing: .1em; } .wallet-ledger header b { font-size: 1.1rem; letter-spacing: 0; }
-  .wallet-ledger > div:not(.wallet-ledger__meter) { display: flex; justify-content: space-between; border-bottom: 1px solid color-mix(in oklab, var(--color-ink) 15%, transparent); padding: 1rem 1.25rem; color: var(--color-ink-soft); } .wallet-ledger strong { color: var(--color-ink); font-variant-numeric: tabular-nums; }
-  .wallet-ledger__meter { padding: 1.3rem 1.25rem; } .wallet-ledger__meter span { display: block; height: .5rem; background: var(--color-paper-deep); } .wallet-ledger__meter span::before { display: block; width: 81%; height: 100%; background: var(--color-cedi); content: ""; } .wallet-ledger__meter small { display: block; margin-top: .55rem; color: var(--color-ink-faint); font-size: .75rem; }
-  .wallet-ledger footer { border-top: 1px solid color-mix(in oklab, var(--color-ink) 15%, transparent); padding: .9rem 1.25rem; color: var(--color-ink-soft); font-size: .78rem; } .wallet-ledger footer i { display: inline-block; width: .55rem; height: .55rem; margin-right: .4rem; border-radius: 50%; background: var(--color-cedi); }
-  .closing-cta { margin-top: 7rem; padding: 4rem 1.5rem; background: var(--color-ink); color: var(--color-paper-bright); } .closing-cta > p:not(.eyebrow) { margin-top: 1.4rem; color: color-mix(in oklab, var(--color-paper-bright) 65%, transparent); font-size: 1.1rem; } .closing-cta__secondary { display: inline-flex; min-height: 3.1rem; align-items: center; border: 1px solid color-mix(in oklab, var(--color-paper-bright) 45%, transparent); padding: .7rem 1.1rem; }
-  .site-footer { margin-top: 0; background: #0c1510; color: color-mix(in oklab, var(--color-paper-bright) 72%, transparent); } .brand-mark--footer { color: var(--color-paper-bright); } .site-footer a, .site-footer span { display: block; margin-top: .65rem; } .site-footer a:hover { color: var(--color-gold); } .footer-label { color: var(--color-paper-bright); font-size: .7rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
-
-  /*
-   * The frame on a certificate or a note: two hairlines with a narrow gutter. Built
-   * from borders rather than a shadow, because nothing on this surface floats.
-   */
-  .plate {
-    border: 1px solid var(--color-ink);
-    padding: 3px;
+  .chapter__trace {
+    color: var(--color-ink-faint);
+    margin-left: auto;
+    padding-left: 1.5rem;
+    padding-right: 1rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  .plate > * {
-    border: 1px solid var(--color-ink);
+  /* --- cells ---------------------------------------------------------------
+   *
+   * A grid whose gaps are the lattice. The background shows through a one-pixel gap
+   * rather than each child carrying a border, so interior rules never double up. */
+  .cells {
+    display: grid;
+    gap: 1px;
+    background: var(--color-rule);
+    border-block: 1px solid var(--color-rule);
   }
 
-  /* A single hairline that means "a reading follows", used above figures. */
+  .cells > * {
+    background: var(--color-paper);
+    padding: 2rem 1.75rem;
+  }
+
+  .cells--tight > * {
+    padding: 1rem 1.25rem;
+  }
+
+  @media (min-width: 48rem) {
+    .cells--2 {
+      grid-template-columns: repeat(2, 1fr);
+    }
+
+    .cells--3 {
+      grid-template-columns: repeat(3, 1fr);
+    }
+  }
+
+  /* --- product surfaces ----------------------------------------------------
+   *
+   * Where a real piece of the product is shown. Sunk rather than raised: the page is
+   * paper and these are windows cut into it. */
+  .panel {
+    background: var(--color-paper-sunk);
+    border: 1px solid var(--color-rule);
+    border-radius: 0.75rem;
+    overflow: hidden;
+  }
+
+  .panel__bar {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.7rem 0.95rem;
+    border-bottom: 1px solid var(--color-rule);
+    background: var(--color-paper);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--color-ink-faint);
+  }
+
+  .panel__body {
+    padding: 1.1rem;
+  }
+
+  /* The stretch of time an application spent asleep. Hatched rather than filled: it
+   * is an absence of work, and a solid block would read as another kind of work. */
+  .asleep-band {
+    border-bottom: 1px solid var(--color-rule);
+    background-image: repeating-linear-gradient(
+      -45deg,
+      var(--color-rule) 0 1px,
+      transparent 1px 7px
+    );
+  }
+
+  .track {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 3.5rem;
+  }
+
+  .track__head {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--color-ink);
+    transition: left 420ms linear;
+  }
+
+  .track__head::after {
+    content: "";
+    position: absolute;
+    top: -3px;
+    left: -2px;
+    width: 5px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--color-ink);
+  }
+
+  /* --- status ink ----------------------------------------------------------- */
+  .pip {
+    display: inline-block;
+    width: 0.4375rem;
+    height: 0.4375rem;
+    border-radius: 999px;
+    background: var(--color-cedi);
+    flex: none;
+  }
+
+  .pip--asleep {
+    background: var(--color-ink-faint);
+  }
+
+  .pip--charge {
+    background: var(--color-charge);
+  }
+
+  /* --- the dotted field ----------------------------------------------------
+   *
+   * Graph paper behind the hero only, faded out at the edges so it never fights the
+   * headline sitting on it. */
+  .field {
+    position: relative;
+  }
+
+  /* The dots are a pseudo-element, not a background on the section itself: a mask
+   * applies to an element's children too, and the first version of this quietly
+   * erased the row of facts sitting on it. */
+  .field::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(var(--color-rule) 1px, transparent 1px);
+    background-size: 1.25rem 1.25rem;
+    -webkit-mask-image: radial-gradient(ellipse 70% 58% at 50% 34%, #000 20%, transparent 76%);
+    mask-image: radial-gradient(ellipse 70% 58% at 50% 34%, #000 20%, transparent 76%);
+    pointer-events: none;
+  }
+
+  .field > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* --- surfaces carried over by the dashboard ------------------------------ */
   .rule {
-    border-top: 1px solid var(--color-ink);
+    border-top: 1px solid var(--color-rule);
   }
 
   .rule-faint {
-    border-top: 1px solid color-mix(in oklab, var(--color-ink) 22%, transparent);
-  }
-}
-
-@keyframes regional-pulse {
-  from { opacity: 0.85; transform: scale(0.62); }
-  to { opacity: 0; transform: scale(1); }
-}
-
-@media (min-width: 1024px) {
-  .hero-grid { grid-template-columns: minmax(0, 1.05fr) minmax(25rem, 0.95fr); }
-}
-
-@media (min-width: 768px) { .chapter-intro--split, .wallet-layout { grid-template-columns: 1fr 1fr; } .closing-cta { padding: 5rem; } }
-
-@media (max-width: 1023px) {
-  .deployment-field { inset: 0 -20% auto 43%; height: 26rem; opacity: 0.48; }
-  .hero-grid { min-height: 38rem; }
-  .hero-shell { background-position: 62% center; }
-  .hero-shell::before { width: 100%; clip-path: none; background: color-mix(in oklab, #08110c 82%, transparent); }
-}
-
-@media (max-width: 639px) {
-  .hero-grid { min-height: 35rem; }
-  .deployment-field { inset: 0 -55% auto 21%; opacity: 0.35; }
-  .proof-rail > div { padding-right: 0.45rem; }
-  .proof-rail > div + div { padding-left: 0.45rem; }
-  .proof-rail dd { font-size: 0.69rem; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    border-top: 1px solid var(--color-rule-soft);
   }
 
-  .field-node__pulse {
-    animation: none;
+  .plate {
+    background: var(--color-paper-sunk);
+    border: 1px solid var(--color-rule);
+    border-radius: 0.75rem;
+  }
+
+  /* Kept because the dashboard still sets a few labels this way. Not all caps and not
+   * tracked out: a small grey line of text, which is all a label ever needed to be. */
+  .eyebrow {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--color-cedi);
+  }
+
+  .site-footer {
+    border-top: 1px solid var(--color-rule);
+    background: var(--color-paper-sunk);
+    color: var(--color-ink-soft);
+  }
+
+  .footer-label {
+    color: var(--color-ink);
+    font-weight: 600;
+    margin-bottom: 0.65rem;
+  }
+
+  /* Scoped to the link columns. Written as `a:not(.brand-mark)` the first time, this
+   * rule outranked `.brand-mark` on specificity and laid the footer logo out as a
+   * block — the glyph stacked above the word. A narrower selector is the fix; an
+   * !important would have been the patch. */
+  .site-footer__links a {
+    display: block;
+    padding-block: 0.2rem;
+    color: var(--color-ink-soft);
+    transition: color 140ms ease;
+  }
+
+  .site-footer__links a:hover {
+    color: var(--color-cedi);
   }
 }

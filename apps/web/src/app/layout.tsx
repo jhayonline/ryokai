@@ -1,44 +1,51 @@
 import type { Metadata, Viewport } from "next";
-import { Archivo, Bodoni_Moda } from "next/font/google";
+import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import type { ReactNode } from "react";
 import "./globals.css";
 
 /*
- * Two families, far apart on purpose. Bodoni carries the engraved, printed-money
- * personality and appears only at display sizes, where its thin strokes survive.
- * Archivo is the working face: utilitarian, slightly condensed, good figures.
+ * Two families with clearly separate jobs.
+ *
+ * Plus Jakarta Sans does everything structural. It is geometric enough to hold a
+ * headline at seventy-two pixels without looking like a system font, and humanist
+ * enough to read at fourteen — and its figures are even-width, which matters on a
+ * page that is mostly money.
+ *
+ * JetBrains Mono appears only inside the product: release lines, log output, commit
+ * hashes, the figures on a meter. Monospace as a decorative label for small text is a
+ * tic; monospace where the thing genuinely is machine output is just correct.
  */
-const bodoni = Bodoni_Moda({
+const sans = Plus_Jakarta_Sans({
   subsets: ["latin"],
-  variable: "--font-bodoni",
+  variable: "--font-plus-jakarta",
   display: "swap",
-  weight: ["400", "500", "600"],
 });
 
-const archivo = Archivo({
+const mono = JetBrains_Mono({
   subsets: ["latin"],
-  variable: "--font-archivo",
+  variable: "--font-jetbrains",
   display: "swap",
+  weight: ["400", "500"],
 });
 
 export const metadata: Metadata = {
   title: {
-    default: "Ryokai — hosting, in cedis",
+    default: "Ryokai — deploy from GitHub, billed in cedis",
     template: "%s · Ryokai",
   },
   description:
-    "Deploy from GitHub in one step. Idle apps sleep and cost nothing to run. Priced in cedis and paid from mobile money.",
+    "Ryokai builds your repository, runs it close to your users in Accra, and stops charging for compute the moment it goes idle. Paid from mobile money, in cedis.",
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#dfe4e0",
+  themeColor: "#ffffff",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={`${bodoni.variable} ${archivo.variable}`}>
+    <html lang="en" className={`${sans.variable} ${mono.variable}`}>
       <body>{children}</body>
     </html>
   );
