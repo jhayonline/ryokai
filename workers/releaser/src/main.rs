@@ -16,12 +16,15 @@ use std::time::Duration;
 use store::{Awaiting, Store};
 use tokio::signal::unix::{SignalKind, signal};
 
-/// How long a revision gets to start serving before it is taken back.
+/// How long a revision gets to start serving before it is taken back, by default.
 ///
 /// Generous: a cold image pull on a small node plus a framework boot is not fast, and
-/// rolling back a deploy that was about to work is worse than waiting. Short enough
-/// that a broken deploy does not leave an environment down for an afternoon.
-const READINESS_DEADLINE: chrono::Duration = chrono::Duration::seconds(300);
+/// rolling back a deploy that was about to work is worse than waiting a little. Short
+/// enough that a broken deploy does not leave an environment down for an afternoon.
+///
+/// Configurable because the right number is a property of the cluster — its node
+/// sizes, its registry, its network — and not of this code.
+const DEFAULT_READINESS_SECONDS: i64 = 300;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -40,9 +43,20 @@ async fn main() -> Result<()> {
         .parse()
         .context("RYOKAI_POLL_SECONDS must be a whole number of seconds")?;
 
+    let readiness_deadline = chrono::Duration::seconds(
+        std::env::var("RYOKAI_READINESS_SECONDS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(DEFAULT_READINESS_SECONDS),
+    );
+
     let mut store = Store::connect(&database_url).await?;
 
-    tracing::info!(%region, "releaser starting");
+    tracing::info!(
+        %region,
+        readiness_seconds = readiness_deadline.num_seconds(),
+        "releaser starting"
+    );
 
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
@@ -66,7 +80,9 @@ async fn main() -> Result<()> {
                 if let Err(error) = promote_ready(&mut store, &region).await {
                     tracing::error!("promotion pass failed: {error:#}");
                 }
-                if let Err(error) = confirm_or_roll_back(&mut store, &region).await {
+                if let Err(error) =
+                    confirm_or_roll_back(&mut store, &region, readiness_deadline).await
+                {
                     tracing::error!("readiness pass failed: {error:#}");
                 }
             }
@@ -109,7 +125,11 @@ async fn promote_ready(store: &mut Store, region: &str) -> Result<()> {
     Ok(())
 }
 
-async fn confirm_or_roll_back(store: &mut Store, region: &str) -> Result<()> {
+async fn confirm_or_roll_back(
+    store: &mut Store,
+    region: &str,
+    deadline: chrono::Duration,
+) -> Result<()> {
     for work in store.awaiting(region).await? {
         if is_serving(&work) {
             store.mark_live(work.deployment_id).await?;
@@ -145,7 +165,7 @@ async fn confirm_or_roll_back(store: &mut Store, region: &str) -> Result<()> {
             continue;
         }
 
-        if Utc::now() - work.promoted_at < READINESS_DEADLINE {
+        if Utc::now() - work.promoted_at < deadline {
             continue;
         }
 
@@ -170,13 +190,13 @@ async fn confirm_or_roll_back(store: &mut Store, region: &str) -> Result<()> {
                 "Revision {} did not become ready within {} seconds. Rolled back to the \
                  previous revision.",
                 work.revision_version,
-                READINESS_DEADLINE.num_seconds()
+                deadline.num_seconds()
             ),
             (None, None) => format!(
                 "Revision {} did not become ready within {} seconds, and there was no \
                  earlier revision to fall back to.",
                 work.revision_version,
-                READINESS_DEADLINE.num_seconds()
+                deadline.num_seconds()
             ),
         };
 
