@@ -325,6 +325,32 @@
     color: var(--color-cedi);
   }
 
+  .chapter-section { margin-top: 7rem; border-top: 1px solid color-mix(in oklab, var(--color-ink) 20%, transparent); }
+  .chapter-label { display: grid; grid-template-columns: 3.5rem 1fr auto; gap: 1rem; border-bottom: 1px solid color-mix(in oklab, var(--color-ink) 14%, transparent); padding: .8rem 0; font-size: .7rem; letter-spacing: .1em; text-transform: uppercase; }
+  .chapter-label span, .chapter-label strong { color: var(--color-cedi); font-weight: 700; }
+  .chapter-label small { color: var(--color-ink-faint); font-size: .67rem; }
+  .chapter-intro { max-width: 47rem; padding: 4rem 0 3rem; }
+  .chapter-intro h2, .closing-cta h2 { margin-top: 1rem; font-family: var(--font-display); font-size: clamp(2.8rem, 5vw, 4.8rem); font-weight: 500; letter-spacing: -.05em; line-height: .94; }
+  .chapter-intro > p:not(.eyebrow) { margin-top: 1.5rem; max-width: 40rem; color: var(--color-ink-soft); font-size: 1.1rem; line-height: 1.7; }
+  .chapter-intro--split { display: grid; max-width: none; gap: 2rem; }
+  .deploy-journal { border: 1px solid color-mix(in oklab, var(--color-ink) 19%, transparent); background: var(--color-paper-bright); }
+  .deploy-journal__steps { display: flex; align-items: center; gap: .8rem; overflow: auto; border-bottom: 1px solid color-mix(in oklab, var(--color-ink) 15%, transparent); padding: 1.1rem 1.3rem; color: var(--color-ink-soft); font-size: .8rem; white-space: nowrap; }
+  .deploy-journal__steps i { width: 1.5rem; height: 1px; background: var(--color-ink-faint); } .deploy-journal__steps .is-live { color: var(--color-cedi); font-weight: 700; }
+  .deploy-journal__terminal { margin: 1.3rem; padding: 1.5rem; background: var(--color-ink); color: var(--color-paper); font-family: ui-monospace, monospace; font-size: .84rem; line-height: 1.8; }
+  .deploy-journal__terminal div { margin-bottom: 1rem; color: color-mix(in oklab, var(--color-paper) 60%, transparent); } .deploy-journal__terminal div span, .deploy-journal__terminal b { color: var(--color-gold); }
+  .deploy-journal__terminal footer { display: flex; justify-content: space-between; margin-top: 1rem; border-top: 1px solid color-mix(in oklab, var(--color-paper) 18%, transparent); padding-top: .8rem; color: color-mix(in oklab, var(--color-paper) 58%, transparent); }
+  .region-field { position: relative; min-height: 22rem; overflow: hidden; border: 1px solid color-mix(in oklab, var(--color-ink) 15%, transparent); background: var(--color-paper-bright); }
+  .region-field svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: color-mix(in oklab, var(--color-plate) 65%, transparent); stroke-width: 1.5; } .region-field svg path:first-child { stroke: var(--color-cedi); stroke-width: 2; } .region-field svg circle:first-of-type { stroke: var(--color-gold); } .region-field svg circle:last-child { fill: var(--color-cedi); stroke: none; }
+  .region-field__copy { position: absolute; top: 43%; left: 50%; display: grid; transform: translate(-50%, -50%); text-align: center; } .region-field__copy strong { font-family: var(--font-display); font-size: 2rem; } .region-field__copy span { color: var(--color-ink-faint); font-size: .75rem; letter-spacing: .1em; text-transform: uppercase; }
+  .region-field__notes { position: absolute; inset: auto 1.5rem 1rem; display: flex; justify-content: space-between; color: var(--color-ink-faint); font-size: .72rem; text-transform: uppercase; letter-spacing: .1em; }
+  .wallet-layout { display: grid; gap: 3rem; padding: 4rem 0; }
+  .wallet-ledger { border: 1px solid var(--color-ink); background: var(--color-paper-bright); align-self: center; } .wallet-ledger header { display: flex; justify-content: space-between; padding: 1.1rem 1.25rem; background: var(--color-ink); color: var(--color-paper-bright); font-size: .72rem; letter-spacing: .1em; } .wallet-ledger header b { font-size: 1.1rem; letter-spacing: 0; }
+  .wallet-ledger > div:not(.wallet-ledger__meter) { display: flex; justify-content: space-between; border-bottom: 1px solid color-mix(in oklab, var(--color-ink) 15%, transparent); padding: 1rem 1.25rem; color: var(--color-ink-soft); } .wallet-ledger strong { color: var(--color-ink); font-variant-numeric: tabular-nums; }
+  .wallet-ledger__meter { padding: 1.3rem 1.25rem; } .wallet-ledger__meter span { display: block; height: .5rem; background: var(--color-paper-deep); } .wallet-ledger__meter span::before { display: block; width: 81%; height: 100%; background: var(--color-cedi); content: ""; } .wallet-ledger__meter small { display: block; margin-top: .55rem; color: var(--color-ink-faint); font-size: .75rem; }
+  .wallet-ledger footer { border-top: 1px solid color-mix(in oklab, var(--color-ink) 15%, transparent); padding: .9rem 1.25rem; color: var(--color-ink-soft); font-size: .78rem; } .wallet-ledger footer i { display: inline-block; width: .55rem; height: .55rem; margin-right: .4rem; border-radius: 50%; background: var(--color-cedi); }
+  .closing-cta { margin-top: 7rem; padding: 4rem 1.5rem; background: var(--color-ink); color: var(--color-paper-bright); } .closing-cta > p:not(.eyebrow) { margin-top: 1.4rem; color: color-mix(in oklab, var(--color-paper-bright) 65%, transparent); font-size: 1.1rem; } .closing-cta__secondary { display: inline-flex; min-height: 3.1rem; align-items: center; border: 1px solid color-mix(in oklab, var(--color-paper-bright) 45%, transparent); padding: .7rem 1.1rem; }
+  .site-footer { margin-top: 0; background: #0c1510; color: color-mix(in oklab, var(--color-paper-bright) 72%, transparent); } .brand-mark--footer { color: var(--color-paper-bright); } .site-footer a, .site-footer span { display: block; margin-top: .65rem; } .site-footer a:hover { color: var(--color-gold); } .footer-label { color: var(--color-paper-bright); font-size: .7rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+
   /*
    * The frame on a certificate or a note: two hairlines with a narrow gutter. Built
    * from borders rather than a shadow, because nothing on this surface floats.
@@ -356,6 +382,8 @@
 @media (min-width: 1024px) {
   .hero-grid { grid-template-columns: minmax(0, 1.05fr) minmax(25rem, 0.95fr); }
 }
+
+@media (min-width: 768px) { .chapter-intro--split, .wallet-layout { grid-template-columns: 1fr 1fr; } .closing-cta { padding: 5rem; } }
 
 @media (max-width: 1023px) {
   .deployment-field { inset: 0 -20% auto 43%; height: 26rem; opacity: 0.48; }

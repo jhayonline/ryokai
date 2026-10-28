@@ -224,15 +224,64 @@ export default function Home() {
             </p>
           </div>
           </section>
+
+          <section className="chapter-section">
+            <ChapterLabel number="01" label="Deploy" detail="repository → build → live" />
+            <div className="chapter-intro">
+              <p className="eyebrow">From commit to customer</p>
+              <h2>Shipping should feel like sending a message.</h2>
+              <p>Connect only the repositories you choose. Ryokai detects the work, prepares the release, and gives it a home close to the people using it.</p>
+            </div>
+            <DeployJournal />
+          </section>
+
+          <section className="chapter-section">
+            <ChapterLabel number="02" label="Run nearby" detail="Accra-first infrastructure" />
+            <div className="chapter-intro chapter-intro--split">
+              <div>
+                <p className="eyebrow">Infrastructure that stays nearby</p>
+                <h2>Built here. Served here.</h2>
+              </div>
+              <p>When your audience is in Ghana, your application should not take the scenic route through another continent. Ryokai keeps your application close to the people it is for.</p>
+            </div>
+            <RegionField />
+          </section>
+
+          <section className="chapter-section">
+            <ChapterLabel number="03" label="Spend with intent" detail="prepaid, visible, controlled" />
+            <div className="wallet-layout">
+              <div className="chapter-intro">
+                <p className="eyebrow">A wallet with a hard edge</p>
+                <h2>Cloud costs should never be a surprise.</h2>
+                <p>Top up in cedis, see exactly what is running, and choose the point at which compute stops. Your application sleeps; your data stays put.</p>
+                <Link href="/sign-up" className="text-link mt-7 inline-flex">Create your wallet <span aria-hidden="true">→</span></Link>
+              </div>
+              <WalletLedger />
+            </div>
+          </section>
+
+          <section className="closing-cta">
+            <p className="eyebrow">Your next release</p>
+            <h2>Ready when your repository is.</h2>
+            <p>Start with the code you have. Keep the control you need.</p>
+            <div className="mt-8 flex flex-wrap gap-3">
+              <Link href="/sign-up" className="hero-cta">Start deploying <span aria-hidden="true">→</span></Link>
+              <Link href="/sign-in" className="closing-cta__secondary">Sign in</Link>
+            </div>
+          </section>
         </div>
       </main>
 
-      <footer className="mx-auto mt-20 max-w-6xl border-t border-ink px-5 py-8 sm:px-8">
-        <div className="flex flex-wrap items-baseline justify-between gap-4 text-sm text-ink-faint">
-          <p>Ryokai — application hosting, operated in Ghana.</p>
-          <p>
-            In development. <Link href="/sign-up" className="text-ink hover:text-cedi">Create an account</Link>
-          </p>
+      <footer className="site-footer">
+        <div className="mx-auto grid max-w-6xl gap-12 px-5 py-14 sm:px-8 md:grid-cols-[1.1fr_1fr]">
+          <div>
+            <Link href="/" className="brand-mark brand-mark--footer"><span aria-hidden="true" className="brand-mark__glyph">R</span><span>Ryokai</span></Link>
+            <p className="mt-5 max-w-sm text-base leading-relaxed">Application hosting, operated in Ghana. Built for people who would rather ship than administer servers.</p>
+          </div>
+          <div className="grid grid-cols-2 gap-8 text-sm">
+            <div><p className="footer-label">Platform</p><a href="#cost">Pricing</a><a href="#cost">Scale to zero</a><Link href="/sign-up">Deploy an app</Link></div>
+            <div><p className="footer-label">Account</p><Link href="/sign-in">Sign in</Link><Link href="/sign-up">Create account</Link><span>Accra, Ghana</span></div>
+          </div>
         </div>
       </footer>
     </div>
@@ -254,4 +303,23 @@ function DeploymentField() {
       <p className="deployment-field__legend">RYOKAI / ACCRA-01 / ONLINE</p>
     </div>
   );
+}
+
+function ChapterLabel({ number, label, detail }: { number: string; label: string; detail: string }) {
+  return <div className="chapter-label"><span>{number}</span><strong>{label}</strong><small>{detail}</small></div>;
+}
+
+function DeployJournal() {
+  return <div className="deploy-journal">
+    <div className="deploy-journal__steps"><span>GitHub</span><i /> <span>Build image</span><i /> <span>Accra region</span><i /> <span className="is-live">Live</span></div>
+    <div className="deploy-journal__terminal"><div><span>ryokai</span> / ama-studio / production</div><p><b>✓</b> Repository connected</p><p><b>✓</b> Framework detected: Next.js</p><p><b>✓</b> Certificate issued</p><p><b>✓</b> Release is serving in Accra</p><footer><span>release 0042</span><span>ready</span></footer></div>
+  </div>;
+}
+
+function RegionField() {
+  return <div className="region-field"><svg viewBox="0 0 1000 360" aria-hidden="true"><path d="M55 254C220 120 365 310 502 191S777 81 951 132" /><path d="M79 78C260 181 401 58 630 174S826 265 950 226" /><circle cx="502" cy="191" r="42" /><circle cx="502" cy="191" r="7" /></svg><div className="region-field__copy"><strong>Accra</strong><span>local region</span></div><div className="region-field__notes"><span>your repository</span><span>your users</span></div></div>;
+}
+
+function WalletLedger() {
+  return <aside className="wallet-ledger"><header><span>RYOKAI WALLET</span><b>₵ 48.60</b></header><div><span>Compute this month</span><strong>₵ 12.40</strong></div><div><span>Storage this month</span><strong>₵ 3.00</strong></div><div><span>Spending limit</span><strong>₵ 60.00</strong></div><div className="wallet-ledger__meter"><span /><small>₵ 11.40 remaining before pause</small></div><footer><i /> compute pauses at your limit</footer></aside>;
 }
