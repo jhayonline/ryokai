@@ -1,138 +1,151 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { cedis, computeRatePerMinute } from "@/lib/money.ts";
 
 /**
- * The hero: a billing readout that actually goes to sleep.
+ * The one thing on this page that moves.
  *
- * Describing scale-to-zero in a sentence asks the reader to take it on trust.
- * Letting them watch the compute line fall to zero, and then wake it and wait the
- * real couple of seconds for it to come back, teaches both halves of the deal —
- * including the cold start, which is the part a louder page would hide.
+ * Every hosting company says "scale to zero". This shows it: a cost that climbs while
+ * requests arrive, stops dead when the last one stops, and a second figure that keeps
+ * climbing regardless, because the disk is still there. The uncomfortable half is the
+ * reason the component exists — anyone can animate a number going up.
  *
- * Nothing here pretends to tick money upward. Rates are per hour and shown as rates;
- * an animated balance would be a fiction, and this is the one component on the page
- * that has to be believable.
+ * The compute rate is the real one from the contract's price list, so this cannot
+ * drift from what the meter would actually charge.
  */
 
-type State = "running" | "sleeping" | "waking";
+/** One simulated minute, in real milliseconds. Fast enough to watch. */
+const TICK_MS = 420;
 
-const IDLE_BEFORE_SLEEP_MS = 7000;
-const WAKE_MS = 2100;
+/** Minutes of traffic, then the quiet. The loop is 36 simulated minutes. */
+const AWAKE_MINUTES = 11;
+const CYCLE_MINUTES = 36;
 
-const COMPUTE_RATE = "0.22";
-const STORAGE_RATE = "0.01";
+const SIZE = "small";
+/** A gigabyte of disk, charged whether or not anything is running. */
+const STORAGE_MICROPESEWAS_PER_MINUTE = 3_472n;
 
 export function SleepMeter() {
-  const [state, setState] = useState<State>("running");
-  const [wokeCount, setWokeCount] = useState(0);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clear = useCallback(() => {
-    if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = null;
-  }, []);
+  const [minute, setMinute] = useState(0);
+  const [running, setRunning] = useState(true);
+  const frame = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
-    // Under reduced motion the panel settles asleep and waits to be asked, rather
-    // than changing on its own while someone is reading the headline beside it.
     const reduced =
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+    // Reduced motion gets the end state, not a frozen start: the point is the
+    // comparison between the two figures, and that only exists once time has passed.
     if (reduced) {
-      setState("sleeping");
+      setMinute(CYCLE_MINUTES - 1);
+      setRunning(false);
       return;
     }
 
-    if (state === "running") {
-      timer.current = setTimeout(() => setState("sleeping"), IDLE_BEFORE_SLEEP_MS);
-    }
+    if (!running) return;
 
-    if (state === "waking") {
-      timer.current = setTimeout(() => {
-        setState("running");
-        setWokeCount((count) => count + 1);
-      }, WAKE_MS);
-    }
+    frame.current = setInterval(() => {
+      setMinute((value) => (value + 1) % CYCLE_MINUTES);
+    }, TICK_MS);
 
-    return clear;
-  }, [state, clear]);
+    return () => {
+      if (frame.current !== null) clearInterval(frame.current);
+    };
+  }, [running]);
 
-  const wake = (): void => {
-    clear();
-    setState("waking");
-  };
+  const awake = minute < AWAKE_MINUTES;
+  const computeMinutes = Math.min(minute, AWAKE_MINUTES);
 
-  const asleep = state === "sleeping";
+  const compute = computeRatePerMinute(SIZE) * BigInt(computeMinutes);
+  const storage = STORAGE_MICROPESEWAS_PER_MINUTE * BigInt(minute);
 
   return (
-    <figure className="plate m-0 bg-paper-bright">
-      <div className="p-6 sm:p-7">
-        <figcaption className="flex items-baseline justify-between gap-4 pb-4">
-          <span className="font-display text-lg leading-none">ama-studio</span>
-          <span className="text-sm text-ink-soft">production, Accra</span>
-        </figcaption>
-
-        <div className="rule flex items-center gap-3 pt-4">
-          <Lamp state={state} />
-          <span className="text-base">
-            {state === "running" && "Running"}
-            {state === "sleeping" && "Sleeping"}
-            {state === "waking" && "Waking up"}
-          </span>
-          <span className="ml-auto text-sm text-ink-faint">
-            {state === "sleeping" && "no requests for 7 minutes"}
-            {state === "waking" && "pulling the image"}
-            {state === "running" &&
-              (wokeCount === 0 ? "serving" : `woke in ${(WAKE_MS / 1000).toFixed(1)}s`)}
-          </span>
+    <figure className="m-0">
+      <div className="panel">
+        <div className="panel__bar">
+          <span className={`pip ${awake ? "" : "pip--asleep"}`} aria-hidden="true" />
+          <span>production · accra-1</span>
+          <span className="ml-auto">{awake ? "serving" : "asleep"}</span>
         </div>
 
-        <dl className="mt-6 grid grid-cols-[1fr_auto] gap-x-6 gap-y-3 text-base" data-figures>
-          <dt className="text-ink-soft">Compute, micro</dt>
-          <dd
-            className={`text-right tabular-nums ${asleep ? "text-cedi" : "text-charge"}`}
+        <div className="panel__body">
+          {/* The whole half hour is drawn at once and a playhead sweeps it. Growing
+              the bars one at a time left most of the track as a two-pixel stub, which
+              reads as something unfinished rather than as something idle. */}
+          <div
+            className="track"
+            role="img"
+            aria-label={
+              awake
+                ? "Requests arriving; compute is being charged."
+                : "No requests. Compute has stopped being charged; storage has not."
+            }
           >
-            {asleep ? "₵0.00" : `₵${COMPUTE_RATE}`}
-            <span className="text-ink-faint"> /hr</span>
-          </dd>
+            {/* self-stretch matters: the bars are sized as a percentage, and a
+                percentage height against an auto-height parent resolves to nothing —
+                which rendered eleven invisible bars. */}
+            <span className="flex flex-[11] items-end gap-[3px] self-stretch">
+              {Array.from({ length: AWAKE_MINUTES }, (_, index) => (
+                <span
+                  key={index}
+                  className={`flex-1 rounded-[1px] ${
+                    index <= minute ? "bg-cedi" : "bg-cedi/20"
+                  }`}
+                  style={{ height: `${26 + ((index * 37) % 62)}%` }}
+                />
+              ))}
+            </span>
 
-          <dt className="text-ink-soft">Storage, 1 GB</dt>
-          <dd className="text-right tabular-nums text-charge">
-            ₵{STORAGE_RATE}
-            <span className="text-ink-faint"> /hr</span>
-          </dd>
-        </dl>
+            <span className="asleep-band flex-[25] self-stretch" />
 
-        <p className="rule-faint mt-5 pt-4 text-sm leading-relaxed text-ink-soft">
-          {asleep
-            ? "Compute has stopped billing. Storage has not — your files and database are still there, and still cost something to keep."
-            : "After a few minutes without a request, compute stops billing. Storage keeps going."}
-        </p>
+            <span
+              className="track__head"
+              style={{ left: `${((minute + 1) / CYCLE_MINUTES) * 100}%` }}
+              aria-hidden="true"
+            />
+          </div>
 
+          <div className="mt-1.5 flex gap-[3px] font-mono text-[0.6875rem] text-ink-faint">
+            <span className="flex-[11]">awake</span>
+            <span className="flex-[25] text-charge">
+              {awake ? "asleep" : `asleep ${minute - AWAKE_MINUTES + 1}m · compute ₵0.00`}
+            </span>
+          </div>
+
+          <dl className="mt-4 grid grid-cols-2 gap-px bg-rule">
+            <div className="bg-paper p-3">
+              <dt className="text-sm text-ink-soft">Compute</dt>
+              <dd className="mt-0.5 font-mono text-xl tabular-nums text-ink">
+                {cedis(compute)}
+              </dd>
+              <dd className="mt-1 text-[0.8125rem] text-ink-faint">
+                {awake ? "charging" : "stopped at sleep"}
+              </dd>
+            </div>
+
+            <div className="bg-paper p-3">
+              <dt className="text-sm text-ink-soft">Storage</dt>
+              <dd className="mt-0.5 font-mono text-xl tabular-nums text-charge">
+                {cedis(storage)}
+              </dd>
+              <dd className="mt-1 text-[0.8125rem] text-ink-faint">still charging</dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+
+      <figcaption className="mt-3 flex items-center gap-3 text-[0.8125rem] text-ink-faint">
+        <span>1 GB disk on a {SIZE} process, at published rates.</span>
         <button
           type="button"
-          onClick={wake}
-          disabled={state !== "sleeping"}
-          className="mt-5 w-full border border-ink py-2.5 text-base text-ink transition-colors hover:bg-ink hover:text-paper-bright disabled:border-ink/25 disabled:bg-transparent disabled:text-ink-faint"
+          onClick={() => setRunning((value) => !value)}
+          className="ml-auto text-link text-[0.8125rem]"
         >
-          {state === "sleeping" ? "Send it a request" : "Serving requests"}
+          {running ? "Pause" : "Play"}
         </button>
-      </div>
+      </figcaption>
     </figure>
   );
-}
-
-/** A small engraved indicator: filled when running, hollow when asleep. */
-function Lamp({ state }: { state: State }) {
-  const base = "inline-block h-2.5 w-2.5 rounded-full border transition-colors";
-
-  if (state === "running") {
-    return <span className={`${base} border-cedi bg-cedi`} aria-hidden="true" />;
-  }
-  if (state === "waking") {
-    return <span className={`${base} animate-pulse border-gold bg-gold`} aria-hidden="true" />;
-  }
-  return <span className={`${base} border-ink-faint bg-transparent`} aria-hidden="true" />;
 }
