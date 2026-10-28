@@ -133,6 +133,19 @@ impl Reconciler {
 
         // A Service and an Ingress only make sense for something that serves HTTP.
         if let Some(web) = env.web() {
+            let host = naming::hostname(
+                &env.environment_name,
+                &env.project_slug,
+                &env.workspace_slug,
+                env.environment_id,
+                &self.config.base_domain,
+            );
+            // Recorded so the dashboard shows the URL this Ingress answers on, rather
+            // than deriving the same rule a second time in another language.
+            store
+                .set_environment_hostname(env.environment_id, &host)
+                .await?;
+
             Api::<Service>::namespaced(self.client.clone(), &namespace)
                 .patch(
                     naming::SERVICE,

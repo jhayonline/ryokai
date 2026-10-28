@@ -279,6 +279,10 @@ export const contract: Contract = {
         text("branch", "The branch that deploys here."),
         text("root_directory", "Subdirectory to build from; empty string for the repository root."),
         text("region", "Where this environment runs. Set at creation, immutable."),
+        text(
+          "hostname",
+          "The hostname this environment is served on. Written by the controller, which derives it, so the dashboard and the Ingress can never disagree about the URL. Empty until first reconciled.",
+        ),
         nullable(
           uuid(
             "active_revision_id",

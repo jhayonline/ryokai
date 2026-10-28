@@ -255,9 +255,9 @@ impl Store {
 
     /// Writes back what the environment now looks like.
     ///
-    /// Only status and updated_at: those are the only columns the controller's role
-    /// is granted, so an attempt to write anything else here fails loudly rather than
-    /// quietly overwriting something a customer set.
+    /// Only status, hostname and updated_at: those are the only columns the
+    /// controller's role is granted, so an attempt to write anything else here fails
+    /// loudly rather than quietly overwriting something a customer set.
     pub async fn set_environment_status(&self, environment_id: Uuid, status: &str) -> Result<()> {
         self.client
             .execute(
@@ -268,6 +268,29 @@ impl Store {
             )
             .await
             .context("updating environment status")?;
+
+        Ok(())
+    }
+
+    /// Records the hostname the controller derived for an environment.
+    ///
+    /// So the dashboard shows the URL the Ingress actually answers on. Written only
+    /// when it changes, to keep a reconcile that found nothing new from touching the
+    /// row every few seconds.
+    pub async fn set_environment_hostname(
+        &self,
+        environment_id: Uuid,
+        hostname: &str,
+    ) -> Result<()> {
+        self.client
+            .execute(
+                "UPDATE environments
+                 SET hostname = $2, updated_at = now()
+                 WHERE id = $1 AND hostname <> $2",
+                &[&environment_id, &hostname],
+            )
+            .await
+            .context("recording the environment hostname")?;
 
         Ok(())
     }

@@ -597,6 +597,8 @@ pub struct Environment {
     pub root_directory: String,
     /// Where this environment runs. Set at creation, immutable.
     pub region: String,
+    /// The hostname this environment is served on. Written by the controller, which derives it, so the dashboard and the Ingress can never disagree about the URL. Empty until first reconciled.
+    pub hostname: String,
     /// The revision currently meant to be serving. Null before the first deploy. Set by a deploy or a rollback; the controller makes the cluster match it.
     pub active_revision_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,

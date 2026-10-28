@@ -260,6 +260,7 @@ A running copy of a project, and the unit that has a URL, secrets, a database an
 | `branch` | `text` | no | The branch that deploys here. |
 | `root_directory` | `text` | no | Subdirectory to build from; empty string for the repository root. |
 | `region` | `text` | no | Where this environment runs. Set at creation, immutable. |
+| `hostname` | `text` | no | The hostname this environment is served on. Written by the controller, which derives it, so the dashboard and the Ingress can never disagree about the URL. Empty until first reconciled. |
 | `active_revision_id` | `uuid` | yes | The revision currently meant to be serving. Null before the first deploy. Set by a deploy or a rollback; the controller makes the cluster match it. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |

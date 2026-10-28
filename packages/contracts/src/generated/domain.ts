@@ -254,6 +254,8 @@ export interface Environment {
   rootDirectory: string;
   /** Where this environment runs. Set at creation, immutable. */
   region: string;
+  /** The hostname this environment is served on. Written by the controller, which derives it, so the dashboard and the Ingress can never disagree about the URL. Empty until first reconciled. */
+  hostname: string;
   /** The revision currently meant to be serving. Null before the first deploy. Set by a deploy or a rollback; the controller makes the cluster match it. */
   activeRevisionId: string | null;
   createdAt: string;
