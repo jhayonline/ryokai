@@ -142,14 +142,14 @@
   }
 
   .hero-content {
-    padding: 1.5rem;
-    background: color-mix(in oklab, #08110c 89%, transparent);
-    border-left: 1px solid color-mix(in oklab, var(--color-paper-bright) 35%, transparent);
+    max-width: 38rem;
+    padding: 2rem;
+    background: #08110c;
+    border: 1px solid color-mix(in oklab, #edf3eb 22%, transparent);
   }
 
   .hero-lede {
-    color: var(--color-paper-bright);
-    text-shadow: 0 1px 1px color-mix(in oklab, var(--color-ink) 75%, transparent);
+    color: #dce8dd;
   }
 
   .eyebrow {
@@ -162,20 +162,21 @@
   }
 
   .eyebrow--light {
-    color: color-mix(in oklab, var(--color-paper-bright) 63%, transparent);
+    color: #b8c9b9;
   }
 
   .hero-title {
     max-width: 11ch;
     font-family: var(--font-display);
-    font-size: clamp(3.3rem, 7vw, 6.65rem);
+    color: #f6faf4;
+    font-size: clamp(3rem, 5.6vw, 5.5rem);
     font-weight: 500;
     letter-spacing: -0.055em;
     line-height: 0.9;
   }
 
   .hero-title em {
-    color: #d8e5d9;
+    color: #b9d4bd;
     font-style: italic;
     font-weight: 400;
   }
@@ -229,7 +230,7 @@
   }
 
   .proof-rail dt {
-    color: color-mix(in oklab, var(--color-paper-bright) 50%, transparent);
+    color: #a9baaa;
     font-size: 0.65rem;
     font-weight: 700;
     letter-spacing: 0.11em;
@@ -238,6 +239,7 @@
 
   .proof-rail dd {
     margin-top: 0.3rem;
+    color: #f0f6ef;
     font-size: 0.78rem;
     line-height: 1.25;
   }
