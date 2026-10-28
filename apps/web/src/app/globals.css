@@ -126,12 +126,23 @@
   }
 
   .hero-shell {
+    position: relative;
     background-color: #08110c;
     background-image: url("/images/ryokai-hero-launch.png");
-    background-position: center;
+    background-position: right center;
     background-repeat: no-repeat;
     background-size: cover;
     color: var(--color-ink);
+  }
+
+  .hero-shell::before {
+    position: absolute;
+    z-index: 0;
+    inset: 0;
+    width: 68%;
+    background: #08110c;
+    clip-path: polygon(0 0, 88% 0, 68% 100%, 0 100%);
+    content: "";
   }
 
   .hero-grid {
@@ -205,7 +216,7 @@
 
   .hero-secondary {
     border: 1px solid #dce8dd;
-    background: #08110c;
+    background: transparent;
     color: #f6faf4;
   }
 
@@ -216,8 +227,7 @@
 
   .proof-rail {
     border-top: 1px solid color-mix(in oklab, var(--color-paper-bright) 25%, transparent);
-    background: #08110c;
-    padding: 0 0.9rem;
+    padding: 0;
   }
 
   .proof-rail > div {
@@ -419,6 +429,7 @@
   .deployment-field { inset: 0 -20% auto 43%; height: 26rem; opacity: 0.48; }
   .hero-grid { min-height: 38rem; }
   .hero-shell { background-position: 62% center; }
+  .hero-shell::before { width: 100%; clip-path: none; background: color-mix(in oklab, #08110c 82%, transparent); }
 }
 
 @media (max-width: 639px) {
