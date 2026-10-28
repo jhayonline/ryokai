@@ -95,6 +95,25 @@ async function call(path: string, options: CallOptions = {}): Promise<{
   return { status: response.status, body: body as Record<string, never> };
 }
 
+/** Fetches a rendered page and returns its text with the markup stripped. */
+async function page(path: string): Promise<{ status: number; text: string }> {
+  const response = await fetch(`${BASE}${path}`, {
+    headers: jar.size > 0 ? { Cookie: cookieHeader() } : {},
+    redirect: "manual",
+  });
+
+  const html = await response.text();
+  const text = html
+    .replace(/<script[\s\S]*?<\/script>/g, " ")
+    .replace(/<style[\s\S]*?<\/style>/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#x27;|&rsquo;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ");
+
+  return { status: response.status, text };
+}
+
 beforeAll(async () => {
   try {
     const health = await fetch(`${BASE}/api/health`, { signal: AbortSignal.timeout(2000) });
@@ -442,5 +461,100 @@ describe("password reset", () => {
 
     expect(status).toBe(400);
     expect((body["error"] as { code: string }).code).toBe("invalid_token");
+  });
+});
+
+describe("usage", () => {
+  // Inserted as the owner role, because the application role cannot write a billing
+  // record — which is itself the point, and is asserted in db/tests.
+  const OTHER_SLUG = `e2e-other-${suffix}`;
+
+  // The session-lifecycle tests above deliberately sign out and revoke, so this block
+  // establishes its own rather than depending on the order it happens to run in.
+  beforeAll(async () => {
+    if (!reachable) return;
+
+    jar.clear();
+    const { status } = await call("/api/auth/sign-in", {
+      method: "POST",
+      body: { email: OWNER_EMAIL, password: PASSWORD },
+    });
+    expect(status).toBe(200);
+  });
+
+  test("reports nothing before anything has been metered", async () => {
+    if (!reachable) return;
+
+    const rendered = await page(`/${slug}/usage`);
+
+    expect(rendered.status).toBe(200);
+    expect(rendered.text).toContain("Nothing has been metered this month");
+    // The page says so before anyone has to work it out from an empty table.
+    expect(rendered.text).toContain("Nothing is being charged");
+  });
+
+  test("sums the ticks belonging to this workspace", async () => {
+    if (!reachable) return;
+
+    const [workspace] = await owner<{ id: string }[]>`
+      SELECT id FROM workspaces WHERE slug = ${slug}
+    `;
+    if (workspace === undefined) throw new Error("the workspace went missing");
+
+    // Ten minutes of a small process: 10 x 277,778 micropesewas, which is ₵0.0277.
+    // environment_id is left null, so this needs no project or environment — the
+    // column is nullable precisely because not all usage belongs to one.
+    await owner`
+      INSERT INTO usage_ticks (
+        workspace_id, subject_kind, subject_id, resource, minute_start,
+        quantity, unit, rate_micropesewas, amount_micropesewas, shape
+      )
+      SELECT ${workspace.id}, 'replica', gen_random_uuid(), 'process_compute',
+             date_trunc('minute', now()) - (n || ' minutes')::interval,
+             1, 'minute', 277778, 277778, 'small'
+      FROM generate_series(1, 10) AS n
+    `;
+
+    const rendered = await page(`/${slug}/usage`);
+
+    expect(rendered.status).toBe(200);
+    expect(rendered.text).not.toContain("Nothing has been metered");
+    expect(rendered.text).toContain("₵0.0277");
+    expect(rendered.text).toContain("Compute");
+  });
+
+  test("shows nothing of another workspace's usage", async () => {
+    if (!reachable) return;
+
+    // The assertion that matters. Usage is money, and the page reads it through the
+    // application role under row-level security; a scope that leaked here would show
+    // one customer another customer's bill.
+    const [other] = await owner<{ id: string }[]>`
+      INSERT INTO workspaces (name, slug, status)
+      VALUES ('Someone Else', ${OTHER_SLUG}, 'active')
+      RETURNING id
+    `;
+    if (other === undefined) throw new Error("the second workspace was not created");
+
+    // A figure impossible to confuse with the one above.
+    await owner`
+      INSERT INTO usage_ticks (
+        workspace_id, subject_kind, subject_id, resource, minute_start,
+        quantity, unit, rate_micropesewas, amount_micropesewas, shape
+      )
+      VALUES (${other.id}, 'replica', gen_random_uuid(), 'process_compute',
+              date_trunc('minute', now()) - interval '1 minute',
+              1, 'minute', 999999999, 999999999, 'large')
+    `;
+
+    const rendered = await page(`/${slug}/usage`);
+
+    expect(rendered.status).toBe(200);
+    expect(rendered.text).not.toContain("₵9.99");
+    // And the first workspace's own figure is still there, so this is not passing
+    // because the page broke.
+    expect(rendered.text).toContain("₵0.0277");
+
+    await owner`DELETE FROM workspaces WHERE slug = ${OTHER_SLUG}`;
   });
 });
