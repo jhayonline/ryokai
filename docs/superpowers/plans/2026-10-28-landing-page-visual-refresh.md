@@ -59,3 +59,20 @@
 - [ ] Check visual hierarchy, keyboard focus, and reduced-motion behavior.
 - [ ] Run the strict UI audit, typecheck, build, and project tests; record environment-blocked database tests.
 - [ ] Commit any verification-driven polish separately.
+
+### Task 4: Extend the page into a full platform narrative
+
+**Files:**
+- Modify: `apps/web/src/app/page.test.tsx`
+- Modify: `apps/web/src/app/page.tsx`
+- Modify: `apps/web/src/app/globals.css`
+
+**Produces:** A complete, evidence-led marketing sequence: deployment journal,
+local-region explanation, wallet-control panel, closing CTA, and dark footer.
+
+- [ ] Write a failing rendering test for the three proof modules and closing CTA.
+- [ ] Run it to confirm the modules do not yet exist.
+- [ ] Build the composed sections from semantic HTML and decorative inline SVG/CSS,
+      without new packages or fabricated product claims.
+- [ ] Run focused tests, typecheck, static audit, and visual inspection.
+- [ ] Commit the narrative extension directly to `main`.
