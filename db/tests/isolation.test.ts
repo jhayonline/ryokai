@@ -213,6 +213,70 @@ describe("the log service role", () => {
   });
 });
 
+describe("the metering role", () => {
+  test("can append a tick and never rewrite one", async () => {
+    // The property the whole billing path rests on. A metering process that can edit
+    // its own history produces numbers nobody can defend in a dispute, so UPDATE and
+    // DELETE are withheld rather than merely unused.
+    const grants = await owner<{ privilege_type: string }[]>`
+      SELECT DISTINCT privilege_type FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_meter' AND table_name = 'usage_ticks'
+    `;
+
+    expect(grants.map((grant) => grant.privilege_type).sort()).toEqual(["INSERT", "SELECT"]);
+  });
+
+  test("holds no UPDATE or DELETE anywhere", async () => {
+    const writes = await owner<{ table_name: string; privilege_type: string }[]>`
+      SELECT table_name, privilege_type FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_meter' AND privilege_type IN ('UPDATE', 'DELETE')
+    `;
+
+    expect(writes).toEqual([]);
+  });
+
+  test("cannot read secrets, credentials or money", async () => {
+    // It counts minutes. None of these is needed to count a minute, and a billing
+    // process is a poor place to keep a credential it has no use for.
+    const reads = await owner<{ table_name: string }[]>`
+      SELECT table_name FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_meter'
+        AND table_name IN ('secret_bundles', 'user_credentials', 'wallets',
+                           'github_installations', 'audit_log_entries')
+    `;
+
+    expect(reads.map((read) => read.table_name)).toEqual([]);
+  });
+
+  test("can reach a process size from a replica", async () => {
+    // The chain it has to walk to price a minute. A missing grant anywhere along it
+    // means every tick silently falls back to no rate, which looks like an idle
+    // platform rather than a broken one.
+    const needed = ["replicas", "revisions", "runtime_profiles", "process_specs"];
+
+    const granted = await owner<{ table_name: string }[]>`
+      SELECT DISTINCT table_name FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_meter' AND privilege_type = 'SELECT'
+        AND table_name = ANY (${needed})
+    `;
+
+    expect(granted.map((row) => row.table_name).sort()).toEqual([...needed].sort());
+  });
+});
+
+describe("the application role and usage", () => {
+  test("reads ticks but cannot write one", async () => {
+    // A customer sees what they used. Nothing that serves a request can write a
+    // billing record, so a compromised web tier cannot invent usage or erase it.
+    const grants = await owner<{ privilege_type: string }[]>`
+      SELECT DISTINCT privilege_type FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_app' AND table_name = 'usage_ticks'
+    `;
+
+    expect(grants.map((grant) => grant.privilege_type)).toEqual(["SELECT"]);
+  });
+});
+
 describe("every tenant table", () => {
   test("has row-level security enabled and at least one policy", async () => {
     // Every table added by a later migration belongs here too. A tenant table with
@@ -235,6 +299,7 @@ describe("every tenant table", () => {
       "github_installations",
       "deployments",
       "deployment_log_lines",
+      "usage_ticks",
     ];
 
     const state = await owner<{ relname: string; relrowsecurity: boolean; policies: number }[]>`
