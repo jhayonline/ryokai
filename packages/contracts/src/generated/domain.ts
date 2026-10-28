@@ -131,6 +131,49 @@ export type ReplicaPhase = (typeof REPLICA_PHASE)[number];
  */
 export const REPLICA_PHASE_DOC = REPLICA_PHASE;
 
+// What moved money in a wallet. The ledger is append-only and the balance is its sum, so correcting a mistake means adding an entry rather than editing one — which is why there is a kind for reversing and none for deleting.
+export const LEDGER_KIND = ["topup", "usage_debit", "adjustment", "refund", "reversal"] as const;
+export type LedgerKind = (typeof LEDGER_KIND)[number];
+/**
+ * - `topup` — Money in, against a settled payment. Carries the provider reference it was credited for.
+ * - `usage_debit` — Money out, settling a window of accrued usage ticks. Carries the window it covers.
+ * - `adjustment` — A support credit or correction, with an actor and a reason. Mirrored to the audit log.
+ * - `refund` — Money returned to the customer through the payment provider.
+ * - `reversal` — Undoes an earlier entry, naming it. A charge-back or a mistaken credit.
+ */
+export const LEDGER_KIND_DOC = LEDGER_KIND;
+
+// Where a payment attempt has reached. Mobile money confirmation takes tens of seconds, so pending is a state a customer actually sits in and watches, not a transient one.
+export const TOP_UP_STATUS = ["pending", "succeeded", "failed", "abandoned"] as const;
+export type TopUpStatus = (typeof TOP_UP_STATUS)[number];
+/**
+ * - `pending` — Initiated with the provider; waiting on the customer and the network.
+ * - `succeeded` — The provider confirmed it by webhook. Only this credits the wallet.
+ * - `failed` — The provider said no: declined, insufficient funds, wrong PIN, timed out.
+ * - `abandoned` — No outcome arrived before the attempt expired. Distinct from failed, because the money may still move and a late webhook must still be honoured.
+ */
+export const TOP_UP_STATUS_DOC = TOP_UP_STATUS;
+
+// How a customer paid. The three mobile money networks are presented as channels of one aggregator rather than as three integrations, so adding a second aggregator is configuration instead of a rewrite.
+export const PAYMENT_CHANNEL = ["mtn_momo", "telecel_cash", "at_money", "card"] as const;
+export type PaymentChannel = (typeof PAYMENT_CHANNEL)[number];
+/**
+ * - `mtn_momo` — MTN Mobile Money.
+ * - `telecel_cash` — Telecel Cash, formerly Vodafone Cash.
+ * - `at_money` — AT Money, formerly AirtelTigo Money.
+ * - `card` — For diaspora and corporate customers paying from outside Ghana.
+ */
+export const PAYMENT_CHANNEL_DOC = PAYMENT_CHANNEL;
+
+// What the customer asked to happen when their spending limit is reached. Chosen explicitly when the rule is created rather than defaulted silently, because one of these stops their application.
+export const BUDGET_ACTION = ["notify", "notify_and_stop"] as const;
+export type BudgetAction = (typeof BUDGET_ACTION)[number];
+/**
+ * - `notify` — Tell them and keep running.
+ * - `notify_and_stop` — Tell them and scale compute to zero. Data is retained.
+ */
+export const BUDGET_ACTION_DOC = BUDGET_ACTION;
+
 // Something usage is counted against. Every rate in the price list prices exactly one of these, and every usage tick accrues exactly one. Values exist here before anything accrues them, because the price list is published to a customer before a deploy and must be complete.
 export const BILLABLE_RESOURCE = ["process_compute", "persistent_volume", "managed_database", "egress_bandwidth", "build_minutes", "reserved_capacity"] as const;
 export type BillableResource = (typeof BILLABLE_RESOURCE)[number];
@@ -217,8 +260,91 @@ export interface Wallet {
   balancePesewas: string;
   /** Notify at or below this balance. Customer-configurable. */
   lowBalanceThresholdPesewas: string;
+  /** Accrued usage too small to be a whole pesewa yet. Carried rather than rounded away, so settling every minute separately and settling an hour at once reach the same total. */
+  unsettledMicropesewas: string;
+  /** The last minute whose usage has been turned into a debit. The settlement window starts after it. */
+  usageSettledThrough: string | null;
   /** Last time the balance was verified against the ledger. */
   balanceReconciledAt: string | null;
+  /** Throttles the low-balance message, so a draining wallet does not write hourly. */
+  lowBalanceNotifiedAt: string | null;
+  /** When compute was stopped for a zero balance. Data is retained; this is reversible by a top-up. */
+  suspendedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * One movement of money in a wallet, append-only. The balance is the sum of these, and a scheduled reconciliation recomputes it rather than trusting the cached total — a wallet whose balance has silently diverged from its history cannot be explained to a customer, and is the one class of bug that destroys trust in a prepaid product permanently.
+ * @table ledger_entries
+ */
+export interface LedgerEntry {
+  id: string;
+  workspaceId: string;
+  walletId: string;
+  kind: LedgerKind;
+  /** Signed. Positive puts money in, negative takes it out, and the sign is carried here rather than inferred from the kind so a sum is a sum. */
+  amountPesewas: string;
+  /** The wallet's balance once this entry was applied, written under the same lock. Makes a statement readable, and makes the exact entry where drift began findable. */
+  balanceAfterPesewas: string;
+  /** The payment this credit came from. */
+  topUpId: string | null;
+  /** For a usage debit: the first minute settled, inclusive. */
+  periodStart: string | null;
+  /** For a usage debit: the last minute settled, inclusive. Unique with the wallet and kind, so a retried settlement cannot debit a window twice. */
+  periodEnd: string | null;
+  /** The entry this one undoes. */
+  reversesEntryId: string | null;
+  /** Who made an adjustment. Null when the platform did it. */
+  actorUserId: string | null;
+  /** Why, for anything a person did by hand. */
+  reason: string | null;
+  createdAt: string;
+}
+
+/**
+ * One attempt to put money in a wallet. Unique on the provider's reference, because providers retry their webhooks and a retried top-up must not credit twice. The webhook is the source of truth, not the browser redirect — customers close tabs.
+ * @table top_ups
+ */
+export interface TopUp {
+  id: string;
+  workspaceId: string;
+  walletId: string;
+  /** Which aggregator. Present so a second one is configuration rather than a migration. */
+  provider: string;
+  /** The provider's own id for this transaction. Unique per provider; this is the idempotency key. */
+  providerReference: string;
+  channel: PaymentChannel;
+  status: TopUpStatus;
+  /** What the customer asked to add, and what is credited on success. */
+  amountPesewas: string;
+  /** What the provider and the levies took, shown in the flow. A customer who tops up GHS 50 and sees GHS 50 credited while their phone says something else will open a ticket. */
+  feePesewas: string;
+  /** The last digits of the paying number or card. Never the whole number. */
+  accountHint: string | null;
+  /** What the provider said, in their words, for support to quote back. */
+  failureReason: string | null;
+  initiatedByUserId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** When the provider confirmed it. */
+  settledAt: string | null;
+}
+
+/**
+ * A spending limit for a calendar month, and what the customer asked to happen when it is reached. One per workspace: a second limit with a different action is a question about which one wins, and that question has no good answer.
+ * @table budget_rules
+ */
+export interface BudgetRule {
+  id: string;
+  workspaceId: string;
+  /** Spend in the current calendar month that triggers the action. */
+  limitPesewas: string;
+  action: BudgetAction;
+  /** When the customer was last told this rule was reached. Throttles the message. */
+  notifiedAt: string | null;
+  /** When the action was last applied. Cleared at the start of a month. */
+  triggeredAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -535,6 +661,9 @@ export const TABLES = {
   User: "users",
   Member: "members",
   Wallet: "wallets",
+  LedgerEntry: "ledger_entries",
+  TopUp: "top_ups",
+  BudgetRule: "budget_rules",
   Project: "projects",
   GitSource: "git_sources",
   Environment: "environments",

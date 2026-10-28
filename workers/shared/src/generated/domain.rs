@@ -435,6 +435,135 @@ impl std::fmt::Display for ReplicaPhase {
     }
 }
 
+/// What moved money in a wallet. The ledger is append-only and the balance is its sum, so correcting a mistake means adding an entry rather than editing one — which is why there is a kind for reversing and none for deleting.
+/// - `topup`: Money in, against a settled payment. Carries the provider reference it was credited for.
+/// - `usage_debit`: Money out, settling a window of accrued usage ticks. Carries the window it covers.
+/// - `adjustment`: A support credit or correction, with an actor and a reason. Mirrored to the audit log.
+/// - `refund`: Money returned to the customer through the payment provider.
+/// - `reversal`: Undoes an earlier entry, naming it. A charge-back or a mistaken credit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LedgerKind {
+    Topup,
+    UsageDebit,
+    Adjustment,
+    Refund,
+    Reversal,
+}
+
+impl LedgerKind {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Topup => "topup",
+            Self::UsageDebit => "usage_debit",
+            Self::Adjustment => "adjustment",
+            Self::Refund => "refund",
+            Self::Reversal => "reversal",
+        }
+    }
+}
+
+impl std::fmt::Display for LedgerKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Where a payment attempt has reached. Mobile money confirmation takes tens of seconds, so pending is a state a customer actually sits in and watches, not a transient one.
+/// - `pending`: Initiated with the provider; waiting on the customer and the network.
+/// - `succeeded`: The provider confirmed it by webhook. Only this credits the wallet.
+/// - `failed`: The provider said no: declined, insufficient funds, wrong PIN, timed out.
+/// - `abandoned`: No outcome arrived before the attempt expired. Distinct from failed, because the money may still move and a late webhook must still be honoured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopUpStatus {
+    Pending,
+    Succeeded,
+    Failed,
+    Abandoned,
+}
+
+impl TopUpStatus {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Abandoned => "abandoned",
+        }
+    }
+}
+
+impl std::fmt::Display for TopUpStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How a customer paid. The three mobile money networks are presented as channels of one aggregator rather than as three integrations, so adding a second aggregator is configuration instead of a rewrite.
+/// - `mtn_momo`: MTN Mobile Money.
+/// - `telecel_cash`: Telecel Cash, formerly Vodafone Cash.
+/// - `at_money`: AT Money, formerly AirtelTigo Money.
+/// - `card`: For diaspora and corporate customers paying from outside Ghana.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentChannel {
+    MtnMomo,
+    TelecelCash,
+    AtMoney,
+    Card,
+}
+
+impl PaymentChannel {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MtnMomo => "mtn_momo",
+            Self::TelecelCash => "telecel_cash",
+            Self::AtMoney => "at_money",
+            Self::Card => "card",
+        }
+    }
+}
+
+impl std::fmt::Display for PaymentChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What the customer asked to happen when their spending limit is reached. Chosen explicitly when the rule is created rather than defaulted silently, because one of these stops their application.
+/// - `notify`: Tell them and keep running.
+/// - `notify_and_stop`: Tell them and scale compute to zero. Data is retained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetAction {
+    Notify,
+    NotifyAndStop,
+}
+
+impl BudgetAction {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Notify => "notify",
+            Self::NotifyAndStop => "notify_and_stop",
+        }
+    }
+}
+
+impl std::fmt::Display for BudgetAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Something usage is counted against. Every rate in the price list prices exactly one of these, and every usage tick accrues exactly one. Values exist here before anything accrues them, because the price list is published to a customer before a deploy and must be complete.
 /// - `process_compute`: A replica running, per minute, priced by its size. Not charged while an environment is asleep, which is the whole point of the sleep.
 /// - `persistent_volume`: Attached storage, per GB-minute. Charged while an environment sleeps — the disclosure before deploy says so, because it is the surprise a prepaid customer would otherwise find on their own.
@@ -592,8 +721,17 @@ pub struct Wallet {
     /// Notify at or below this balance. Customer-configurable.
     #[serde(with = "crate::wire::bigint")]
     pub low_balance_threshold_pesewas: i64,
+    /// Accrued usage too small to be a whole pesewa yet. Carried rather than rounded away, so settling every minute separately and settling an hour at once reach the same total.
+    #[serde(with = "crate::wire::bigint")]
+    pub unsettled_micropesewas: i64,
+    /// The last minute whose usage has been turned into a debit. The settlement window starts after it.
+    pub usage_settled_through: Option<DateTime<Utc>>,
     /// Last time the balance was verified against the ledger.
     pub balance_reconciled_at: Option<DateTime<Utc>>,
+    /// Throttles the low-balance message, so a draining wallet does not write hourly.
+    pub low_balance_notified_at: Option<DateTime<Utc>>,
+    /// When compute was stopped for a zero balance. Data is retained; this is reversible by a top-up.
+    pub suspended_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -601,6 +739,104 @@ pub struct Wallet {
 impl Wallet {
     /// The Postgres table backing this entity.
     pub const TABLE: &'static str = "wallets";
+}
+
+/// One movement of money in a wallet, append-only. The balance is the sum of these, and a scheduled reconciliation recomputes it rather than trusting the cached total — a wallet whose balance has silently diverged from its history cannot be explained to a customer, and is the one class of bug that destroys trust in a prepaid product permanently.
+///
+/// Table: `ledger_entries`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerEntry {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub wallet_id: Uuid,
+    pub kind: LedgerKind,
+    /// Signed. Positive puts money in, negative takes it out, and the sign is carried here rather than inferred from the kind so a sum is a sum.
+    #[serde(with = "crate::wire::bigint")]
+    pub amount_pesewas: i64,
+    /// The wallet's balance once this entry was applied, written under the same lock. Makes a statement readable, and makes the exact entry where drift began findable.
+    #[serde(with = "crate::wire::bigint")]
+    pub balance_after_pesewas: i64,
+    /// The payment this credit came from.
+    pub top_up_id: Option<Uuid>,
+    /// For a usage debit: the first minute settled, inclusive.
+    pub period_start: Option<DateTime<Utc>>,
+    /// For a usage debit: the last minute settled, inclusive. Unique with the wallet and kind, so a retried settlement cannot debit a window twice.
+    pub period_end: Option<DateTime<Utc>>,
+    /// The entry this one undoes.
+    pub reverses_entry_id: Option<Uuid>,
+    /// Who made an adjustment. Null when the platform did it.
+    pub actor_user_id: Option<Uuid>,
+    /// Why, for anything a person did by hand.
+    pub reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl LedgerEntry {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "ledger_entries";
+}
+
+/// One attempt to put money in a wallet. Unique on the provider's reference, because providers retry their webhooks and a retried top-up must not credit twice. The webhook is the source of truth, not the browser redirect — customers close tabs.
+///
+/// Table: `top_ups`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopUp {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub wallet_id: Uuid,
+    /// Which aggregator. Present so a second one is configuration rather than a migration.
+    pub provider: String,
+    /// The provider's own id for this transaction. Unique per provider; this is the idempotency key.
+    pub provider_reference: String,
+    pub channel: PaymentChannel,
+    pub status: TopUpStatus,
+    /// What the customer asked to add, and what is credited on success.
+    #[serde(with = "crate::wire::bigint")]
+    pub amount_pesewas: i64,
+    /// What the provider and the levies took, shown in the flow. A customer who tops up GHS 50 and sees GHS 50 credited while their phone says something else will open a ticket.
+    #[serde(with = "crate::wire::bigint")]
+    pub fee_pesewas: i64,
+    /// The last digits of the paying number or card. Never the whole number.
+    pub account_hint: Option<String>,
+    /// What the provider said, in their words, for support to quote back.
+    pub failure_reason: Option<String>,
+    pub initiated_by_user_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    /// When the provider confirmed it.
+    pub settled_at: Option<DateTime<Utc>>,
+}
+
+impl TopUp {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "top_ups";
+}
+
+/// A spending limit for a calendar month, and what the customer asked to happen when it is reached. One per workspace: a second limit with a different action is a question about which one wins, and that question has no good answer.
+///
+/// Table: `budget_rules`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetRule {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    /// Spend in the current calendar month that triggers the action.
+    #[serde(with = "crate::wire::bigint")]
+    pub limit_pesewas: i64,
+    pub action: BudgetAction,
+    /// When the customer was last told this rule was reached. Throttles the message.
+    pub notified_at: Option<DateTime<Utc>>,
+    /// When the action was last applied. Cleared at the start of a month.
+    pub triggered_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl BudgetRule {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "budget_rules";
 }
 
 /// A connected repository. Holds what every environment of it shares; the deployable unit is the environment, not the project.

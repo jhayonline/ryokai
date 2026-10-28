@@ -154,6 +154,49 @@ Observed state of one pod, as the controller last saw it. Named for the platform
 | `unhealthy` | Running and failing its probe. |
 | `stopped` | Gone. Kept for the usage it accrued. |
 
+### `ledger_kind`
+
+What moved money in a wallet. The ledger is append-only and the balance is its sum, so correcting a mistake means adding an entry rather than editing one — which is why there is a kind for reversing and none for deleting.
+
+| Value | Meaning |
+| --- | --- |
+| `topup` | Money in, against a settled payment. Carries the provider reference it was credited for. |
+| `usage_debit` | Money out, settling a window of accrued usage ticks. Carries the window it covers. |
+| `adjustment` | A support credit or correction, with an actor and a reason. Mirrored to the audit log. |
+| `refund` | Money returned to the customer through the payment provider. |
+| `reversal` | Undoes an earlier entry, naming it. A charge-back or a mistaken credit. |
+
+### `topup_status`
+
+Where a payment attempt has reached. Mobile money confirmation takes tens of seconds, so pending is a state a customer actually sits in and watches, not a transient one.
+
+| Value | Meaning |
+| --- | --- |
+| `pending` | Initiated with the provider; waiting on the customer and the network. |
+| `succeeded` | The provider confirmed it by webhook. Only this credits the wallet. |
+| `failed` | The provider said no: declined, insufficient funds, wrong PIN, timed out. |
+| `abandoned` | No outcome arrived before the attempt expired. Distinct from failed, because the money may still move and a late webhook must still be honoured. |
+
+### `payment_channel`
+
+How a customer paid. The three mobile money networks are presented as channels of one aggregator rather than as three integrations, so adding a second aggregator is configuration instead of a rewrite.
+
+| Value | Meaning |
+| --- | --- |
+| `mtn_momo` | MTN Mobile Money. |
+| `telecel_cash` | Telecel Cash, formerly Vodafone Cash. |
+| `at_money` | AT Money, formerly AirtelTigo Money. |
+| `card` | For diaspora and corporate customers paying from outside Ghana. |
+
+### `budget_action`
+
+What the customer asked to happen when their spending limit is reached. Chosen explicitly when the rule is created rather than defaulted silently, because one of these stops their application.
+
+| Value | Meaning |
+| --- | --- |
+| `notify` | Tell them and keep running. |
+| `notify_and_stop` | Tell them and scale compute to zero. Data is retained. |
+
 ### `billable_resource`
 
 Something usage is counted against. Every rate in the price list prices exactly one of these, and every usage tick accrues exactly one. Values exist here before anything accrues them, because the price list is published to a customer before a deploy and must be complete.
@@ -235,7 +278,68 @@ A workspace's prepaid balance. Amounts are integer pesewas; there is no floating
 | `currency` | `text` | no | ISO 4217. 'GHS' today; present so a second currency is not a migration. |
 | `balance_pesewas` | `bigint` | no | — |
 | `low_balance_threshold_pesewas` | `bigint` | no | Notify at or below this balance. Customer-configurable. |
+| `unsettled_micropesewas` | `bigint` | no | Accrued usage too small to be a whole pesewa yet. Carried rather than rounded away, so settling every minute separately and settling an hour at once reach the same total. |
+| `usage_settled_through` | `timestamptz` | yes | The last minute whose usage has been turned into a debit. The settlement window starts after it. |
 | `balance_reconciled_at` | `timestamptz` | yes | Last time the balance was verified against the ledger. |
+| `low_balance_notified_at` | `timestamptz` | yes | Throttles the low-balance message, so a draining wallet does not write hourly. |
+| `suspended_at` | `timestamptz` | yes | When compute was stopped for a zero balance. Data is retained; this is reversible by a top-up. |
+| `created_at` | `timestamptz` | no | — |
+| `updated_at` | `timestamptz` | no | — |
+
+### `ledger_entries`
+
+One movement of money in a wallet, append-only. The balance is the sum of these, and a scheduled reconciliation recomputes it rather than trusting the cached total — a wallet whose balance has silently diverged from its history cannot be explained to a customer, and is the one class of bug that destroys trust in a prepaid product permanently.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `wallet_id` | `uuid` | no | — |
+| `kind` | `ledger_kind` | no | — |
+| `amount_pesewas` | `bigint` | no | Signed. Positive puts money in, negative takes it out, and the sign is carried here rather than inferred from the kind so a sum is a sum. |
+| `balance_after_pesewas` | `bigint` | no | The wallet's balance once this entry was applied, written under the same lock. Makes a statement readable, and makes the exact entry where drift began findable. |
+| `top_up_id` | `uuid` | yes | The payment this credit came from. |
+| `period_start` | `timestamptz` | yes | For a usage debit: the first minute settled, inclusive. |
+| `period_end` | `timestamptz` | yes | For a usage debit: the last minute settled, inclusive. Unique with the wallet and kind, so a retried settlement cannot debit a window twice. |
+| `reverses_entry_id` | `uuid` | yes | The entry this one undoes. |
+| `actor_user_id` | `uuid` | yes | Who made an adjustment. Null when the platform did it. |
+| `reason` | `text` | yes | Why, for anything a person did by hand. |
+| `created_at` | `timestamptz` | no | — |
+
+### `top_ups`
+
+One attempt to put money in a wallet. Unique on the provider's reference, because providers retry their webhooks and a retried top-up must not credit twice. The webhook is the source of truth, not the browser redirect — customers close tabs.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `wallet_id` | `uuid` | no | — |
+| `provider` | `text` | no | Which aggregator. Present so a second one is configuration rather than a migration. |
+| `provider_reference` | `text` | no | The provider's own id for this transaction. Unique per provider; this is the idempotency key. |
+| `channel` | `payment_channel` | no | — |
+| `status` | `topup_status` | no | — |
+| `amount_pesewas` | `bigint` | no | What the customer asked to add, and what is credited on success. |
+| `fee_pesewas` | `bigint` | no | What the provider and the levies took, shown in the flow. A customer who tops up GHS 50 and sees GHS 50 credited while their phone says something else will open a ticket. |
+| `account_hint` | `text` | yes | The last digits of the paying number or card. Never the whole number. |
+| `failure_reason` | `text` | yes | What the provider said, in their words, for support to quote back. |
+| `initiated_by_user_id` | `uuid` | yes | — |
+| `created_at` | `timestamptz` | no | — |
+| `updated_at` | `timestamptz` | no | — |
+| `settled_at` | `timestamptz` | yes | When the provider confirmed it. |
+
+### `budget_rules`
+
+A spending limit for a calendar month, and what the customer asked to happen when it is reached. One per workspace: a second limit with a different action is a question about which one wins, and that question has no good answer.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `limit_pesewas` | `bigint` | no | Spend in the current calendar month that triggers the action. |
+| `action` | `budget_action` | no | — |
+| `notified_at` | `timestamptz` | yes | When the customer was last told this rule was reached. Throttles the message. |
+| `triggered_at` | `timestamptz` | yes | When the action was last applied. Cleared at the start of a month. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
 
