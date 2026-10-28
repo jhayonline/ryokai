@@ -35,6 +35,7 @@ export default async function WorkspaceLayout({
           <WorkspaceTabs
             slug={slug}
             showTeam={allows(workspace, "member.view")}
+            showUsage={allows(workspace, "billing.view")}
             showSettings={allows(workspace, "workspace.view")}
           />
         </div>

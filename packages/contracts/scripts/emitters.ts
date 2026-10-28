@@ -158,6 +158,8 @@ export function emitTypeScript(contract: Contract): string {
   out.push("  readonly resource: BillableResource;");
   out.push("  readonly shape: string | null;");
   out.push("  readonly unit: string;");
+  out.push("  /** How the rate is quoted to a person; see spec.ts. */");
+  out.push("  readonly quotedPer: string;");
   out.push("  readonly micropesewas: number;");
   out.push("  /** False when the rate is published but nothing accrues it yet. */");
   out.push("  readonly metered: boolean;");
@@ -176,7 +178,8 @@ export function emitTypeScript(contract: Contract): string {
     const note = price.doc === undefined ? "null" : JSON.stringify(price.doc);
     out.push(
       `  { resource: "${price.resource}", shape: ${shape}, unit: "${price.unit}",` +
-        ` micropesewas: ${price.micropesewas}, metered: ${String(price.metered)}, note: ${note} },`,
+        ` quotedPer: "${price.quotedPer}", micropesewas: ${price.micropesewas},` +
+        ` metered: ${String(price.metered)}, note: ${note} },`,
     );
   }
   out.push("];");
@@ -259,6 +262,8 @@ export function emitRust(contract: Contract): string {
   out.push("    pub resource: BillableResource,");
   out.push("    pub shape: Option<&'static str>,");
   out.push("    pub unit: &'static str,");
+  out.push("    /// How the rate is quoted to a person; see `spec.ts`.");
+  out.push("    pub quoted_per: &'static str,");
   out.push("    pub micropesewas: i64,");
   out.push("    /// False when the rate is published but nothing accrues it yet.");
   out.push("    pub metered: bool,");
@@ -273,7 +278,8 @@ export function emitRust(contract: Contract): string {
     const shape = price.shape === undefined ? "None" : `Some("${price.shape}")`;
     out.push(
       `    Rate { resource: BillableResource::${pascal(price.resource)}, shape: ${shape},` +
-        ` unit: "${price.unit}", micropesewas: ${price.micropesewas}, metered: ${String(price.metered)} },`,
+        ` unit: "${price.unit}", quoted_per: "${price.quotedPer}",` +
+        ` micropesewas: ${price.micropesewas}, metered: ${String(price.metered)} },`,
     );
   }
   out.push("];");
@@ -332,12 +338,13 @@ export function emitSchemaDoc(contract: Contract): string {
     "Published in the contract rather than a table, because a tick carries the rate applied at accrual and history must survive a reprice. Amounts are **micropesewas** — a millionth of a pesewa — since a nano process minute costs 0.069 pesewas and an integer-pesewa rate would round every tick to zero. The wallet stays in integer pesewas; rounding happens once, at settlement.",
   );
   out.push("");
-  out.push("| Resource | Shape | Unit | Micropesewas | Metered | Note |");
-  out.push("| --- | --- | --- | --- | --- | --- |");
+  out.push("| Resource | Shape | Counted per | Quoted per | Micropesewas | Metered | Note |");
+  out.push("| --- | --- | --- | --- | --- | --- | --- |");
   for (const price of contract.prices) {
     out.push(
       `| \`${price.resource}\` | ${price.shape === undefined ? "—" : `\`${price.shape}\``} |` +
-        ` \`${price.unit}\` | ${price.micropesewas.toLocaleString("en-US")} |` +
+        ` \`${price.unit}\` | \`${price.quotedPer}\` |` +
+        ` ${price.micropesewas.toLocaleString("en-US")} |` +
         ` ${price.metered ? "yes" : "not yet"} | ${price.doc ?? "—"} |`,
     );
   }

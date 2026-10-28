@@ -79,8 +79,20 @@ export interface Price {
    * Absent when the resource has a single rate.
    */
   readonly shape?: string;
-  /** What one unit is: a minute, a GB-minute, a GB. */
+  /** What one unit is, as the meter counts it: a minute, a GB-minute, a GB. */
   readonly unit: string;
+  /**
+   * How the rate is quoted to a person.
+   *
+   * Not the same thing as `unit`, and conflating them produces nonsense: compute is
+   * counted per minute and quoted per month, while a build minute is counted and
+   * quoted per minute because nobody buys a month of building. Quoting storage in
+   * GB-minutes gives a figure with four leading zeros.
+   *
+   * A value containing `month` means the quoted figure is the accrual rate times the
+   * minutes in a 30-day month.
+   */
+  readonly quotedPer: string;
   readonly micropesewas: number;
   /**
    * False when the rate is published but nothing accrues it yet.

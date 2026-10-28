@@ -487,15 +487,15 @@ One minute of one billable resource, append-only. Unique on (subject_id, resourc
 
 Published in the contract rather than a table, because a tick carries the rate applied at accrual and history must survive a reprice. Amounts are **micropesewas** — a millionth of a pesewa — since a nano process minute costs 0.069 pesewas and an integer-pesewa rate would round every tick to zero. The wallet stays in integer pesewas; rounding happens once, at settlement.
 
-| Resource | Shape | Unit | Micropesewas | Metered | Note |
-| --- | --- | --- | --- | --- | --- |
-| `process_compute` | `nano` | `minute` | 69,444 | yes | GHS 30.00 per 30-day month. |
-| `process_compute` | `micro` | `minute` | 138,889 | yes | GHS 60.00 per 30-day month. |
-| `process_compute` | `small` | `minute` | 277,778 | yes | GHS 120.00 per 30-day month. |
-| `process_compute` | `medium` | `minute` | 555,556 | yes | GHS 240.00 per 30-day month. |
-| `process_compute` | `large` | `minute` | 1,111,111 | yes | GHS 480.00 per 30-day month. |
-| `build_minutes` | — | `minute` | 3,000,000 | yes | GHS 0.03 per build minute. Builds run on larger capacity than they deploy to, which is why a build minute costs more than a large process minute. |
-| `persistent_volume` | — | `gb_minute` | 3,472 | not yet | GHS 1.50 per GB-month. Published because the pre-deploy disclosure has to say what keeps charging while an environment sleeps; nothing accrues it until volumes exist. |
-| `managed_database` | `small` | `minute` | 277,778 | not yet | Priced as the equivalent process size. Nothing accrues it until managed datastores exist. |
-| `egress_bandwidth` | — | `gb` | 60,000,000 | not yet | GHS 0.60 per GB. Counted at the edge, so it is attributed to an environment rather than a pod; nothing accrues it yet. |
-| `reserved_capacity` | `small` | `minute` | 277,778 | not yet | An always-warm floor costs the same as the process it keeps warm; the difference is that it is charged whether or not a request arrives. Nothing accrues it until sleep exists. |
+| Resource | Shape | Counted per | Quoted per | Micropesewas | Metered | Note |
+| --- | --- | --- | --- | --- | --- | --- |
+| `process_compute` | `nano` | `minute` | `month` | 69,444 | yes | Derived from GHS 30.00 per 30-day month, to the nearest micropesewa per minute. |
+| `process_compute` | `micro` | `minute` | `month` | 138,889 | yes | Derived from GHS 60.00 per 30-day month, to the nearest micropesewa per minute. |
+| `process_compute` | `small` | `minute` | `month` | 277,778 | yes | Derived from GHS 120.00 per 30-day month, to the nearest micropesewa per minute. |
+| `process_compute` | `medium` | `minute` | `month` | 555,556 | yes | Derived from GHS 240.00 per 30-day month, to the nearest micropesewa per minute. |
+| `process_compute` | `large` | `minute` | `month` | 1,111,111 | yes | Derived from GHS 480.00 per 30-day month, to the nearest micropesewa per minute. |
+| `build_minutes` | — | `minute` | `minute` | 3,000,000 | yes | GHS 0.03 per build minute. Builds run on larger capacity than they deploy to, which is why a build minute costs more than a large process minute. |
+| `persistent_volume` | — | `gb_minute` | `gb_month` | 3,472 | not yet | GHS 1.50 per GB-month. Published because the pre-deploy disclosure has to say what keeps charging while an environment sleeps; nothing accrues it until volumes exist. |
+| `managed_database` | `small` | `minute` | `month` | 277,778 | not yet | Priced as the equivalent process size. Nothing accrues it until managed datastores exist. |
+| `egress_bandwidth` | — | `gb` | `gb` | 60,000,000 | not yet | GHS 0.60 per GB. Counted at the edge, so it is attributed to an environment rather than a pod; nothing accrues it yet. |
+| `reserved_capacity` | `small` | `minute` | `month` | 277,778 | not yet | An always-warm floor costs the same as the process it keeps warm; the difference is that it is charged whether or not a request arrives. Nothing accrues it until sleep exists. |

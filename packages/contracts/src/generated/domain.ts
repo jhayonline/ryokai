@@ -556,6 +556,8 @@ export interface Rate {
   readonly resource: BillableResource;
   readonly shape: string | null;
   readonly unit: string;
+  /** How the rate is quoted to a person; see spec.ts. */
+  readonly quotedPer: string;
   readonly micropesewas: number;
   /** False when the rate is published but nothing accrues it yet. */
   readonly metered: boolean;
@@ -569,14 +571,14 @@ export interface Rate {
  * and the amount recorded on a tick come from one source and cannot disagree.
  */
 export const RATES: readonly Rate[] = [
-  { resource: "process_compute", shape: "nano", unit: "minute", micropesewas: 69444, metered: true, note: "GHS 30.00 per 30-day month." },
-  { resource: "process_compute", shape: "micro", unit: "minute", micropesewas: 138889, metered: true, note: "GHS 60.00 per 30-day month." },
-  { resource: "process_compute", shape: "small", unit: "minute", micropesewas: 277778, metered: true, note: "GHS 120.00 per 30-day month." },
-  { resource: "process_compute", shape: "medium", unit: "minute", micropesewas: 555556, metered: true, note: "GHS 240.00 per 30-day month." },
-  { resource: "process_compute", shape: "large", unit: "minute", micropesewas: 1111111, metered: true, note: "GHS 480.00 per 30-day month." },
-  { resource: "build_minutes", shape: null, unit: "minute", micropesewas: 3000000, metered: true, note: "GHS 0.03 per build minute. Builds run on larger capacity than they deploy to, which is why a build minute costs more than a large process minute." },
-  { resource: "persistent_volume", shape: null, unit: "gb_minute", micropesewas: 3472, metered: false, note: "GHS 1.50 per GB-month. Published because the pre-deploy disclosure has to say what keeps charging while an environment sleeps; nothing accrues it until volumes exist." },
-  { resource: "managed_database", shape: "small", unit: "minute", micropesewas: 277778, metered: false, note: "Priced as the equivalent process size. Nothing accrues it until managed datastores exist." },
-  { resource: "egress_bandwidth", shape: null, unit: "gb", micropesewas: 60000000, metered: false, note: "GHS 0.60 per GB. Counted at the edge, so it is attributed to an environment rather than a pod; nothing accrues it yet." },
-  { resource: "reserved_capacity", shape: "small", unit: "minute", micropesewas: 277778, metered: false, note: "An always-warm floor costs the same as the process it keeps warm; the difference is that it is charged whether or not a request arrives. Nothing accrues it until sleep exists." },
+  { resource: "process_compute", shape: "nano", unit: "minute", quotedPer: "month", micropesewas: 69444, metered: true, note: "Derived from GHS 30.00 per 30-day month, to the nearest micropesewa per minute." },
+  { resource: "process_compute", shape: "micro", unit: "minute", quotedPer: "month", micropesewas: 138889, metered: true, note: "Derived from GHS 60.00 per 30-day month, to the nearest micropesewa per minute." },
+  { resource: "process_compute", shape: "small", unit: "minute", quotedPer: "month", micropesewas: 277778, metered: true, note: "Derived from GHS 120.00 per 30-day month, to the nearest micropesewa per minute." },
+  { resource: "process_compute", shape: "medium", unit: "minute", quotedPer: "month", micropesewas: 555556, metered: true, note: "Derived from GHS 240.00 per 30-day month, to the nearest micropesewa per minute." },
+  { resource: "process_compute", shape: "large", unit: "minute", quotedPer: "month", micropesewas: 1111111, metered: true, note: "Derived from GHS 480.00 per 30-day month, to the nearest micropesewa per minute." },
+  { resource: "build_minutes", shape: null, unit: "minute", quotedPer: "minute", micropesewas: 3000000, metered: true, note: "GHS 0.03 per build minute. Builds run on larger capacity than they deploy to, which is why a build minute costs more than a large process minute." },
+  { resource: "persistent_volume", shape: null, unit: "gb_minute", quotedPer: "gb_month", micropesewas: 3472, metered: false, note: "GHS 1.50 per GB-month. Published because the pre-deploy disclosure has to say what keeps charging while an environment sleeps; nothing accrues it until volumes exist." },
+  { resource: "managed_database", shape: "small", unit: "minute", quotedPer: "month", micropesewas: 277778, metered: false, note: "Priced as the equivalent process size. Nothing accrues it until managed datastores exist." },
+  { resource: "egress_bandwidth", shape: null, unit: "gb", quotedPer: "gb", micropesewas: 60000000, metered: false, note: "GHS 0.60 per GB. Counted at the edge, so it is attributed to an environment rather than a pod; nothing accrues it yet." },
+  { resource: "reserved_capacity", shape: "small", unit: "minute", quotedPer: "month", micropesewas: 277778, metered: false, note: "An always-warm floor costs the same as the process it keeps warm; the difference is that it is charged whether or not a request arrives. Nothing accrues it until sleep exists." },
 ];
