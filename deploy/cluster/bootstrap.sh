@@ -129,12 +129,26 @@ metrics() {
 
 logs() {
   echo "==> object storage"
+
+  # A Job's pod template is immutable, so re-applying a changed one is rejected
+  # outright. Deleted first, which is what makes this target re-runnable.
+  $K -n ryokai-system delete job object-storage-bucket --ignore-not-found --wait
+
   $K apply -f "$ROOT/deploy/cluster/manifests/70-object-storage.yaml"
   $K -n ryokai-system rollout status deployment/object-storage --timeout=5m
   $K -n ryokai-system wait --for=condition=complete job/object-storage-bucket --timeout=5m
 
   echo "==> log collector"
-  $K apply -f "$ROOT/deploy/cluster/manifests/71-logs.yaml"
+
+  # The collector's egress names the API server exactly rather than allowing the
+  # internet, and the address is this cluster's rather than a property of the
+  # platform — so it is resolved here, the same way the worker address is above.
+  local apiserver
+  apiserver="$($K get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}')"
+  echo "    api server at ${apiserver}"
+
+  sed "s|APISERVER_IP|${apiserver}|g" \
+    "$ROOT/deploy/cluster/manifests/71-logs.yaml" | $K apply -f -
 
   # The config is a ConfigMap, and a running collector does not re-read it. Restarted
   # unconditionally so re-running this target actually applies what was just changed.

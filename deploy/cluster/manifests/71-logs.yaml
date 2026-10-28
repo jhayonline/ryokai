@@ -29,6 +29,24 @@ metadata:
     pod-security.kubernetes.io/enforce: privileged
 
 ---
+# The collector's own copy of the credentials, because a Secret does not cross a
+# namespace. Only the write-scoped identity: the operator credentials that can create
+# a bucket and read every object back stay in ryokai-system, where the bucket Job is.
+# This namespace is the one with a host mount, so what a stolen token here can do
+# matters more than anywhere else in the cluster.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: object-storage
+  namespace: ryokai-logs
+type: Opaque
+stringData:
+  accessKeyId: ryokai-dev
+  secretAccessKey: ryokai-dev-secret
+  bucket: ryokai-logs
+  region: accra
+
+---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -147,14 +165,16 @@ data:
       archive:
         type: aws_s3
         inputs: [redact]
-        bucket: ${BUCKET}
-        region: ${REGION}
-        endpoint: http://object-storage.ryokai-system.svc:9000
-        # MinIO addresses buckets by path, not by subdomain.
+        # Written out rather than interpolated from the environment. Vector requires
+        # --dangerously-allow-env-var-interpolation for `${VAR}` in a config, and
+        # these two are not secrets — so there is nothing to gain by enabling a flag
+        # whose name is a warning. The credentials come from the environment, through
+        # the standard AWS chain, and are the only values here that need hiding.
+        bucket: ryokai-logs
+        region: accra
+        endpoint: http://object-storage.ryokai-system.svc:8333
+        # Buckets are addressed by path, not by subdomain.
         force_path_style: true
-        auth:
-          access_key_id: ${ACCESS_KEY_ID}
-          secret_access_key: ${SECRET_ACCESS_KEY}
         # Partitioned by environment first. Retrieving one environment's logs is then
         # a prefix listing, which is also the boundary an access grant can be drawn
         # on — a key laid out by date first would make "this customer's logs" a scan.
@@ -162,6 +182,11 @@ data:
         compression: gzip
         encoding:
           codec: json
+        # One object per line, not one JSON array per object. An archive is read by
+        # streaming and grepping it, and an array has to be parsed whole before the
+        # first line can be looked at.
+        framing:
+          method: newline_delimited
         batch:
           # Small enough that a developer who deploys and immediately looks sees
           # something, large enough that an idle environment is not writing an object
@@ -169,7 +194,13 @@ data:
           timeout_secs: 60
           max_bytes: 10000000
         healthcheck:
-          enabled: true
+          # Off, deliberately. The check is a HeadBucket, which needs read on the
+          # bucket — and the whole point of a separate collector identity is that it
+          # can write log objects and not read anyone's back. Widening the credential
+          # so a startup probe can pass would trade a real security property for a
+          # convenience: a failing sink still logs and retries, so a wrong bucket is
+          # visible either way.
+          enabled: false
 
 ---
 apiVersion: apps/v1
@@ -201,29 +232,21 @@ spec:
           effect: NoSchedule
       containers:
         - name: vector
-          image: timberio/vector:0.49.0-debian
+          image: timberio/vector:0.60.0-debian
           args: ["--config", "/etc/vector/vector.yaml"]
           env:
-            - name: ACCESS_KEY_ID
+            # Named as the AWS SDK names them, so the sink's default credential
+            # chain finds them without the config naming them at all.
+            - name: AWS_ACCESS_KEY_ID
               valueFrom:
                 secretKeyRef:
                   name: object-storage
                   key: accessKeyId
-            - name: SECRET_ACCESS_KEY
+            - name: AWS_SECRET_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
                   name: object-storage
                   key: secretAccessKey
-            - name: BUCKET
-              valueFrom:
-                secretKeyRef:
-                  name: object-storage
-                  key: bucket
-            - name: REGION
-              valueFrom:
-                secretKeyRef:
-                  name: object-storage
-                  key: region
             - name: VECTOR_SELF_NODE_NAME
               valueFrom:
                 fieldRef:
@@ -317,7 +340,7 @@ spec:
               kubernetes.io/metadata.name: ryokai-system
       ports:
         - protocol: TCP
-          port: 9000
+          port: 8333
     - to:
         - namespaceSelector:
             matchLabels:
@@ -327,10 +350,32 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    # The API server, which is outside the cluster network.
-    - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-      ports:
-        - protocol: TCP
-          port: 6443
+    # Egress to the API server is granted by the CiliumNetworkPolicy below, not here.
+
+---
+# The API server, to label a line with the pod it came from.
+#
+# A Cilium policy rather than a line in the NetworkPolicy above, because Cilium gives
+# the API server a reserved identity of its own and an `ipBlock` naming its service
+# address does not select it — the rule is accepted, enforces nothing, and the
+# collector sits in a connect-timeout loop that looks like a broken API server.
+# `toEntities` is the only thing that matches it, and it is also more precise than a
+# CIDR: it follows the API server wherever it moves.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: log-collector-apiserver
+  namespace: ryokai-logs
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: log-collector
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP

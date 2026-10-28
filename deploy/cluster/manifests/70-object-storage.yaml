@@ -1,14 +1,20 @@
 # Object storage for retained logs.
 #
-# MinIO, speaking the S3 API, because that is the interface every log shipper and
-# every backup tool already has a sink for — and because the production intent is the
-# same API in front of real capacity in Accra rather than a different one. Swapping
-# the endpoint is then a configuration change instead of a rewrite.
+# S3, because that is the interface every log shipper and every backup tool already
+# has a sink for, and because the production intent is the same API in front of real
+# capacity in Accra rather than a different one. Swapping the endpoint is then a
+# configuration change instead of a rewrite.
 #
-# One instance on an emptyDir in development. This is deliberately not durable: a
-# development cluster that pretended to keep logs across a rebuild would be lying
-# about the one property object storage exists to provide. Real capacity gets a
-# PersistentVolumeClaim and more than one instance.
+# SeaweedFS provides it. MinIO would have been the obvious choice and is no longer
+# anonymously pullable, and Garage — the other candidate — needs a multi-step cluster
+# layout assigned before it will serve a single byte, which is machinery this cluster
+# would have to carry forever to gain nothing. SeaweedFS speaks S3 from one process
+# given one credentials file.
+#
+# One instance on an emptyDir in development. Deliberately not durable: a development
+# cluster that pretended to keep logs across a rebuild would be lying about the one
+# property object storage exists to provide. Real capacity gets a volume claim and
+# more than one instance.
 
 apiVersion: v1
 kind: Secret
@@ -17,14 +23,44 @@ metadata:
   namespace: ryokai-system
 type: Opaque
 stringData:
-  # Development credentials, committed on purpose: this MinIO is reachable only from
+  # Development credentials, committed on purpose: this store is reachable only from
   # inside the cluster, holds nothing but a development cluster's own logs, and a
   # bootstrap that invented a password would be a bootstrap nobody could run twice.
-  # Real capacity reads these from the secret store, and the manifest does not change.
+  # Real capacity reads these from the secret store and the manifest does not change.
   accessKeyId: ryokai-dev
   secretAccessKey: ryokai-dev-secret
   bucket: ryokai-logs
+  # Named for where this will actually run, so a stored object's metadata says Accra
+  # rather than a default inherited from somewhere else.
   region: accra
+
+  # Two identities, because they are not the same job. The collector may write log
+  # objects into one bucket and do nothing else; the operator identity can create
+  # buckets and read them back. A collector that could create buckets would be a
+  # collector whose stolen credentials could create buckets.
+  s3.json: |
+    {
+      "identities": [
+        {
+          "name": "ryokai-log-collector",
+          "credentials": [
+            { "accessKey": "ryokai-dev", "secretKey": "ryokai-dev-secret" }
+          ],
+          "actions": [
+            "Write:ryokai-logs",
+            "List:ryokai-logs",
+            "Tagging:ryokai-logs"
+          ]
+        },
+        {
+          "name": "ryokai-operator",
+          "credentials": [
+            { "accessKey": "ryokai-operator", "secretKey": "ryokai-operator-secret" }
+          ],
+          "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+        }
+      ]
+    }
 
 ---
 apiVersion: v1
@@ -37,11 +73,23 @@ spec:
     app.kubernetes.io/name: object-storage
   ports:
     - name: s3
-      port: 9000
+      port: 8333
       targetPort: s3
-    - name: console
-      port: 9001
-      targetPort: console
+    # The master and filer, which only the bucket Job talks to. SeaweedFS serves gRPC
+    # on each port plus ten thousand, and `weed shell` needs both: the master to find
+    # the cluster, the filer because a bucket is a directory in it.
+    - name: master
+      port: 9333
+      targetPort: master
+    - name: master-grpc
+      port: 19333
+      targetPort: master-grpc
+    - name: filer
+      port: 8888
+      targetPort: filer
+    - name: filer-grpc
+      port: 18888
+      targetPort: filer-grpc
 
 ---
 apiVersion: apps/v1
@@ -54,8 +102,8 @@ metadata:
     app.kubernetes.io/part-of: ryokai
 spec:
   replicas: 1
-  # Recreate rather than RollingUpdate: two instances cannot hold the same volume, so
-  # a rolling update would wedge on a pod that can never become ready.
+  # Recreate, not RollingUpdate: two instances cannot hold the same volume, so a
+  # rolling update would wedge on a pod that can never become ready.
   strategy:
     type: Recreate
   selector:
@@ -83,47 +131,45 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: minio
-          image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
-          args: ["server", "/data", "--console-address", ":9001"]
-          env:
-            - name: MINIO_ROOT_USER
-              valueFrom:
-                secretKeyRef:
-                  name: object-storage
-                  key: accessKeyId
-            - name: MINIO_ROOT_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: object-storage
-                  key: secretAccessKey
-            # Named for where this will actually run, so a log object's metadata says
-            # Accra rather than a default inherited from somewhere else.
-            - name: MINIO_REGION
-              valueFrom:
-                secretKeyRef:
-                  name: object-storage
-                  key: region
+        - name: seaweedfs
+          # Pinned by digest. The repository publishes only moving tags — `latest` and
+          # `dev` — so a digest is the only way to say which image this is.
+          image: chrislusf/seaweedfs@sha256:c2658820e763294a9e9de7b36c81e59b879e3459148351aee4e31a126ca64860
+          args:
+            - server
+            - -dir=/data
+            - -s3
+            - -s3.config=/etc/seaweedfs/s3.json
+            - -master.volumeSizeLimitMB=256
+            - -volume.max=8
           ports:
             - name: s3
-              containerPort: 9000
-            - name: console
-              containerPort: 9001
-          livenessProbe:
-            httpGet:
-              path: /minio/health/live
-              port: s3
-            initialDelaySeconds: 10
-            periodSeconds: 20
+              containerPort: 8333
+            - name: master
+              containerPort: 9333
+            - name: master-grpc
+              containerPort: 19333
+            - name: filer
+              containerPort: 8888
+            - name: filer-grpc
+              containerPort: 18888
+          # The S3 endpoint answers 403 to an unsigned request, which is the correct
+          # answer and also proof the server is up. Probing the master's own status
+          # endpoint instead keeps the probe out of the authentication path.
           readinessProbe:
             httpGet:
-              path: /minio/health/ready
-              port: s3
+              path: /cluster/status
+              port: master
             initialDelaySeconds: 5
-            periodSeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /cluster/status
+              port: master
+            initialDelaySeconds: 20
+            periodSeconds: 20
           securityContext:
             allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: false
             capabilities:
               drop: ["ALL"]
           resources:
@@ -131,19 +177,28 @@ spec:
               cpu: 50m
               memory: 256Mi
             limits:
-              memory: 768Mi
+              memory: 1Gi
           volumeMounts:
             - name: data
               mountPath: /data
+            - name: config
+              mountPath: /etc/seaweedfs
+              readOnly: true
       volumes:
         - name: data
           emptyDir:
             sizeLimit: 4Gi
+        - name: config
+          secret:
+            secretName: object-storage
+            items:
+              - key: s3.json
+                path: s3.json
 
 ---
-# Creates the bucket. A Job rather than a step in the shipper's startup, because a
+# Creates the bucket. A Job rather than a step in the collector's startup, because a
 # collector that creates its own bucket needs credentials that can create buckets, and
-# the collector should only be able to write objects.
+# the collector should only be able to write objects into one.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -172,18 +227,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: create-bucket
-          image: quay.io/minio/mc:RELEASE.2025-04-16T18-13-26Z
+          image: chrislusf/seaweedfs@sha256:c2658820e763294a9e9de7b36c81e59b879e3459148351aee4e31a126ca64860
           env:
-            - name: ACCESS_KEY_ID
-              valueFrom:
-                secretKeyRef:
-                  name: object-storage
-                  key: accessKeyId
-            - name: SECRET_ACCESS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: object-storage
-                  key: secretAccessKey
             - name: BUCKET
               valueFrom:
                 secretKeyRef:
@@ -192,24 +237,29 @@ spec:
           command: ["/bin/sh", "-ec"]
           args:
             - |
-              # The Service answers before MinIO is ready on a cold bootstrap.
-              until mc alias set store http://object-storage:9000 \
-                "$ACCESS_KEY_ID" "$SECRET_ACCESS_KEY" >/dev/null 2>&1; do
+              master=object-storage:9333
+
+              # The Service answers before the store is ready on a cold bootstrap.
+              until wget -q -O- "http://$master/cluster/status" >/dev/null 2>&1; do
                 echo "waiting for object storage"
                 sleep 2
               done
 
-              # Idempotent: the Job is re-applied on every bootstrap.
-              mc mb --ignore-existing "store/$BUCKET"
+              # Idempotent: the Job is re-applied on every bootstrap, and creating a
+              # bucket that exists is not a failure worth stopping for.
+              echo "s3.bucket.create -name $BUCKET" \
+                | weed shell -master="$master" 2>&1 || true
 
-              # Logs are kept for thirty days. Stated here rather than left to a
-              # cleanup script, so the retention is a property of the bucket and
-              # survives everything that writes to it.
-              mc ilm rule add --expire-days 30 "store/$BUCKET" 2>/dev/null \
-                || echo "expiry rule already present"
-
-              mc ls "store/$BUCKET"
-              echo "bucket ready: $BUCKET"
+              # The create is tolerated, the result is not. If the bucket is not
+              # listed, the collector has nowhere to write and the bootstrap should
+              # fail here rather than look healthy and lose every log line.
+              if echo "s3.bucket.list" | weed shell -master="$master" \
+                  | grep -q "^  $BUCKET\b"; then
+                echo "bucket ready: $BUCKET"
+              else
+                echo "bucket missing after create: $BUCKET" >&2
+                exit 1
+              fi
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -219,4 +269,4 @@ spec:
               cpu: 10m
               memory: 64Mi
             limits:
-              memory: 128Mi
+              memory: 256Mi
