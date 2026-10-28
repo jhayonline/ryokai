@@ -21,7 +21,7 @@ export function SignOutButton({ label = "Sign out" }: { label?: string }) {
       type="button"
       onClick={signOut}
       disabled={busy}
-      className="text-base text-ink-soft underline decoration-ink/30 hover:text-ink disabled:text-ink-faint"
+      className="text-base text-ink-soft underline decoration-rule hover:text-ink disabled:text-ink-faint"
     >
       {busy ? "Signing out…" : label}
     </button>

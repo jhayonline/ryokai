@@ -19,7 +19,7 @@ export function ResendVerification() {
         await post("/api/auth/resend-verification");
         setState("sent");
       }}
-      className="text-base text-ink underline decoration-ink/40 hover:decoration-cedi disabled:text-ink-faint"
+      className="text-base text-ink underline decoration-rule hover:decoration-cedi disabled:text-ink-faint"
     >
       {state === "sending" ? "Sending…" : "Send the link again"}
     </button>

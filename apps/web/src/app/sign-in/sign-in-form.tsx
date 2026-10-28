@@ -77,7 +77,7 @@ export function SignInForm() {
       <p className="mt-5 text-sm">
         <Link
           href="/forgot-password"
-          className="text-ink-soft underline decoration-ink/30 hover:text-ink"
+          className="text-ink-soft underline decoration-rule hover:text-ink"
         >
           Forgotten your password?
         </Link>

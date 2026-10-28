@@ -39,14 +39,14 @@ export function ForgotPasswordForm() {
           <button
             type="button"
             onClick={() => setSent(false)}
-            className="text-ink underline decoration-ink/40 hover:decoration-cedi"
+            className="text-ink underline decoration-rule hover:decoration-cedi"
           >
             try again
           </button>
           .
         </p>
         <p className="mt-6 text-sm">
-          <Link href="/sign-in" className="text-ink-soft underline decoration-ink/30 hover:text-ink">
+          <Link href="/sign-in" className="text-ink-soft underline decoration-rule hover:text-ink">
             Back to sign in
           </Link>
         </p>

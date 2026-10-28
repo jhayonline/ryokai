@@ -81,7 +81,7 @@ export function RepositoryPicker({
         className="mt-2 w-full max-w-sm border border-ink bg-paper px-3 py-2.5 text-base placeholder:text-ink-faint"
       />
 
-      <ul className="mt-6 divide-y divide-ink/15 border-t border-ink">
+      <ul className="mt-6 divide-y divide-rule border-t border-rule">
         {shown.map((repository) => (
           <li
             key={repository.repositoryId}

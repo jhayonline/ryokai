@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { ConsolePage } from "@/components/console-page.tsx";
 import { notFound } from "next/navigation";
 import { BuildLog } from "@/components/build-log.tsx";
 import { DeploymentStatus } from "@/components/deployment-status.tsx";
@@ -25,22 +25,11 @@ export default async function DeploymentPage({
   const finished = ["live", "failed", "cancelled", "releasing"].includes(deployment.status);
 
   return (
-    <div>
-      <Link
-        href={`/${slug}/deployments`}
-        className="text-sm text-ink-soft underline decoration-ink/30 hover:text-ink"
-      >
-        All deployments
-      </Link>
-
-      <h1 className="mt-3 text-3xl">
-        {deployment.projectSlug}
-        <span className="text-ink-faint"> / {deployment.environmentName}</span>
-      </h1>
-
-      <div className="mt-4">
-        <DeploymentStatus status={deployment.status} />
-      </div>
+    <ConsolePage
+      title={`${deployment.projectSlug} / ${deployment.environmentName}`}
+      back={{ href: `/${slug}/deployments`, label: "All deployments" }}
+      actions={<DeploymentStatus status={deployment.status} />}
+    >
 
       {deployment.failureReason !== null && (
         <p className="mt-4 max-w-[70ch] border-l-2 border-charge pl-3 text-base text-charge">
@@ -113,6 +102,6 @@ export default async function DeploymentPage({
         initialLines={initial}
         follow={!finished}
       />
-    </div>
+    </ConsolePage>
   );
 }

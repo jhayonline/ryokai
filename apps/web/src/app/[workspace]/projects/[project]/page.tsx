@@ -1,3 +1,4 @@
+import { ConsolePage } from "@/components/console-page.tsx";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { DeployButton } from "@/components/deploy-button.tsx";
@@ -35,22 +36,22 @@ export default async function ProjectPage({
   const url = project.hostname === "" ? null : `https://${project.hostname}`;
 
   return (
-    <div className="max-w-3xl">
-      <div className="flex flex-wrap items-baseline justify-between gap-4">
-        <div>
-          <h1 className="text-3xl">{project.projectName}</h1>
-          <p className="mt-1 text-sm text-ink-faint">
-            {project.repositoryFullName ?? "no repository"} · {project.branch}
-            {project.rootDirectory !== "" && ` · ${project.rootDirectory}`}
-          </p>
-        </div>
-
-        {allows(workspace, "environment.deploy") && (
+    <ConsolePage
+      title={project.projectName}
+      back={{ href: `/${slug}`, label: "Projects" }}
+      meta={
+        <>
+          {project.repositoryFullName ?? "no repository"} · {project.branch}
+          {project.rootDirectory !== "" && ` · ${project.rootDirectory}`}
+        </>
+      }
+      actions={
+        allows(workspace, "environment.deploy") ? (
           <DeployButton workspace={slug} environmentId={project.environmentId} />
-        )}
-      </div>
-
-      <div className="plate mt-8 bg-paper">
+        ) : undefined
+      }
+    >
+      <div className="plate bg-paper">
         <div className="p-6">
           <div className="flex flex-wrap items-baseline justify-between gap-4">
             <DeploymentStatus status={project.environmentStatus} />
@@ -71,7 +72,7 @@ export default async function ProjectPage({
             </p>
           ) : (
             <p className="rule-faint mt-4 break-all pt-4 text-base">
-              <a href={url} className="underline decoration-ink/40 hover:decoration-cedi">
+              <a href={url} className="underline decoration-rule hover:decoration-cedi">
                 {url}
               </a>
             </p>
@@ -89,7 +90,7 @@ export default async function ProjectPage({
           <h2 className="text-2xl">Revisions</h2>
           <Link
             href={`/${slug}/deployments`}
-            className="text-sm text-ink-soft underline decoration-ink/30 hover:text-ink"
+            className="text-sm text-ink-soft underline decoration-rule hover:text-ink"
           >
             All deployments
           </Link>
@@ -112,7 +113,7 @@ export default async function ProjectPage({
       {deployments.length > 0 && (
         <section className="mt-10">
           <h2 className="text-2xl">Recent builds</h2>
-          <ul className="mt-4 divide-y divide-ink/15 border-t border-ink">
+          <ul className="mt-4 divide-y divide-rule border-t border-rule">
             {deployments.map((deployment) => (
               <li key={deployment.id} className="py-3">
                 <Link
@@ -160,6 +161,6 @@ export default async function ProjectPage({
           />
         </section>
       )}
-    </div>
+    </ConsolePage>
   );
 }

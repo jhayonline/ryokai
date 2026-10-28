@@ -1,3 +1,4 @@
+import { ConsolePage } from "@/components/console-page.tsx";
 import Link from "next/link";
 import { RepositoryPicker } from "@/components/repository-picker.tsx";
 import { availableRepositories, installations, installUrl } from "@/server/github/connect.ts";
@@ -33,9 +34,8 @@ export default async function ConnectPage({
 
   if (!configured) {
     return (
-      <div className="max-w-2xl">
-        <h1 className="text-3xl">Connect a repository</h1>
-        <div className="plate mt-8 bg-paper">
+      <ConsolePage title="Connect a repository" width="prose">
+        <div className="plate bg-paper">
           <div className="p-6">
             <h2 className="text-lg">GitHub is not set up on this deployment</h2>
             <p className="mt-3 text-base leading-relaxed text-ink-soft">
@@ -45,7 +45,7 @@ export default async function ConnectPage({
             </p>
           </div>
         </div>
-      </div>
+      </ConsolePage>
     );
   }
 
@@ -53,9 +53,8 @@ export default async function ConnectPage({
 
   if (connected.length === 0) {
     return (
-      <div className="max-w-2xl">
-        <h1 className="text-3xl">Connect a repository</h1>
-        <div className="plate mt-8 bg-paper">
+      <ConsolePage title="Connect a repository" width="prose">
+        <div className="plate bg-paper">
           <div className="p-6">
             <h2 className="text-lg">Install Ryokai on GitHub</h2>
             <p className="mt-3 max-w-[60ch] text-base leading-relaxed text-ink-soft">
@@ -64,22 +63,21 @@ export default async function ConnectPage({
             </p>
             <a
               href={link ?? "#"}
-              className="mt-6 inline-block border border-ink bg-ink px-5 py-2.5 text-base text-paper transition-colors hover:border-cedi hover:bg-cedi"
+              className="btn btn--solid mt-6 inline-block"
             >
               Install on GitHub
             </a>
           </div>
         </div>
-      </div>
+      </ConsolePage>
     );
   }
 
   const repositories = await availableRepositories(workspace.id, user.userId).catch(() => []);
 
   return (
-    <div className="max-w-3xl">
-      <h1 className="text-3xl">Connect a repository</h1>
-      <p className="mt-3 max-w-[62ch] text-base leading-relaxed text-ink-soft">
+    <ConsolePage title="Connect a repository" width="prose">
+      <p className="max-w-[62ch] text-base leading-relaxed text-ink-soft">
         Pick one and we will work out how it builds. You will see what we found before
         anything runs.
       </p>
@@ -97,15 +95,15 @@ export default async function ConnectPage({
 
       <p className="mt-8 text-sm text-ink-faint">
         Missing a repository?{" "}
-        <a href={link ?? "#"} className="text-ink underline decoration-ink/40">
+        <a href={link ?? "#"} className="text-ink underline decoration-rule">
           Adjust what Ryokai can see on GitHub
         </a>
         , or{" "}
-        <Link href={`/${slug}`} className="text-ink underline decoration-ink/40">
+        <Link href={`/${slug}`} className="text-ink underline decoration-rule">
           go back
         </Link>
         .
       </p>
-    </div>
+    </ConsolePage>
   );
 }

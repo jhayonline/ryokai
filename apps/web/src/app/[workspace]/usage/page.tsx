@@ -1,3 +1,4 @@
+import { ConsolePage } from "@/components/console-page.tsx";
 import { allows, requireWorkspace } from "@/server/page-auth.ts";
 import { cedis, priceList, usageSummary } from "@/server/usage.ts";
 
@@ -28,12 +29,11 @@ export default async function UsagePage({
 
   if (!allows(workspace, "billing.view")) {
     return (
-      <div className="max-w-3xl">
-        <h1 className="text-3xl">Usage</h1>
-        <p className="mt-3 text-base text-ink-soft">
+      <ConsolePage title="Usage" width="prose">
+        <p className="text-base text-ink-soft">
           Your role cannot see this workspace&rsquo;s usage.
         </p>
-      </div>
+      </ConsolePage>
     );
   }
 
@@ -47,9 +47,8 @@ export default async function UsagePage({
   const nothingYet = summary.monthToDateMicropesewas === 0n;
 
   return (
-    <div className="max-w-3xl">
-      <h1 className="text-3xl">Usage</h1>
-      <p className="mt-3 max-w-[62ch] text-base leading-relaxed text-ink-soft">
+    <ConsolePage title="Usage" meta={month} width="prose">
+      <p className="max-w-[62ch] text-base leading-relaxed text-ink-soft">
         What {month} has used so far, and what it would come to. Nothing is being charged:
         there is no wallet and no balance yet, and these figures exist so the price is
         known before the money is.
@@ -190,7 +189,7 @@ export default async function UsagePage({
           </tbody>
         </table>
       </section>
-    </div>
+    </ConsolePage>
   );
 }
 

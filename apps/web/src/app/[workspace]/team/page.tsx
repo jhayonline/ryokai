@@ -1,3 +1,4 @@
+import { ConsolePage } from "@/components/console-page.tsx";
 import { TeamList } from "@/components/team-list.tsx";
 import { allows, requireWorkspace } from "@/server/page-auth.ts";
 import { membersOf } from "@/server/workspaces.ts";
@@ -15,8 +16,7 @@ export default async function TeamPage({
   const members = await membersOf(workspace.id, user.userId);
 
   return (
-    <div className="max-w-3xl">
-      <h1 className="text-3xl">Team</h1>
+    <ConsolePage title="Team" width="prose">
       <p className="mt-3 max-w-[62ch] text-base leading-relaxed text-ink-soft">
         An observer reads. An engineer deploys and reads secret values. A maintainer runs
         the workspace. An owner also pays for it.
@@ -38,6 +38,6 @@ export default async function TeamPage({
           pending: member.acceptedAt === null,
         }))}
       />
-    </div>
+    </ConsolePage>
   );
 }

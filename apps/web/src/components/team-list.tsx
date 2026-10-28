@@ -99,7 +99,7 @@ export function TeamList({
             const busy = workingOn === member.id;
 
             return (
-              <tr key={member.id} className="border-b border-ink/15 align-top">
+              <tr key={member.id} className="border-b border-rule align-top">
                 <td className="py-3 pr-4">
                   <span className="block">{member.name}</span>
                   <span className="block text-sm text-ink-faint">{member.email}</span>
@@ -231,7 +231,7 @@ function InviteForm({ slug, grantable }: { slug: string; grantable: readonly Mem
           <button
             type="submit"
             disabled={busy}
-            className="mt-5 border border-ink bg-ink px-5 py-2.5 text-base text-paper transition-colors hover:border-cedi hover:bg-cedi disabled:border-ink-faint disabled:bg-ink-faint"
+            className="btn btn--solid mt-5 disabled:border-ink-faint disabled:bg-ink-faint"
           >
             {busy ? "Inviting…" : "Send invitation"}
           </button>

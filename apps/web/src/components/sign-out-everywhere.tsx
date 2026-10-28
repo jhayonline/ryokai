@@ -42,7 +42,7 @@ export function SignOutEverywhere() {
         <button
           type="button"
           onClick={() => setState("idle")}
-          className="text-base text-ink-soft underline decoration-ink/30 hover:text-ink"
+          className="text-base text-ink-soft underline decoration-rule hover:text-ink"
         >
           Keep me signed in
         </button>

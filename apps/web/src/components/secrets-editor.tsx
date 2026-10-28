@@ -204,7 +204,7 @@ export function SecretsEditor({
             type="button"
             disabled={busy}
             onClick={() => void save()}
-            className="border border-ink bg-ink px-5 py-2 text-base text-paper transition-colors hover:border-cedi hover:bg-cedi disabled:border-ink-faint disabled:bg-ink-faint"
+            className="btn btn--solid disabled:border-ink-faint disabled:bg-ink-faint"
           >
             {busy ? "Saving…" : "Save changes"}
           </button>

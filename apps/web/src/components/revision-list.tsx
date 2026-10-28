@@ -67,7 +67,7 @@ export function RevisionList({
         </p>
       )}
 
-      <ul className="divide-y divide-ink/15 border-t border-ink" data-figures>
+      <ul className="divide-y divide-rule border-t border-rule" data-figures>
         {revisions.map((revision) => (
           <li key={revision.id} className="flex flex-wrap items-baseline gap-x-6 gap-y-1 py-3">
             <span className="min-w-[7rem] text-base tabular-nums">
@@ -85,7 +85,7 @@ export function RevisionList({
                 type="button"
                 disabled={working !== null}
                 onClick={() => void rollBack(revision)}
-                className="text-base text-ink-soft underline decoration-ink/30 hover:text-ink disabled:text-ink-faint"
+                className="text-base text-ink-soft underline decoration-rule hover:text-ink disabled:text-ink-faint"
               >
                 {working === revision.id ? "Going back…" : "Roll back to this"}
               </button>

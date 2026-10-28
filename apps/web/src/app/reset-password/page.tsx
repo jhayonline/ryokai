@@ -17,7 +17,7 @@ export default async function ResetPasswordPage({
         intro="The reset link is missing its token. Open it again from the email, or ask for a new one."
       >
         <p className="mt-6 text-base">
-          <a href="/forgot-password" className="text-ink underline decoration-ink/40">
+          <a href="/forgot-password" className="text-ink underline decoration-rule">
             Request a new link
           </a>
         </p>

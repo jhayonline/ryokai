@@ -1,3 +1,4 @@
+import { ConsolePage } from "@/components/console-page.tsx";
 import Link from "next/link";
 import { DeploymentStatus } from "@/components/deployment-status.tsx";
 import { listDeployments } from "@/server/deployments.ts";
@@ -16,24 +17,22 @@ export default async function DeploymentsPage({
   const deployments = await listDeployments(workspace.id, user.userId, { limit: 50 });
 
   return (
-    <div>
-      <h1 className="text-3xl">Deployments</h1>
-
+    <ConsolePage title="Deployments" meta={`${deployments.length} recent`}>
       {deployments.length === 0 ? (
-        <p className="mt-6 max-w-[62ch] text-base leading-relaxed text-ink-soft">
+        <p className="max-w-[62ch] text-base leading-relaxed text-ink-soft">
           Nothing has been deployed yet. Connect a repository and the first build starts
           straight away.
         </p>
       ) : (
-        <ul className="mt-8 divide-y divide-ink/15 border-t border-ink">
+        <ul className="row-list">
           {deployments.map((deployment) => (
-            <li key={deployment.id} className="py-4">
+            <li key={deployment.id} className="bg-paper px-4 py-3.5">
               <Link
                 href={`/${slug}/deployments/${deployment.id}`}
-                className="flex flex-wrap items-baseline gap-x-6 gap-y-1 hover:text-cedi"
+                className="flex flex-wrap items-baseline gap-x-6 gap-y-1"
               >
                 <div className="min-w-[16rem] flex-1">
-                  <span className="block text-base">
+                  <span className="block text-[0.9375rem] font-semibold">
                     {deployment.projectSlug}
                     <span className="text-ink-faint"> / {deployment.environmentName}</span>
                   </span>
@@ -54,7 +53,7 @@ export default async function DeploymentsPage({
               </Link>
 
               {deployment.failureReason !== null && (
-                <p className="mt-1 max-w-[70ch] text-sm text-charge">
+                <p className="mt-1.5 max-w-[70ch] text-[0.8125rem] text-fail">
                   {deployment.failureReason}
                 </p>
               )}
@@ -62,6 +61,6 @@ export default async function DeploymentsPage({
           ))}
         </ul>
       )}
-    </div>
+    </ConsolePage>
   );
 }

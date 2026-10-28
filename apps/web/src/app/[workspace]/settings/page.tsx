@@ -1,3 +1,4 @@
+import { ConsolePage } from "@/components/console-page.tsx";
 import { RenameWorkspace } from "@/components/rename-workspace.tsx";
 import { SignOutEverywhere } from "@/components/sign-out-everywhere.tsx";
 import { allows, requireWorkspace } from "@/server/page-auth.ts";
@@ -13,8 +14,7 @@ export default async function SettingsPage({
   const { workspace, user } = await requireWorkspace(slug);
 
   return (
-    <div className="max-w-2xl">
-      <h1 className="text-3xl">Settings</h1>
+    <ConsolePage title="Settings" width="prose">
 
       <section className="mt-8">
         <h2 className="text-lg">Workspace</h2>
@@ -57,6 +57,6 @@ export default async function SettingsPage({
           <SignOutEverywhere />
         </div>
       </section>
-    </div>
+    </ConsolePage>
   );
 }

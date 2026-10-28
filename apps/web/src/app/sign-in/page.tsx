@@ -12,7 +12,7 @@ export default function SignInPage() {
       footer={
         <p>
           No account yet?{" "}
-          <Link href="/sign-up" className="text-ink underline decoration-ink/40 hover:decoration-cedi">
+          <Link href="/sign-up" className="text-ink underline decoration-rule hover:decoration-cedi">
             Create one
           </Link>
         </p>
