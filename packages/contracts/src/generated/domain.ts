@@ -451,8 +451,14 @@ export interface Deployment {
   /** One line, written for the developer rather than quoting an internal error. */
   failureReason: string | null;
   queuedAt: string;
+  /** When the builder claimed this attempt. */
   startedAt: string | null;
+  /** When the attempt reached live or failed, which is after the release step has waited for a readiness probe. */
   finishedAt: string | null;
+  /** When the build Job was created. */
+  buildStartedAt: string | null;
+  /** When the build Job stopped, successfully or not. Build minutes are metered on this window rather than on started_at to finished_at, so a customer is not charged build rates for the release step waiting. */
+  buildFinishedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }

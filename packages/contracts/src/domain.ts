@@ -464,8 +464,15 @@ export const contract: Contract = {
         nullable(text("failure_reason", "One line, written for the developer rather than quoting an internal error.")),
 
         timestamp("queued_at"),
-        nullable(timestamp("started_at")),
-        nullable(timestamp("finished_at")),
+        nullable(timestamp("started_at", "When the builder claimed this attempt.")),
+        nullable(timestamp("finished_at", "When the attempt reached live or failed, which is after the release step has waited for a readiness probe.")),
+        nullable(timestamp("build_started_at", "When the build Job was created.")),
+        nullable(
+          timestamp(
+            "build_finished_at",
+            "When the build Job stopped, successfully or not. Build minutes are metered on this window rather than on started_at to finished_at, so a customer is not charged build rates for the release step waiting.",
+          ),
+        ),
         ...timestamps(),
       ],
     },

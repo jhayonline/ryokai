@@ -892,8 +892,14 @@ pub struct Deployment {
     /// One line, written for the developer rather than quoting an internal error.
     pub failure_reason: Option<String>,
     pub queued_at: DateTime<Utc>,
+    /// When the builder claimed this attempt.
     pub started_at: Option<DateTime<Utc>>,
+    /// When the attempt reached live or failed, which is after the release step has waited for a readiness probe.
     pub finished_at: Option<DateTime<Utc>>,
+    /// When the build Job was created.
+    pub build_started_at: Option<DateTime<Utc>>,
+    /// When the build Job stopped, successfully or not. Build minutes are metered on this window rather than on started_at to finished_at, so a customer is not charged build rates for the release step waiting.
+    pub build_finished_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

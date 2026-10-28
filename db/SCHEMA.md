@@ -424,8 +424,10 @@ One attempt to make an environment run new code, and the thing a developer watch
 | `job_name` | `text` | yes | The Kubernetes Job running the build, so it can be found and cancelled. |
 | `failure_reason` | `text` | yes | One line, written for the developer rather than quoting an internal error. |
 | `queued_at` | `timestamptz` | no | — |
-| `started_at` | `timestamptz` | yes | — |
-| `finished_at` | `timestamptz` | yes | — |
+| `started_at` | `timestamptz` | yes | When the builder claimed this attempt. |
+| `finished_at` | `timestamptz` | yes | When the attempt reached live or failed, which is after the release step has waited for a readiness probe. |
+| `build_started_at` | `timestamptz` | yes | When the build Job was created. |
+| `build_finished_at` | `timestamptz` | yes | When the build Job stopped, successfully or not. Build minutes are metered on this window rather than on started_at to finished_at, so a customer is not charged build rates for the release step waiting. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
 
