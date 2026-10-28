@@ -204,17 +204,20 @@
   }
 
   .hero-secondary {
-    border: 1px solid color-mix(in oklab, var(--color-paper-bright) 45%, transparent);
-    color: var(--color-paper-bright);
+    border: 1px solid #dce8dd;
+    background: #08110c;
+    color: #f6faf4;
   }
 
   .hero-secondary:hover {
-    border-color: var(--color-paper-bright);
-    background: color-mix(in oklab, var(--color-paper-bright) 10%, transparent);
+    border-color: var(--color-gold);
+    background: #1a2a21;
   }
 
   .proof-rail {
     border-top: 1px solid color-mix(in oklab, var(--color-paper-bright) 25%, transparent);
+    background: #08110c;
+    padding: 0 0.9rem;
   }
 
   .proof-rail > div {
