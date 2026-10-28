@@ -2084,6 +2084,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryokai-meter"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "ryokai-shared",
+ "tokio",
+ "tokio-postgres",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "ryokai-relay"
 version = "0.1.0"
 dependencies = [
