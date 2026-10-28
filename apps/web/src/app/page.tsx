@@ -73,7 +73,7 @@ export default function Home() {
               </dl>
             </div>
 
-            <DeploymentField />
+            <ReleaseConsole />
           </div>
         </section>
 
@@ -288,20 +288,17 @@ export default function Home() {
   );
 }
 
-function DeploymentField() {
+function ReleaseConsole() {
   return (
-    <div className="deployment-field" aria-hidden="true">
-      <svg className="deployment-field__grid" viewBox="0 0 640 520" fill="none" preserveAspectRatio="none">
-        <path d="M0 102H640M0 206H640M0 310H640M0 414H640M128 0V520M256 0V520M384 0V520M512 0V520" />
-        <path className="deployment-field__route" d="M38 390C160 278 195 335 302 252C390 184 436 133 603 88" />
-        <path className="deployment-field__route deployment-field__route--quiet" d="M96 78C210 148 321 104 448 196C509 240 554 282 620 328" />
-      </svg>
-      <div className="field-node field-node--source"><span>GH</span><small>source</small></div>
-      <div className="field-node field-node--edge"><span>01</span><small>edge</small></div>
-      <div className="field-node field-node--accra"><span className="field-node__pulse" /><strong>Accra</strong><small>local region</small></div>
-      <div className="field-node field-node--wallet"><span>₵</span><small>wallet</small></div>
-      <p className="deployment-field__legend">RYOKAI / ACCRA-01 / ONLINE</p>
-    </div>
+    <aside className="release-console" aria-label="Example Ryokai release console">
+      <header><span className="release-console__dot" /> <span>ama-studio</span><small>production</small><b>Release ready</b></header>
+      <div className="release-console__body">
+        <p className="release-console__path">main · 8f3d2c1 · 42 seconds ago</p>
+        <div className="release-console__url"><span>↗</span><strong>ama-studio.vercel.app</strong><small>custom domain ready</small></div>
+        <dl><div><dt>Region</dt><dd>Accra</dd></div><div><dt>Runtime</dt><dd>Node 22</dd></div><div><dt>Compute</dt><dd>Micro</dd></div></dl>
+        <p className="release-console__note"><i /> HTTPS configured · release serving</p>
+      </div>
+    </aside>
   );
 }
 

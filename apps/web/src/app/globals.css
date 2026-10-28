@@ -308,6 +308,12 @@
     letter-spacing: 0.12em;
   }
 
+  .release-console { position: relative; z-index: 1; align-self: center; margin: 2rem 0 2rem 8%; border: 1px solid color-mix(in oklab, var(--color-paper-bright) 36%, transparent); background: var(--color-paper-bright); color: var(--color-ink); box-shadow: 12px 12px 0 color-mix(in oklab, var(--color-cedi) 52%, transparent); }
+  .release-console header { display: flex; align-items: center; gap: .55rem; border-bottom: 1px solid color-mix(in oklab, var(--color-ink) 16%, transparent); padding: .85rem 1rem; font-size: .78rem; } .release-console header small { color: var(--color-ink-faint); } .release-console header b { margin-left: auto; color: var(--color-cedi); font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; }
+  .release-console__dot { width: .6rem; height: .6rem; border-radius: 50%; background: var(--color-cedi); } .release-console__body { padding: 1.4rem; } .release-console__path { color: var(--color-ink-faint); font-family: ui-monospace, monospace; font-size: .68rem; }
+  .release-console__url { display: grid; grid-template-columns: auto 1fr; column-gap: .6rem; margin-top: 1.6rem; padding: 1rem; background: var(--color-ink); color: var(--color-paper-bright); } .release-console__url span { color: var(--color-gold); } .release-console__url strong { font-size: .9rem; } .release-console__url small { grid-column: 2; margin-top: .2rem; color: color-mix(in oklab, var(--color-paper-bright) 60%, transparent); font-size: .68rem; }
+  .release-console dl { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 1.3rem; } .release-console dl div + div { border-left: 1px solid color-mix(in oklab, var(--color-ink) 14%, transparent); padding-left: .7rem; } .release-console dt { color: var(--color-ink-faint); font-size: .65rem; letter-spacing: .08em; text-transform: uppercase; } .release-console dd { margin-top: .2rem; font-size: .8rem; font-weight: 700; } .release-console__note { margin-top: 1.3rem; border-top: 1px solid color-mix(in oklab, var(--color-ink) 14%, transparent); padding-top: .8rem; color: var(--color-ink-soft); font-size: .72rem; } .release-console__note i { display: inline-block; width: .5rem; height: .5rem; margin-right: .35rem; border-radius: 50%; background: var(--color-cedi); }
+
   .hero-caption { margin-top: -1px; }
 
   .text-link {

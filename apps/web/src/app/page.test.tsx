@@ -11,6 +11,8 @@ describe("public landing page", () => {
     expect(markup).toContain("Accra, Ghana");
     expect(markup).toContain("GitHub repository");
     expect(markup).toContain("Cedi wallet");
+    expect(markup).toContain("Release ready");
+    expect(markup).toContain("ama-studio.vercel.app");
     expect(markup).toContain("From commit to customer");
     expect(markup).toContain("Infrastructure that stays nearby");
     expect(markup).toContain("A wallet with a hard edge");
