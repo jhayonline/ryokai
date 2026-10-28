@@ -1976,6 +1976,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryokai-releaser"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "ryokai-shared",
+ "serde",
+ "tokio",
+ "tokio-postgres",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "ryokai-shared"
 version = "0.1.0"
 dependencies = [
