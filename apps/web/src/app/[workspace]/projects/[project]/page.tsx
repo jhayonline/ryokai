@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { DeployButton } from "@/components/deploy-button.tsx";
 import { DeploymentStatus } from "@/components/deployment-status.tsx";
 import { RevisionList } from "@/components/revision-list.tsx";
+import { RuntimeLog } from "@/components/runtime-log.tsx";
 import { SecretsEditor } from "@/components/secrets-editor.tsx";
 import { listDeployments, listRevisions, projectDetail } from "@/server/deployments.ts";
 import { listKeys } from "@/server/secrets.ts";
@@ -127,6 +128,16 @@ export default async function ProjectPage({
               </li>
             ))}
           </ul>
+        </section>
+      )}
+
+      {allows(workspace, "secret.read") && (
+        <section className="mt-10">
+          <h2 className="font-display text-2xl">Logs</h2>
+          <p className="mt-2 max-w-[62ch] text-base leading-relaxed text-ink-soft">
+            A live tail of every pod serving the current revision.
+          </p>
+          <RuntimeLog workspace={slug} environmentId={project.environmentId} />
         </section>
       )}
 
