@@ -66,8 +66,8 @@ jobs:
       - name: apply migrations
         run: bun run db:migrate
 
-      - name: build the controller
-        run: cargo build --manifest-path workers/Cargo.toml -p ryokai-conductor
+      - name: build the workers
+        run: cargo build --manifest-path workers/Cargo.toml
 
       # Includes Cilium and cert-manager. Nodes stay NotReady until Cilium is up,
       # which is expected with flannel disabled.
@@ -83,6 +83,19 @@ jobs:
 
       - name: a revision becomes a live url
         run: bun test deploy/cluster/tests/revision-to-url.test.ts
+
+      # Needs the buildpack builder in the cluster's registry, which is a 6GB
+      # transfer. Pushed here rather than pulled inside containerd, where it would be
+      # pulled again per node.
+      - name: stage the buildpack builder
+        run: |
+          docker pull -q paketobuildpacks/builder-jammy-full:latest
+          docker tag paketobuildpacks/builder-jammy-full:latest \
+            localhost:5050/paketo/builder:jammy-full
+          docker push -q localhost:5050/paketo/builder:jammy-full
+
+      - name: a repository becomes a live url
+        run: bun test deploy/cluster/tests/repository-to-url.test.ts
 
       - name: controller logs on failure
         if: failure()
