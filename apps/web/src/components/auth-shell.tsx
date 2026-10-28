@@ -18,13 +18,16 @@ export function AuthShell({
 }) {
   return (
     <div className="mx-auto flex min-h-screen max-w-md flex-col px-4 py-10 sm:py-16">
-      <Link href="/" className="font-display text-xl leading-none">
-        Ryokai
+      <Link href="/" className="brand-mark" aria-label="Ryokai home">
+        <span aria-hidden="true" className="brand-mark__glyph">
+          ★
+        </span>
+        <span>Ryokai</span>
       </Link>
 
-      <main className="plate mt-8 bg-paper-bright">
+      <main className="plate mt-8 bg-paper">
         <div className="p-6 sm:p-8">
-          <h1 className="font-display text-3xl leading-tight">{title}</h1>
+          <h1 className="text-[1.75rem]">{title}</h1>
 
           {intro !== undefined && (
             <p className="mt-3 text-base leading-relaxed text-ink-soft">{intro}</p>

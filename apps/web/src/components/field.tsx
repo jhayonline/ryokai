@@ -18,7 +18,7 @@ export function Field({ label, name, hint, problem, ...input }: FieldProps) {
 
   return (
     <div className="mt-5">
-      <label htmlFor={name} className="block text-base">
+      <label htmlFor={name} className="block text-[0.9375rem] font-medium">
         {label}
       </label>
 
@@ -34,8 +34,8 @@ export function Field({ label, name, hint, problem, ...input }: FieldProps) {
         name={name}
         aria-invalid={problem !== undefined}
         aria-describedby={describedBy}
-        className={`mt-2 w-full border bg-paper-bright px-3 py-2.5 text-base text-ink placeholder:text-ink-faint ${
-          problem === undefined ? "border-ink" : "border-charge"
+        className={`mt-2 w-full rounded-lg border bg-paper px-3.5 py-2.5 text-base text-ink transition-colors placeholder:text-ink-faint focus:outline-none focus-visible:border-cedi ${
+          problem === undefined ? "border-rule hover:border-ink-faint" : "border-charge"
         }`}
       />
 
@@ -53,7 +53,7 @@ export function Submit({ children, busy }: { children: string; busy: boolean }) 
     <button
       type="submit"
       disabled={busy}
-      className="mt-7 w-full border border-ink bg-ink py-3 text-base text-paper-bright transition-colors hover:border-cedi hover:bg-cedi disabled:border-ink-faint disabled:bg-ink-faint"
+      className="btn btn--solid mt-7 h-11 w-full disabled:border-ink-faint disabled:bg-ink-faint"
     >
       {busy ? "Working…" : children}
     </button>
@@ -65,7 +65,10 @@ export function FormProblem({ message }: { message: string | null }) {
   if (message === null) return null;
 
   return (
-    <p role="alert" className="mt-5 border-l-2 border-charge pl-3 text-base text-charge">
+    <p
+      role="alert"
+      className="mt-5 rounded-lg border border-charge/30 bg-charge-wash px-3.5 py-2.5 text-[0.9375rem] text-charge"
+    >
       {message}
     </p>
   );
