@@ -138,6 +138,7 @@
     position: relative;
     display: grid;
     align-items: stretch;
+    min-height: 43rem;
   }
 
   .eyebrow {
@@ -313,6 +314,7 @@
   }
 
   .release-console { position: relative; z-index: 1; align-self: center; margin: 2rem 0 2rem 8%; border: 1px solid color-mix(in oklab, var(--color-paper-bright) 36%, transparent); background: var(--color-paper-bright); color: var(--color-ink); box-shadow: 12px 12px 0 color-mix(in oklab, var(--color-cedi) 52%, transparent); }
+  .release-surface { position: absolute; z-index: 2; right: 0; bottom: 2rem; display: flex; align-items: center; gap: .65rem; border: 1px solid color-mix(in oklab, var(--color-paper-bright) 34%, transparent); background: color-mix(in oklab, var(--color-ink) 78%, transparent); padding: .7rem .85rem; color: var(--color-paper-bright); font-size: .68rem; letter-spacing: .08em; text-transform: uppercase; } .release-surface strong { color: var(--color-paper); font-size: .68rem; } .release-surface i { width: .45rem; height: .45rem; border-radius: 50%; background: var(--color-cedi); }
   .release-console header { display: flex; align-items: center; gap: .55rem; border-bottom: 1px solid color-mix(in oklab, var(--color-ink) 16%, transparent); padding: .85rem 1rem; font-size: .78rem; } .release-console header small { color: var(--color-ink-faint); } .release-console header b { margin-left: auto; color: var(--color-cedi); font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; }
   .release-console__dot { width: .6rem; height: .6rem; border-radius: 50%; background: var(--color-cedi); } .release-console__body { padding: 1.4rem; } .release-console__path { color: var(--color-ink-faint); font-family: ui-monospace, monospace; font-size: .68rem; }
   .release-console__url { display: grid; grid-template-columns: auto 1fr; column-gap: .6rem; margin-top: 1.6rem; padding: 1rem; background: var(--color-ink); color: var(--color-paper-bright); } .release-console__url span { color: var(--color-gold); } .release-console__url strong { font-size: .9rem; } .release-console__url small { grid-column: 2; margin-top: .2rem; color: color-mix(in oklab, var(--color-paper-bright) 60%, transparent); font-size: .68rem; }

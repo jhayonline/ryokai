@@ -73,7 +73,7 @@ export default function Home() {
               </dl>
             </div>
 
-            <ReleaseConsole />
+            <ReleaseSurface />
           </div>
         </section>
 
@@ -288,17 +288,11 @@ export default function Home() {
   );
 }
 
-function ReleaseConsole() {
+function ReleaseSurface() {
   return (
-    <aside className="release-console" aria-label="Example Ryokai release console">
-      <header><span className="release-console__dot" /> <span>ama-studio</span><small>production</small><b>Release ready</b></header>
-      <div className="release-console__body">
-        <p className="release-console__path">main · 8f3d2c1 · 42 seconds ago</p>
-        <div className="release-console__url"><span>↗</span><strong>ama-studio.vercel.app</strong><small>custom domain ready</small></div>
-        <dl><div><dt>Region</dt><dd>Accra</dd></div><div><dt>Runtime</dt><dd>Node 22</dd></div><div><dt>Compute</dt><dd>Micro</dd></div></dl>
-        <p className="release-console__note"><i /> HTTPS configured · release serving</p>
-      </div>
-    </aside>
+    <div className="release-surface" aria-label="Live release surface">
+      <span>Live release surface</span><strong>Accra · GH</strong><i />
+    </div>
   );
 }
 
