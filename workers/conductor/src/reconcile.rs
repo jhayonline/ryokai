@@ -222,6 +222,7 @@ impl Reconciler {
 
             let deleting = pod.metadata.deletion_timestamp.is_some();
             let phase = store::phase_of(&k8s_phase, ready, restarting, deleting);
+            let detail = container_detail(&status);
 
             if phase == "ready" {
                 any_ready = true;
@@ -241,6 +242,7 @@ impl Reconciler {
                     process_type,
                     phase: phase.to_owned(),
                     node_name: pod.spec.and_then(|spec| spec.node_name),
+                    detail,
                 })
                 .await?;
 
@@ -314,4 +316,40 @@ impl Reconciler {
 
         Ok(())
     }
+}
+
+/// What Kubernetes says about why a pod is where it is.
+///
+/// The waiting reason and message, or the exit of a container that stopped. Without
+/// this a deploy that will not go ready leaves a developer with a status and nothing
+/// to act on — and "CrashLoopBackOff: back-off 5m0s restarting failed container" is
+/// most of the answer most of the time.
+fn container_detail(status: &k8s_openapi::api::core::v1::PodStatus) -> Option<String> {
+    let containers = status.container_statuses.as_ref()?;
+
+    for container in containers {
+        let state = container.state.as_ref()?;
+
+        if let Some(waiting) = state.waiting.as_ref() {
+            let reason = waiting.reason.as_deref().unwrap_or("Waiting");
+            // Ignored: the ordinary state of a container that is simply starting, and
+            // recording it would overwrite a real reason with noise on the next pass.
+            if reason == "ContainerCreating" || reason == "PodInitializing" {
+                continue;
+            }
+            return Some(match waiting.message.as_deref() {
+                Some(message) => format!("{reason}: {message}"),
+                None => reason.to_owned(),
+            });
+        }
+
+        if let Some(terminated) = state.terminated.as_ref() {
+            if terminated.exit_code != 0 {
+                let reason = terminated.reason.as_deref().unwrap_or("Error");
+                return Some(format!("exited {} ({reason})", terminated.exit_code));
+            }
+        }
+    }
+
+    None
 }

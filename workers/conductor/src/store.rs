@@ -28,6 +28,8 @@ pub struct Observed {
     pub process_type: String,
     pub phase: String,
     pub node_name: Option<String>,
+    /// Why the pod is in this phase, when Kubernetes says.
+    pub detail: Option<String>,
 }
 
 impl Store {
@@ -172,15 +174,18 @@ impl Store {
             .execute(
                 "INSERT INTO replicas
                      (workspace_id, environment_id, revision_id, pod_uid, namespace,
-                      pod_name, process_type, phase, node_name, last_seen_at)
+                      pod_name, process_type, phase, node_name, last_seen_at, detail)
                  -- Cast via text: given `$7::process_type` Postgres infers the
                  -- parameter as the enum itself, and the driver refuses to send a
                  -- Rust String as one. Going through text makes the inference `text`
                  -- and the cast explicit.
-                 VALUES ($1, $2, $3, $4, $5, $6, $7::text::process_type, $8::text::replica_phase, $9, now())
+                 VALUES ($1, $2, $3, $4, $5, $6, $7::text::process_type, $8::text::replica_phase, $9, now(), $10)
                  ON CONFLICT (pod_uid) DO UPDATE SET
                      phase        = excluded.phase,
                      node_name    = excluded.node_name,
+                     -- Kept when the new observation has nothing to say, so the
+                     -- reason a pod failed survives the moment it stops reporting it.
+                     detail       = coalesce(excluded.detail, replicas.detail),
                      revision_id  = excluded.revision_id,
                      last_seen_at = now(),
                      stopped_at   = CASE
@@ -197,6 +202,7 @@ impl Store {
                     &observed.process_type,
                     &observed.phase,
                     &observed.node_name,
+                    &observed.detail,
                 ],
             )
             .await
