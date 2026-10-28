@@ -24,6 +24,13 @@ jobs:
       - name: verify generated output matches the contract
         run: bun run generate:check
 
+      # The same kind of check one layer over: redaction is implemented twice, in
+      # Rust for the build log and in VRL for the runtime log, and a pattern that
+      # drifts leaves the second path masking less than the first. Pure text
+      # comparison, so it belongs with the fast checks rather than the cluster suite.
+      - name: redaction patterns agree across both paths
+        run: bun test deploy/cluster/tests/redaction-parity.test.ts
+
   typescript:
     name: typescript
     runs-on: ubuntu-latest

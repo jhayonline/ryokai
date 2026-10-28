@@ -1,4 +1,5 @@
-# The cluster suite: Cilium enforcement, and a revision becoming a live URL.
+# The cluster suite: Cilium enforcement, a revision becoming a live URL, and the
+# log archive.
 #
 # A separate workflow from ci.yml on purpose. It builds a Kubernetes cluster from
 # nothing and takes minutes rather than seconds, so it must not sit in the way of the
@@ -97,9 +98,16 @@ jobs:
       - name: a repository becomes a live url
         run: bun test deploy/cluster/tests/repository-to-url.test.ts
 
+      # Last, because it is the slowest: the archive is batched on a one-minute timer
+      # and the test waits for a real flush rather than shortening it.
+      - name: a printed credential does not reach the archive
+        run: bun test deploy/cluster/tests/log-retention.test.ts
+
       - name: controller logs on failure
         if: failure()
         run: |
           .bin/kubectl --context k3d-ryokai get pods -A
           .bin/kubectl --context k3d-ryokai -n kube-system logs -l k8s-app=cilium --tail=50 || true
+          .bin/kubectl --context k3d-ryokai -n ryokai-logs logs -l app.kubernetes.io/name=log-collector --tail=50 || true
+          .bin/kubectl --context k3d-ryokai -n ryokai-system logs -l app.kubernetes.io/name=object-storage --tail=30 || true
           .bin/kubectl --context k3d-ryokai get events -A --sort-by=.lastTimestamp | tail -40 || true
