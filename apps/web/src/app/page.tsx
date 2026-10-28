@@ -38,12 +38,12 @@ export default function Home() {
       <main>
         <section className="hero-shell">
           <div className="hero-grid mx-auto max-w-6xl px-5 py-12 sm:px-8 sm:py-16 lg:min-h-[39rem] lg:py-20">
-            <div className="relative z-10 flex max-w-[39rem] flex-col justify-center">
+            <div className="hero-content relative z-10 flex max-w-[39rem] flex-col justify-center">
               <p className="eyebrow eyebrow--light">A calmer way to ship</p>
               <h1 className="hero-title mt-5">
                 Deploy from your repo. <em>Stay close</em> to your users.
               </h1>
-              <p className="mt-7 max-w-[37rem] text-lg leading-relaxed text-paper/75 sm:text-xl">
+              <p className="hero-lede mt-7 max-w-[37rem] text-lg leading-relaxed sm:text-xl">
                 Ryokai builds from GitHub, runs near your customers in Accra, and lets idle
                 apps sleep. You only pay for the minutes your compute actually works.
               </p>

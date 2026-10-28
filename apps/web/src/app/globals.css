@@ -141,6 +141,17 @@
     min-height: 43rem;
   }
 
+  .hero-content {
+    padding: 1.5rem;
+    background: color-mix(in oklab, var(--color-ink) 88%, transparent);
+    border-left: 1px solid color-mix(in oklab, var(--color-paper-bright) 35%, transparent);
+  }
+
+  .hero-lede {
+    color: var(--color-paper-bright);
+    text-shadow: 0 1px 1px color-mix(in oklab, var(--color-ink) 75%, transparent);
+  }
+
   .eyebrow {
     color: var(--color-cedi);
     font-size: 0.7rem;
