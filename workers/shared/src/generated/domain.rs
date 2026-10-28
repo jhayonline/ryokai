@@ -435,6 +435,81 @@ impl std::fmt::Display for ReplicaPhase {
     }
 }
 
+/// Something usage is counted against. Every rate in the price list prices exactly one of these, and every usage tick accrues exactly one. Values exist here before anything accrues them, because the price list is published to a customer before a deploy and must be complete.
+/// - `process_compute`: A replica running, per minute, priced by its size. Not charged while an environment is asleep, which is the whole point of the sleep.
+/// - `persistent_volume`: Attached storage, per GB-minute. Charged while an environment sleeps — the disclosure before deploy says so, because it is the surprise a prepaid customer would otherwise find on their own.
+/// - `managed_database`: A provisioned database, per minute by size. Charged while asleep: it is still holding the data.
+/// - `egress_bandwidth`: Bytes served to the internet, per GB.
+/// - `build_minutes`: A build Job running, per minute. Not attributable to a sleeping environment because a build is not an environment.
+/// - `reserved_capacity`: An always-warm replica floor, held whether or not a request arrives. Charged always, which is what the customer is buying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BillableResource {
+    ProcessCompute,
+    PersistentVolume,
+    ManagedDatabase,
+    EgressBandwidth,
+    BuildMinutes,
+    ReservedCapacity,
+}
+
+impl BillableResource {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ProcessCompute => "process_compute",
+            Self::PersistentVolume => "persistent_volume",
+            Self::ManagedDatabase => "managed_database",
+            Self::EgressBandwidth => "egress_bandwidth",
+            Self::BuildMinutes => "build_minutes",
+            Self::ReservedCapacity => "reserved_capacity",
+        }
+    }
+}
+
+impl std::fmt::Display for BillableResource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What kind of thing a usage tick's subject is. Needed because the uniqueness that makes accrual idempotent is on the subject, and the subject is not always an environment: two replicas of different sizes running in the same minute are two ticks, so the subject of compute is the replica.
+/// - `replica`: One pod. The subject of process compute.
+/// - `deployment`: One build attempt. The subject of build minutes.
+/// - `volume`: One persistent volume.
+/// - `datastore`: One managed database or cache.
+/// - `environment`: The environment itself, for anything measured in aggregate — egress is counted at the edge and cannot be attributed to a pod.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageSubject {
+    Replica,
+    Deployment,
+    Volume,
+    Datastore,
+    Environment,
+}
+
+impl UsageSubject {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Replica => "replica",
+            Self::Deployment => "deployment",
+            Self::Volume => "volume",
+            Self::Datastore => "datastore",
+            Self::Environment => "environment",
+        }
+    }
+}
+
+impl std::fmt::Display for UsageSubject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// The tenant. Owns the wallet, the team and the projects. Every tenant-scoped query is bounded by a workspace.
 ///
 /// Table: `workspaces`
@@ -876,3 +951,129 @@ impl AuditLogEntry {
     /// The Postgres table backing this entity.
     pub const TABLE: &'static str = "audit_log_entries";
 }
+
+/// One minute of one billable resource, append-only. Unique on (subject_id, resource, minute_start): a meter that restarts and re-reads a minute it already accrued writes nothing, which is the only idempotency property that matters here. No updated_at and no deletion — a tick is a fact about a minute that has already happened.
+///
+/// Table: `usage_ticks`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageTick {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub subject_kind: UsageSubject,
+    /// The replica, deployment, volume, datastore or environment this minute is counted against.
+    pub subject_id: Uuid,
+    /// Set whenever the usage belongs to one, which is everything except a build. Denormalised on purpose: every dashboard query groups by it, and joining through four tables to find it would make the one query a customer waits on the slowest.
+    pub environment_id: Option<Uuid>,
+    pub resource: BillableResource,
+    /// Truncated to the minute, UTC. Half-open: this tick covers [minute_start, minute_start + 1 minute).
+    pub minute_start: DateTime<Utc>,
+    /// How many units. One for a resource charged per minute; the GB count for storage.
+    #[serde(with = "crate::wire::bigint")]
+    pub quantity: i64,
+    /// What one unit is, copied from the rate. Present so a tick can be read without the price list that produced it.
+    pub unit: String,
+    /// The rate applied, captured at accrual rather than referenced. Rates change; history must not.
+    #[serde(with = "crate::wire::bigint")]
+    pub rate_micropesewas: i64,
+    /// quantity x rate. Stored rather than computed so a reprice cannot silently rewrite what a past minute cost.
+    #[serde(with = "crate::wire::bigint")]
+    pub amount_micropesewas: i64,
+    /// The resource shape the rate was chosen by: a process size for compute. Null when the resource has one rate.
+    pub shape: Option<String>,
+    /// When the meter wrote it, which is after the minute it describes.
+    pub created_at: DateTime<Utc>,
+}
+
+impl UsageTick {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "usage_ticks";
+}
+
+/// One published rate. Amounts are micropesewas; see `spec.ts` for why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rate {
+    pub resource: BillableResource,
+    pub shape: Option<&'static str>,
+    pub unit: &'static str,
+    pub micropesewas: i64,
+    /// False when the rate is published but nothing accrues it yet.
+    pub metered: bool,
+}
+
+/// The price list.
+///
+/// The same table the dashboard projects a cedi figure from, so the amount
+/// recorded on a tick and the amount shown to a customer cannot disagree.
+pub const RATES: [Rate; 10] = [
+    Rate {
+        resource: BillableResource::ProcessCompute,
+        shape: Some("nano"),
+        unit: "minute",
+        micropesewas: 69444,
+        metered: true,
+    },
+    Rate {
+        resource: BillableResource::ProcessCompute,
+        shape: Some("micro"),
+        unit: "minute",
+        micropesewas: 138889,
+        metered: true,
+    },
+    Rate {
+        resource: BillableResource::ProcessCompute,
+        shape: Some("small"),
+        unit: "minute",
+        micropesewas: 277778,
+        metered: true,
+    },
+    Rate {
+        resource: BillableResource::ProcessCompute,
+        shape: Some("medium"),
+        unit: "minute",
+        micropesewas: 555556,
+        metered: true,
+    },
+    Rate {
+        resource: BillableResource::ProcessCompute,
+        shape: Some("large"),
+        unit: "minute",
+        micropesewas: 1111111,
+        metered: true,
+    },
+    Rate {
+        resource: BillableResource::BuildMinutes,
+        shape: None,
+        unit: "minute",
+        micropesewas: 3000000,
+        metered: true,
+    },
+    Rate {
+        resource: BillableResource::PersistentVolume,
+        shape: None,
+        unit: "gb_minute",
+        micropesewas: 3472,
+        metered: false,
+    },
+    Rate {
+        resource: BillableResource::ManagedDatabase,
+        shape: Some("small"),
+        unit: "minute",
+        micropesewas: 277778,
+        metered: false,
+    },
+    Rate {
+        resource: BillableResource::EgressBandwidth,
+        shape: None,
+        unit: "gb",
+        micropesewas: 60000000,
+        metered: false,
+    },
+    Rate {
+        resource: BillableResource::ReservedCapacity,
+        shape: Some("small"),
+        unit: "minute",
+        micropesewas: 277778,
+        metered: false,
+    },
+];

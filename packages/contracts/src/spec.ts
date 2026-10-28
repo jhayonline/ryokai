@@ -55,9 +55,47 @@ export interface EnumDef {
   readonly values: readonly EnumValue[];
 }
 
+/**
+ * One published rate.
+ *
+ * Rates live in the contract rather than in a database table for the reason section 7
+ * gives: a tick carries the rate applied at the time of accrual, so history survives
+ * a reprice. That makes the current rate a property of the deployed code, and putting
+ * it here means the meter that accrues it and the dashboard that projects a cedi
+ * figure from it cannot disagree — a mismatch there is a product that lies about
+ * money.
+ *
+ * Amounts are **micropesewas**, a millionth of a pesewa. Not a flourish: a nano
+ * process costs 0.069 pesewas per minute, so an integer-pesewa rate at minute
+ * resolution would round every tick to zero and meter nothing. The wallet and the
+ * ledger stay in integer pesewas; the rounding happens once, when accrued usage is
+ * settled into a debit.
+ */
+export interface Price {
+  /** A `BillableResource` value. */
+  readonly resource: string;
+  /**
+   * The resource shape this rate applies to — a `ProcessSize` value for compute.
+   * Absent when the resource has a single rate.
+   */
+  readonly shape?: string;
+  /** What one unit is: a minute, a GB-minute, a GB. */
+  readonly unit: string;
+  readonly micropesewas: number;
+  /**
+   * False when the rate is published but nothing accrues it yet.
+   *
+   * Stated per rate rather than left to a reader to work out, so a dashboard can show
+   * a price list without implying the line is being counted.
+   */
+  readonly metered: boolean;
+  readonly doc?: string;
+}
+
 export interface Contract {
   readonly enums: readonly EnumDef[];
   readonly entities: readonly Entity[];
+  readonly prices: readonly Price[];
 }
 
 // --- field helpers -----------------------------------------------------------

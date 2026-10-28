@@ -154,6 +154,31 @@ Observed state of one pod, as the controller last saw it. Named for the platform
 | `unhealthy` | Running and failing its probe. |
 | `stopped` | Gone. Kept for the usage it accrued. |
 
+### `billable_resource`
+
+Something usage is counted against. Every rate in the price list prices exactly one of these, and every usage tick accrues exactly one. Values exist here before anything accrues them, because the price list is published to a customer before a deploy and must be complete.
+
+| Value | Meaning |
+| --- | --- |
+| `process_compute` | A replica running, per minute, priced by its size. Not charged while an environment is asleep, which is the whole point of the sleep. |
+| `persistent_volume` | Attached storage, per GB-minute. Charged while an environment sleeps — the disclosure before deploy says so, because it is the surprise a prepaid customer would otherwise find on their own. |
+| `managed_database` | A provisioned database, per minute by size. Charged while asleep: it is still holding the data. |
+| `egress_bandwidth` | Bytes served to the internet, per GB. |
+| `build_minutes` | A build Job running, per minute. Not attributable to a sleeping environment because a build is not an environment. |
+| `reserved_capacity` | An always-warm replica floor, held whether or not a request arrives. Charged always, which is what the customer is buying. |
+
+### `usage_subject`
+
+What kind of thing a usage tick's subject is. Needed because the uniqueness that makes accrual idempotent is on the subject, and the subject is not always an environment: two replicas of different sizes running in the same minute are two ticks, so the subject of compute is the replica.
+
+| Value | Meaning |
+| --- | --- |
+| `replica` | One pod. The subject of process compute. |
+| `deployment` | One build attempt. The subject of build minutes. |
+| `volume` | One persistent volume. |
+| `datastore` | One managed database or cache. |
+| `environment` | The environment itself, for anything measured in aggregate — egress is counted at the edge and cannot be attributed to a pod. |
+
 ## Tables
 
 ### `workspaces`
@@ -435,3 +460,40 @@ An immutable record of a privileged action. Append-only: no updated_at, no delet
 | `ip_address` | `text` | yes | — |
 | `user_agent` | `text` | yes | — |
 | `created_at` | `timestamptz` | no | — |
+
+### `usage_ticks`
+
+One minute of one billable resource, append-only. Unique on (subject_id, resource, minute_start): a meter that restarts and re-reads a minute it already accrued writes nothing, which is the only idempotency property that matters here. No updated_at and no deletion — a tick is a fact about a minute that has already happened.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `subject_kind` | `usage_subject` | no | — |
+| `subject_id` | `uuid` | no | The replica, deployment, volume, datastore or environment this minute is counted against. |
+| `environment_id` | `uuid` | yes | Set whenever the usage belongs to one, which is everything except a build. Denormalised on purpose: every dashboard query groups by it, and joining through four tables to find it would make the one query a customer waits on the slowest. |
+| `resource` | `billable_resource` | no | — |
+| `minute_start` | `timestamptz` | no | Truncated to the minute, UTC. Half-open: this tick covers [minute_start, minute_start + 1 minute). |
+| `quantity` | `bigint` | no | How many units. One for a resource charged per minute; the GB count for storage. |
+| `unit` | `text` | no | What one unit is, copied from the rate. Present so a tick can be read without the price list that produced it. |
+| `rate_micropesewas` | `bigint` | no | The rate applied, captured at accrual rather than referenced. Rates change; history must not. |
+| `amount_micropesewas` | `bigint` | no | quantity x rate. Stored rather than computed so a reprice cannot silently rewrite what a past minute cost. |
+| `shape` | `text` | yes | The resource shape the rate was chosen by: a process size for compute. Null when the resource has one rate. |
+| `created_at` | `timestamptz` | no | When the meter wrote it, which is after the minute it describes. |
+
+## Rates
+
+Published in the contract rather than a table, because a tick carries the rate applied at accrual and history must survive a reprice. Amounts are **micropesewas** — a millionth of a pesewa — since a nano process minute costs 0.069 pesewas and an integer-pesewa rate would round every tick to zero. The wallet stays in integer pesewas; rounding happens once, at settlement.
+
+| Resource | Shape | Unit | Micropesewas | Metered | Note |
+| --- | --- | --- | --- | --- | --- |
+| `process_compute` | `nano` | `minute` | 69,444 | yes | GHS 30.00 per 30-day month. |
+| `process_compute` | `micro` | `minute` | 138,889 | yes | GHS 60.00 per 30-day month. |
+| `process_compute` | `small` | `minute` | 277,778 | yes | GHS 120.00 per 30-day month. |
+| `process_compute` | `medium` | `minute` | 555,556 | yes | GHS 240.00 per 30-day month. |
+| `process_compute` | `large` | `minute` | 1,111,111 | yes | GHS 480.00 per 30-day month. |
+| `build_minutes` | — | `minute` | 3,000,000 | yes | GHS 0.03 per build minute. Builds run on larger capacity than they deploy to, which is why a build minute costs more than a large process minute. |
+| `persistent_volume` | — | `gb_minute` | 3,472 | not yet | GHS 1.50 per GB-month. Published because the pre-deploy disclosure has to say what keeps charging while an environment sleeps; nothing accrues it until volumes exist. |
+| `managed_database` | `small` | `minute` | 277,778 | not yet | Priced as the equivalent process size. Nothing accrues it until managed datastores exist. |
+| `egress_bandwidth` | — | `gb` | 60,000,000 | not yet | GHS 0.60 per GB. Counted at the edge, so it is attributed to an environment rather than a pod; nothing accrues it yet. |
+| `reserved_capacity` | `small` | `minute` | 277,778 | not yet | An always-warm floor costs the same as the process it keeps warm; the difference is that it is charged whether or not a request arrives. Nothing accrues it until sleep exists. |

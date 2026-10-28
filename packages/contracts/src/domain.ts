@@ -179,6 +179,31 @@ export const contract: Contract = {
         { value: "stopped", doc: "Gone. Kept for the usage it accrued." },
       ],
     },
+    {
+      name: "BillableResource",
+      pgName: "billable_resource",
+      doc: "Something usage is counted against. Every rate in the price list prices exactly one of these, and every usage tick accrues exactly one. Values exist here before anything accrues them, because the price list is published to a customer before a deploy and must be complete.",
+      values: [
+        { value: "process_compute", doc: "A replica running, per minute, priced by its size. Not charged while an environment is asleep, which is the whole point of the sleep." },
+        { value: "persistent_volume", doc: "Attached storage, per GB-minute. Charged while an environment sleeps — the disclosure before deploy says so, because it is the surprise a prepaid customer would otherwise find on their own." },
+        { value: "managed_database", doc: "A provisioned database, per minute by size. Charged while asleep: it is still holding the data." },
+        { value: "egress_bandwidth", doc: "Bytes served to the internet, per GB." },
+        { value: "build_minutes", doc: "A build Job running, per minute. Not attributable to a sleeping environment because a build is not an environment." },
+        { value: "reserved_capacity", doc: "An always-warm replica floor, held whether or not a request arrives. Charged always, which is what the customer is buying." },
+      ],
+    },
+    {
+      name: "UsageSubject",
+      pgName: "usage_subject",
+      doc: "What kind of thing a usage tick's subject is. Needed because the uniqueness that makes accrual idempotent is on the subject, and the subject is not always an environment: two replicas of different sizes running in the same minute are two ticks, so the subject of compute is the replica.",
+      values: [
+        { value: "replica", doc: "One pod. The subject of process compute." },
+        { value: "deployment", doc: "One build attempt. The subject of build minutes." },
+        { value: "volume", doc: "One persistent volume." },
+        { value: "datastore", doc: "One managed database or cache." },
+        { value: "environment", doc: "The environment itself, for anything measured in aggregate — egress is counted at the edge and cannot be attributed to a pod." },
+      ],
+    },
   ],
 
   entities: [
@@ -475,6 +500,83 @@ export const contract: Contract = {
         nullable(text("user_agent")),
         timestamp("created_at"),
       ],
+    },
+    {
+      name: "UsageTick",
+      table: "usage_ticks",
+      doc: "One minute of one billable resource, append-only. Unique on (subject_id, resource, minute_start): a meter that restarts and re-reads a minute it already accrued writes nothing, which is the only idempotency property that matters here. No updated_at and no deletion — a tick is a fact about a minute that has already happened.",
+      fields: [
+        uuid("id"),
+        uuid("workspace_id"),
+        enumRef("subject_kind", "UsageSubject"),
+        uuid("subject_id", "The replica, deployment, volume, datastore or environment this minute is counted against."),
+        nullable(uuid("environment_id", "Set whenever the usage belongs to one, which is everything except a build. Denormalised on purpose: every dashboard query groups by it, and joining through four tables to find it would make the one query a customer waits on the slowest.")),
+        enumRef("resource", "BillableResource"),
+        timestamp("minute_start", "Truncated to the minute, UTC. Half-open: this tick covers [minute_start, minute_start + 1 minute)."),
+        bigint("quantity", "How many units. One for a resource charged per minute; the GB count for storage."),
+        text("unit", "What one unit is, copied from the rate. Present so a tick can be read without the price list that produced it."),
+        bigint("rate_micropesewas", "The rate applied, captured at accrual rather than referenced. Rates change; history must not."),
+        bigint("amount_micropesewas", "quantity x rate. Stored rather than computed so a reprice cannot silently rewrite what a past minute cost."),
+        nullable(text("shape", "The resource shape the rate was chosen by: a process size for compute. Null when the resource has one rate.")),
+        timestamp("created_at", "When the meter wrote it, which is after the minute it describes."),
+      ],
+    },
+  ],
+
+  // Rates. See the `Price` doc in spec.ts for why these live here and why the unit is
+  // a micropesewa. Compute is anchored on a 30-day month — 43,200 minutes — and each
+  // size doubles, which is what makes the table checkable by eye.
+  prices: [
+    {
+      resource: "process_compute",
+      shape: "nano",
+      unit: "minute",
+      micropesewas: 69_444,
+      metered: true,
+      doc: "GHS 30.00 per 30-day month.",
+    },
+    { resource: "process_compute", shape: "micro", unit: "minute", micropesewas: 138_889, metered: true, doc: "GHS 60.00 per 30-day month." },
+    { resource: "process_compute", shape: "small", unit: "minute", micropesewas: 277_778, metered: true, doc: "GHS 120.00 per 30-day month." },
+    { resource: "process_compute", shape: "medium", unit: "minute", micropesewas: 555_556, metered: true, doc: "GHS 240.00 per 30-day month." },
+    { resource: "process_compute", shape: "large", unit: "minute", micropesewas: 1_111_111, metered: true, doc: "GHS 480.00 per 30-day month." },
+
+    {
+      resource: "build_minutes",
+      unit: "minute",
+      micropesewas: 3_000_000,
+      metered: true,
+      doc: "GHS 0.03 per build minute. Builds run on larger capacity than they deploy to, which is why a build minute costs more than a large process minute.",
+    },
+
+    {
+      resource: "persistent_volume",
+      unit: "gb_minute",
+      micropesewas: 3_472,
+      metered: false,
+      doc: "GHS 1.50 per GB-month. Published because the pre-deploy disclosure has to say what keeps charging while an environment sleeps; nothing accrues it until volumes exist.",
+    },
+    {
+      resource: "managed_database",
+      shape: "small",
+      unit: "minute",
+      micropesewas: 277_778,
+      metered: false,
+      doc: "Priced as the equivalent process size. Nothing accrues it until managed datastores exist.",
+    },
+    {
+      resource: "egress_bandwidth",
+      unit: "gb",
+      micropesewas: 60_000_000,
+      metered: false,
+      doc: "GHS 0.60 per GB. Counted at the edge, so it is attributed to an environment rather than a pod; nothing accrues it yet.",
+    },
+    {
+      resource: "reserved_capacity",
+      shape: "small",
+      unit: "minute",
+      micropesewas: 277_778,
+      metered: false,
+      doc: "An always-warm floor costs the same as the process it keeps warm; the difference is that it is charged whether or not a request arrives. Nothing accrues it until sleep exists.",
     },
   ],
 };

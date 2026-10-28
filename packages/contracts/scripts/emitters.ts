@@ -151,6 +151,35 @@ export function emitTypeScript(contract: Contract): string {
   out.push("export const TABLES = {");
   for (const entity of contract.entities) out.push(`  ${entity.name}: "${entity.table}",`);
   out.push("} as const;");
+
+  out.push("");
+  out.push("/** One published rate. Amounts are micropesewas; see spec.ts for why. */");
+  out.push("export interface Rate {");
+  out.push("  readonly resource: BillableResource;");
+  out.push("  readonly shape: string | null;");
+  out.push("  readonly unit: string;");
+  out.push("  readonly micropesewas: number;");
+  out.push("  /** False when the rate is published but nothing accrues it yet. */");
+  out.push("  readonly metered: boolean;");
+  out.push("  readonly note: string | null;");
+  out.push("}");
+  out.push("");
+  out.push("/**");
+  out.push(" * The price list.");
+  out.push(" *");
+  out.push(" * The same table the meter accrues against, so a cedi figure shown to a customer");
+  out.push(" * and the amount recorded on a tick come from one source and cannot disagree.");
+  out.push(" */");
+  out.push("export const RATES: readonly Rate[] = [");
+  for (const price of contract.prices) {
+    const shape = price.shape === undefined ? "null" : `"${price.shape}"`;
+    const note = price.doc === undefined ? "null" : JSON.stringify(price.doc);
+    out.push(
+      `  { resource: "${price.resource}", shape: ${shape}, unit: "${price.unit}",` +
+        ` micropesewas: ${price.micropesewas}, metered: ${String(price.metered)}, note: ${note} },`,
+    );
+  }
+  out.push("];");
   out.push("");
 
   return out.join("\n");
@@ -224,6 +253,32 @@ export function emitRust(contract: Contract): string {
   }
 
   out.push("");
+  out.push("/// One published rate. Amounts are micropesewas; see `spec.ts` for why.");
+  out.push("#[derive(Debug, Clone, Copy, PartialEq, Eq)]");
+  out.push("pub struct Rate {");
+  out.push("    pub resource: BillableResource,");
+  out.push("    pub shape: Option<&'static str>,");
+  out.push("    pub unit: &'static str,");
+  out.push("    pub micropesewas: i64,");
+  out.push("    /// False when the rate is published but nothing accrues it yet.");
+  out.push("    pub metered: bool,");
+  out.push("}");
+  out.push("");
+  out.push("/// The price list.");
+  out.push("///");
+  out.push("/// The same table the dashboard projects a cedi figure from, so the amount");
+  out.push("/// recorded on a tick and the amount shown to a customer cannot disagree.");
+  out.push(`pub const RATES: [Rate; ${contract.prices.length}] = [`);
+  for (const price of contract.prices) {
+    const shape = price.shape === undefined ? "None" : `Some("${price.shape}")`;
+    out.push(
+      `    Rate { resource: BillableResource::${pascal(price.resource)}, shape: ${shape},` +
+        ` unit: "${price.unit}", micropesewas: ${price.micropesewas}, metered: ${String(price.metered)} },`,
+    );
+  }
+  out.push("];");
+
+  out.push("");
   return out.join("\n");
 }
 
@@ -268,6 +323,23 @@ export function emitSchemaDoc(contract: Contract): string {
         `| \`${f.name}\` | \`${t}\` | ${f.optional === true ? "yes" : "no"} | ${f.doc ?? "—"} |`,
       );
     }
+  }
+
+  out.push("");
+  out.push("## Rates");
+  out.push("");
+  out.push(
+    "Published in the contract rather than a table, because a tick carries the rate applied at accrual and history must survive a reprice. Amounts are **micropesewas** — a millionth of a pesewa — since a nano process minute costs 0.069 pesewas and an integer-pesewa rate would round every tick to zero. The wallet stays in integer pesewas; rounding happens once, at settlement.",
+  );
+  out.push("");
+  out.push("| Resource | Shape | Unit | Micropesewas | Metered | Note |");
+  out.push("| --- | --- | --- | --- | --- | --- |");
+  for (const price of contract.prices) {
+    out.push(
+      `| \`${price.resource}\` | ${price.shape === undefined ? "—" : `\`${price.shape}\``} |` +
+        ` \`${price.unit}\` | ${price.micropesewas.toLocaleString("en-US")} |` +
+        ` ${price.metered ? "yes" : "not yet"} | ${price.doc ?? "—"} |`,
+    );
   }
 
   out.push("");
