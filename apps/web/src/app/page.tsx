@@ -42,7 +42,7 @@ export default function Home() {
             <div className="hero-content relative z-10 flex max-w-[39rem] flex-col justify-center">
               <p className="eyebrow eyebrow--light">A calmer way to ship</p>
               <h1 className="hero-title mt-5">
-                Deploy from your repo. <em>Stay close</em> to your users.
+                Ship close to your <em>users.</em>
               </h1>
               <p className="hero-lede mt-7 max-w-[37rem] text-lg leading-relaxed sm:text-xl">
                 Ryokai builds from GitHub, runs near your customers in Accra, and lets idle
