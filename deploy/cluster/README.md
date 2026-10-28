@@ -28,6 +28,9 @@ curl --resolve "$HOST:9443:127.0.0.1" --cacert /tmp/ryokai-ca.crt "https://$HOST
 | **k3s** (via k3d) | One binary, a control plane that fits in a few hundred MB, no managed-service bill |
 | **Cilium** | k3s ships flannel, which **accepts NetworkPolicy objects and enforces none of them**. The tenant boundary depends on enforcement, so the CNI is replaced before anything is built on it |
 | **Traefik** (k3s's own) | A real ingress controller, already there, and lighter than adding another |
+| **VictoriaMetrics** | Materially lighter than Prometheus at this size, same query language, and it scrapes directly rather than through a separate agent |
+| **Vector** | One DaemonSet reads every tenant container's log, redacts it, and writes it to object storage. Redaction happens here rather than on the way out, so the stored object never contained the secret |
+| **SeaweedFS** | S3, which is the interface every shipper and backup tool already has a sink for. MinIO is no longer anonymously pullable and Garage needs a cluster layout assigned before it serves a byte |
 | **cert-manager** | A local CA here, ACME DNS-01 on real infrastructure. Both sit behind a ClusterIssuer, so nothing that consumes certificates changes between them |
 | **CloudNativePG** | The same operator that will provision tenant databases, so a shared-to-dedicated move is a migration rather than a rebuild |
 | **Valkey** | Rate limit counters and the work streams the API hands the workers |
@@ -41,7 +44,7 @@ the API server. Tenant pods select the tenant pool, and platform workloads selec
 control-plane pool with the toleration that needs — so the separation holds in both
 directions, and the acceptance test asserts which node a tenant pod landed on.
 
-## Three things that each cost a cluster rebuild to find
+## Things that each cost a rebuild, or an afternoon, to find
 
 Recorded because none of them announce themselves.
 
@@ -65,17 +68,87 @@ docker exec k3d-ryokai-agent-0 \
   grep -o '"cni":{[^}]*}' /var/lib/rancher/k3s/agent/containerd/containerd.log | head -1
 ```
 
+**An `ipBlock` naming the API server's address does not grant egress to it.** Cilium
+gives the API server a reserved identity, and a CIDR rule never selects it — the
+policy is accepted, enforces nothing of what you meant, and the pod sits in a
+connect-timeout loop that reads as a broken API server. `toEntities: kube-apiserver`
+in a CiliumNetworkPolicy is the only thing that matches it, which is why
+`71-logs.yaml` carries one alongside its NetworkPolicy.
+
+**Vector does not interpolate `${VAR}` unless you ask it to.** It needs
+`--dangerously-allow-env-var-interpolation`, and without it the literal `${BUCKET}`
+is sent to the object store as a bucket name: every batch is rejected and dropped, and
+the only sign is an `InvalidAccessKeyId` three screens into the collector's log. The
+manifest writes the non-secrets out and passes credentials through the standard AWS
+variables instead.
+
+**Neither VictoriaMetrics nor vmalert re-reads its ConfigMap.** `bootstrap.sh metrics`
+restarts both for this reason. Miss the vmalert restart and a new rule is applied,
+reported as applied, and not loaded — which looks exactly like a rule that is
+correctly not firing.
+
+**`ufw` on the host blocks the worker scrapes.** With Docker integration enabled, a
+scrape from a pod to a worker on the host is dropped and the `ryokai-workers` targets
+read `0/3 up`. The cluster is fine; the firewall is doing its job. Nothing here
+changes it — allow the ports on the Docker bridge if you want those targets green
+locally.
+
 ## Tests
 
 ```sh
-bun test deploy/cluster/tests/network-policy.test.ts    # enforcement, both halves
-bun test deploy/cluster/tests/revision-to-url.test.ts   # a row becomes a live URL
+bun test deploy/cluster/tests/network-policy.test.ts     # enforcement, both halves
+bun test deploy/cluster/tests/revision-to-url.test.ts    # a row becomes a live URL
+bun test deploy/cluster/tests/repository-to-url.test.ts  # a commit becomes a live URL
+bun test deploy/cluster/tests/log-retention.test.ts      # a printed secret is not archived
+bun test deploy/cluster/tests/redaction-parity.test.ts   # no cluster needed
 ```
 
 The enforcement test is the one that cannot be skipped, and it asserts both halves:
 two namespaces are shown to reach each other **before** a policy exists, then
 default-deny is applied and the same probe is shown to fail. A deny-only test passes
 just as well on a cluster where nothing can reach anything.
+
+The retention test uses a **fresh environment id on every run**. The archive is keyed
+by environment and nothing deletes an object once written, so with a fixed id the test
+passed in seventeen seconds on the objects its previous run had written — green
+without the pipeline having done anything.
+
+## Looking at the metrics and the archive
+
+Neither is published on the host, so reach them with a forward:
+
+```sh
+.bin/kubectl --context k3d-ryokai -n ryokai-system port-forward svc/victoria-metrics 18428:8428 &
+.bin/kubectl --context k3d-ryokai -n ryokai-system port-forward svc/vmalert 18880:8880 &
+.bin/kubectl --context k3d-ryokai -n ryokai-system port-forward svc/object-storage 18333:8333 &
+
+curl -s 'http://127.0.0.1:18428/api/v1/query?query=up' | head -c 200
+curl -s http://127.0.0.1:18880/api/v1/alerts | head -c 400
+```
+
+Two things that look like faults and are not:
+
+- **instant queries read empty for the first half-minute.** The scrape interval is 30s
+  and VictoriaMetrics answers an instant query slightly behind now, so a query run
+  immediately after a deploy has nothing to answer from. Wait a scrape.
+- **Traefik's per-service metrics do not exist until that service has served a
+  request.** An environment nobody has visited has no request-rate series at all,
+  which is why the dashboard distinguishes an unreachable metrics store from an idle
+  application rather than printing zero for both.
+
+The archive is written by a credential that can only write. Reading it back needs the
+operator identity in `70-object-storage.yaml`:
+
+```sh
+bun -e '
+const s3 = new Bun.S3Client({
+  accessKeyId: "ryokai-operator", secretAccessKey: "ryokai-operator-secret",
+  bucket: "ryokai-logs", region: "accra", endpoint: "http://127.0.0.1:18333",
+});
+for (const o of (await s3.list({ prefix: "environment=" })).contents ?? []) {
+  console.log(o.key);
+}'
+```
 
 ## Running the controller against it
 

@@ -17,14 +17,14 @@ Kubernetes for the runtime, on infrastructure operated locally.
 
 ## Where it is
 
-**Phases 1 to 4 of 11 are complete.** `GitHub → pick a repository → live URL` works
+**Phases 1 to 5 of 11 are complete.** `GitHub → pick a repository → live URL` works
 end to end: a commit becomes a digest-pinned image, the image becomes a revision, and
 the revision becomes a running container on a TLS URL — with a rollback that runs no
-build and an automatic one when a revision will not start.
+build and an automatic one when a revision will not start. A developer can now watch
+that build live, tail the running application, and see why it is slow.
 
 What is missing from here on is the money and the sleeping: metering, the prepaid
-wallet, mobile money, spending limits, and scale-to-zero. Phase 5 is observability,
-and a free pilot can open after it.
+wallet, mobile money, spending limits, and scale-to-zero. A free pilot can open now.
 
 What works today:
 
@@ -41,6 +41,9 @@ What works today:
 | GitHub | App authentication, repository and branch listing, signed webhook receipt, push-to-deploy |
 | Release | Artifact → revision → serving, readiness-gated, with an automatic rollback when a revision will not start and a one-click one that runs no build |
 | Configuration | Encrypted environment variables, versioned per environment, read one at a time |
+| Logs | The build log and the running application streamed live over SSE, and every line retained for thirty days in object storage with secrets redacted in the pipeline |
+| Metrics | Request rate, p95 latency, error rate, CPU and memory against the size ceiling — from the proxy and the container runtime, with nothing asked of the application |
+| Alerts | A stalled worker, a backed-up build queue, releases not reaching readiness, and logs not reaching storage |
 
 Not there yet: metering, the wallet and mobile money, spending limits, scale-to-zero,
 and managed databases.
