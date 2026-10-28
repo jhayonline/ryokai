@@ -138,6 +138,7 @@ data:
               - WORKER_HOST:9102
               - WORKER_HOST:9103
               - WORKER_HOST:9104
+              - WORKER_HOST:9105
         relabel_configs:
           - source_labels: [__address__]
             target_label: worker
@@ -155,6 +156,10 @@ data:
             target_label: worker
             regex: .*:9104
             replacement: meter
+          - source_labels: [__address__]
+            target_label: worker
+            regex: .*:9105
+            replacement: treasury
 
 ---
 apiVersion: v1
@@ -247,6 +252,47 @@ data:
                 writing replica rows — usage is derived from those, so a stalled
                 reconcile loop shows up here as an idle platform rather than a broken
                 one.
+
+          # The one that must never fire. A wallet whose cached balance has parted
+          # company with the ledger it summarises cannot be explained to a customer,
+          # and the treasury deliberately does not correct it — rewriting one to match
+          # the other would destroy the evidence of which was wrong.
+          - alert: WalletBalanceDrift
+            expr: ryokai_treasury_drifted_wallets > 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "A wallet balance does not equal the sum of its ledger"
+              detail: >-
+                Stop settling and look before anything else. The treasury logs the
+                wallet, the two figures and the difference. Every balance shown to a
+                customer is suspect until this is zero.
+
+          - alert: TreasuryStalled
+            expr: time() - ryokai_treasury_last_pass_timestamp_seconds > 180
+            for: 3m
+            labels:
+              severity: critical
+            annotations:
+              summary: "The treasury has not completed a pass in over three minutes"
+              detail: >-
+                Nothing is being settled or credited. A customer who has just topped
+                up to get their application back is watching a balance that will not
+                move, and usage is accruing against a wallet nobody is debiting.
+
+          - alert: PaymentsBeingRejected
+            expr: sum(rate(ryokai_treasury_rejected_events_total[15m])) > 0
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Payment deliveries are arriving that credit nothing"
+              detail: >-
+                Unknown reference, wrong amount, or a failure reported by the
+                provider. A steady rate of these means either a provider
+                misconfiguration or somebody probing the webhook, and both are worth
+                looking at.
 
           - alert: BuildQueueBacked
             expr: ryokai_forge_queue_depth > 5

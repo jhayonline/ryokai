@@ -62,20 +62,29 @@ export default async function BillingPage({
   const spendable = available(wallet);
   const canManage = allows(workspace, "billing.manage");
 
+  // Which of the two reasons stopped it. Saying "the balance is empty" to somebody
+  // looking at ₵8.89 would read as a bug in the billing, which is the worst thing a
+  // billing page can look like.
+  const stoppedByLimit = wallet.suspended && budget?.triggeredAt != null;
+
   return (
     <ConsolePage
       title="Billing"
       meta={wallet.suspended ? "compute stopped" : undefined}
     >
       {wallet.suspended && (
-        <div className="mb-6 rounded-xl border border-charge/30 bg-charge-wash p-4">
+          <div className="mb-6 rounded-xl border border-charge/30 bg-charge-wash p-4">
           <p className="text-[0.9375rem] font-semibold text-charge">
-            Compute is stopped while the balance is empty
+            {stoppedByLimit
+              ? "Compute is stopped because you reached your spending limit"
+              : "Compute is stopped while the balance is empty"}
           </p>
           <p className="mt-1 max-w-[62ch] text-[0.9375rem] leading-relaxed text-ink-soft">
             Your disks, databases, environment variables and images are all still here.
-            Adding money starts everything again — nothing has been deleted, and nothing
-            will be for thirty days.
+            Nothing has been deleted, and nothing will be for thirty days.{" "}
+            {stoppedByLimit
+              ? "Raising the limit starts everything again."
+              : "Adding money starts everything again."}
           </p>
         </div>
       )}

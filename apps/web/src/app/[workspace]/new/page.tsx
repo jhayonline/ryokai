@@ -1,4 +1,6 @@
 import { ConsolePage } from "@/components/console-page.tsx";
+import { CostDisclosure } from "@/components/cost-disclosure.tsx";
+import { available, walletFor } from "@/server/wallet.ts";
 import Link from "next/link";
 import { RepositoryPicker } from "@/components/repository-picker.tsx";
 import { availableRepositories, installations, installUrl } from "@/server/github/connect.ts";
@@ -75,12 +77,23 @@ export default async function ConnectPage({
 
   const repositories = await availableRepositories(workspace.id, user.userId).catch(() => []);
 
+  // Shown before the first deploy rather than linked to. The sleeping-storage charge
+  // is the one thing a customer will otherwise discover from a balance.
+  const wallet = await walletFor(workspace.id, user.userId);
+
   return (
     <ConsolePage title="Connect a repository" width="prose">
       <p className="max-w-[62ch] text-base leading-relaxed text-ink-soft">
         Pick one and we will work out how it builds. You will see what we found before
         anything runs.
       </p>
+
+      <div className="mt-6">
+        <CostDisclosure
+          size="nano"
+          balancePesewas={wallet === null ? null : available(wallet)}
+        />
+      </div>
 
       <RepositoryPicker
         workspace={slug}
