@@ -38,7 +38,7 @@ export default async function ProjectPage({
     <div className="max-w-3xl">
       <div className="flex flex-wrap items-baseline justify-between gap-4">
         <div>
-          <h1 className="font-display text-3xl">{project.projectName}</h1>
+          <h1 className="text-3xl">{project.projectName}</h1>
           <p className="mt-1 text-sm text-ink-faint">
             {project.repositoryFullName ?? "no repository"} · {project.branch}
             {project.rootDirectory !== "" && ` · ${project.rootDirectory}`}
@@ -50,7 +50,7 @@ export default async function ProjectPage({
         )}
       </div>
 
-      <div className="plate mt-8 bg-paper-bright">
+      <div className="plate mt-8 bg-paper">
         <div className="p-6">
           <div className="flex flex-wrap items-baseline justify-between gap-4">
             <DeploymentStatus status={project.environmentStatus} />
@@ -80,13 +80,13 @@ export default async function ProjectPage({
       </div>
 
       <section className="mt-10">
-        <h2 className="font-display text-2xl">How it is doing</h2>
+        <h2 className="text-2xl">How it is doing</h2>
         <EnvironmentMetrics workspace={slug} environmentId={project.environmentId} />
       </section>
 
       <section className="mt-10">
         <div className="flex flex-wrap items-baseline justify-between gap-4">
-          <h2 className="font-display text-2xl">Revisions</h2>
+          <h2 className="text-2xl">Revisions</h2>
           <Link
             href={`/${slug}/deployments`}
             className="text-sm text-ink-soft underline decoration-ink/30 hover:text-ink"
@@ -111,7 +111,7 @@ export default async function ProjectPage({
 
       {deployments.length > 0 && (
         <section className="mt-10">
-          <h2 className="font-display text-2xl">Recent builds</h2>
+          <h2 className="text-2xl">Recent builds</h2>
           <ul className="mt-4 divide-y divide-ink/15 border-t border-ink">
             {deployments.map((deployment) => (
               <li key={deployment.id} className="py-3">
@@ -139,7 +139,7 @@ export default async function ProjectPage({
 
       {allows(workspace, "secret.read") && (
         <section className="mt-10">
-          <h2 className="font-display text-2xl">Logs</h2>
+          <h2 className="text-2xl">Logs</h2>
           <p className="mt-2 max-w-[62ch] text-base leading-relaxed text-ink-soft">
             A live tail of every pod serving the current revision.
           </p>
@@ -149,7 +149,7 @@ export default async function ProjectPage({
 
       {allows(workspace, "secret.list") && (
         <section className="mt-10">
-          <h2 className="font-display text-2xl">Environment variables</h2>
+          <h2 className="text-2xl">Environment variables</h2>
           <SecretsEditor
             workspace={slug}
             environmentId={project.environmentId}

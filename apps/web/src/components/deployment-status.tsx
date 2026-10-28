@@ -38,7 +38,7 @@ export function DeploymentStatus({
             : status === "live" || status === "releasing"
               ? "bg-cedi"
               : IN_FLIGHT.has(status)
-                ? "animate-pulse bg-gold"
+                ? "animate-pulse bg-charge"
                 : "bg-ink-faint"
         }`}
       />

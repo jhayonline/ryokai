@@ -17,11 +17,11 @@ export default async function ProjectsPage({
   return (
     <div>
       <div className="flex flex-wrap items-baseline justify-between gap-4">
-        <h1 className="font-display text-3xl">Projects</h1>
+        <h1 className="text-3xl">Projects</h1>
         {canCreate && projects.length > 0 && (
           <Link
             href={`/${slug}/new`}
-            className="border border-ink bg-ink px-4 py-2 text-base text-paper-bright transition-colors hover:border-cedi hover:bg-cedi"
+            className="border border-ink bg-ink px-4 py-2 text-base text-paper transition-colors hover:border-cedi hover:bg-cedi"
           >
             Connect a repository
           </Link>
@@ -29,7 +29,7 @@ export default async function ProjectsPage({
       </div>
 
       {projects.length === 0 ? (
-        <div className="plate mt-8 bg-paper-bright">
+        <div className="plate mt-8 bg-paper">
           <div className="p-6 sm:p-8">
             <h2 className="text-lg">Nothing here yet</h2>
             <p className="mt-3 max-w-[62ch] text-base leading-relaxed text-ink-soft">
@@ -39,7 +39,7 @@ export default async function ProjectsPage({
             {canCreate && (
               <Link
                 href={`/${slug}/new`}
-                className="mt-6 inline-block border border-ink bg-ink px-5 py-2.5 text-base text-paper-bright transition-colors hover:border-cedi hover:bg-cedi"
+                className="mt-6 inline-block border border-ink bg-ink px-5 py-2.5 text-base text-paper transition-colors hover:border-cedi hover:bg-cedi"
               >
                 Connect a repository
               </Link>

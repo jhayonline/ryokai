@@ -135,7 +135,7 @@ export function BuildLog({
 
   return (
     <div className="mt-4">
-      <div className="plate bg-paper-bright">
+      <div className="plate bg-paper">
         <div className="max-h-[32rem] overflow-y-auto p-4">
           <ol className="space-y-0.5">
             {lines.map((line) => (

@@ -16,7 +16,7 @@ export default async function TeamPage({
 
   return (
     <div className="max-w-3xl">
-      <h1 className="font-display text-3xl">Team</h1>
+      <h1 className="text-3xl">Team</h1>
       <p className="mt-3 max-w-[62ch] text-base leading-relaxed text-ink-soft">
         An observer reads. An engineer deploys and reads secret values. A maintainer runs
         the workspace. An owner also pays for it.

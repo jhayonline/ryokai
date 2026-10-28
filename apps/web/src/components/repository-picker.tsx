@@ -78,7 +78,7 @@ export function RepositoryPicker({
         value={filter}
         onChange={(event) => setFilter(event.target.value)}
         placeholder="owner/name"
-        className="mt-2 w-full max-w-sm border border-ink bg-paper-bright px-3 py-2.5 text-base placeholder:text-ink-faint"
+        className="mt-2 w-full max-w-sm border border-ink bg-paper px-3 py-2.5 text-base placeholder:text-ink-faint"
       />
 
       <ul className="mt-6 divide-y divide-ink/15 border-t border-ink">
@@ -99,7 +99,7 @@ export function RepositoryPicker({
               type="button"
               disabled={connecting !== null}
               onClick={() => void connect(repository)}
-              className="border border-ink px-4 py-2 text-base transition-colors hover:bg-ink hover:text-paper-bright disabled:border-ink/25 disabled:text-ink-faint"
+              className="border border-ink px-4 py-2 text-base transition-colors hover:bg-ink hover:text-paper disabled:border-ink/25 disabled:text-ink-faint"
             >
               {connecting === repository.repositoryId ? "Connecting…" : "Deploy this"}
             </button>

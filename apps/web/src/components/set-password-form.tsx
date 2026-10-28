@@ -60,7 +60,7 @@ export function SetPasswordForm({
         </p>
         <Link
           href="/sign-in"
-          className="mt-6 inline-block border border-ink bg-ink px-5 py-2.5 text-base text-paper-bright transition-colors hover:border-cedi hover:bg-cedi"
+          className="mt-6 inline-block border border-ink bg-ink px-5 py-2.5 text-base text-paper transition-colors hover:border-cedi hover:bg-cedi"
         >
           Sign in
         </Link>

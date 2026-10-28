@@ -33,7 +33,7 @@ export default async function DeploymentPage({
         All deployments
       </Link>
 
-      <h1 className="mt-3 font-display text-3xl">
+      <h1 className="mt-3 text-3xl">
         {deployment.projectSlug}
         <span className="text-ink-faint"> / {deployment.environmentName}</span>
       </h1>
@@ -78,7 +78,7 @@ export default async function DeploymentPage({
         <dt className="text-ink-soft">Detected</dt>
         <dd>
           {deployment.framework === "unknown" ? (
-            <span className="text-gold">nothing recognised</span>
+            <span className="text-charge">nothing recognised</span>
           ) : (
             <>
               {deployment.framework}
@@ -106,7 +106,7 @@ export default async function DeploymentPage({
         )}
       </dl>
 
-      <h2 className="mt-10 font-display text-2xl">Build log</h2>
+      <h2 className="mt-10 text-2xl">Build log</h2>
       <BuildLog
         workspace={slug}
         deploymentId={deploymentId}

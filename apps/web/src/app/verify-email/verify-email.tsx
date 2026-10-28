@@ -39,7 +39,7 @@ export function VerifyEmail({ token }: { token: string }) {
         </p>
         <Link
           href="/sign-in"
-          className="mt-6 inline-block border border-ink bg-ink px-5 py-2.5 text-base text-paper-bright transition-colors hover:border-cedi hover:bg-cedi"
+          className="mt-6 inline-block border border-ink bg-ink px-5 py-2.5 text-base text-paper transition-colors hover:border-cedi hover:bg-cedi"
         >
           Sign in
         </Link>
@@ -52,7 +52,7 @@ export function VerifyEmail({ token }: { token: string }) {
       <p className="text-base leading-relaxed">Your email address is verified.</p>
       <Link
         href="/dashboard"
-        className="mt-6 inline-block border border-ink bg-ink px-5 py-2.5 text-base text-paper-bright transition-colors hover:border-cedi hover:bg-cedi"
+        className="mt-6 inline-block border border-ink bg-ink px-5 py-2.5 text-base text-paper transition-colors hover:border-cedi hover:bg-cedi"
       >
         Go to your dashboard
       </Link>

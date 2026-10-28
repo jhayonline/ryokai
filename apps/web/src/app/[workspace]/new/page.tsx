@@ -34,8 +34,8 @@ export default async function ConnectPage({
   if (!configured) {
     return (
       <div className="max-w-2xl">
-        <h1 className="font-display text-3xl">Connect a repository</h1>
-        <div className="plate mt-8 bg-paper-bright">
+        <h1 className="text-3xl">Connect a repository</h1>
+        <div className="plate mt-8 bg-paper">
           <div className="p-6">
             <h2 className="text-lg">GitHub is not set up on this deployment</h2>
             <p className="mt-3 text-base leading-relaxed text-ink-soft">
@@ -54,8 +54,8 @@ export default async function ConnectPage({
   if (connected.length === 0) {
     return (
       <div className="max-w-2xl">
-        <h1 className="font-display text-3xl">Connect a repository</h1>
-        <div className="plate mt-8 bg-paper-bright">
+        <h1 className="text-3xl">Connect a repository</h1>
+        <div className="plate mt-8 bg-paper">
           <div className="p-6">
             <h2 className="text-lg">Install Ryokai on GitHub</h2>
             <p className="mt-3 max-w-[60ch] text-base leading-relaxed text-ink-soft">
@@ -64,7 +64,7 @@ export default async function ConnectPage({
             </p>
             <a
               href={link ?? "#"}
-              className="mt-6 inline-block border border-ink bg-ink px-5 py-2.5 text-base text-paper-bright transition-colors hover:border-cedi hover:bg-cedi"
+              className="mt-6 inline-block border border-ink bg-ink px-5 py-2.5 text-base text-paper transition-colors hover:border-cedi hover:bg-cedi"
             >
               Install on GitHub
             </a>
@@ -78,7 +78,7 @@ export default async function ConnectPage({
 
   return (
     <div className="max-w-3xl">
-      <h1 className="font-display text-3xl">Connect a repository</h1>
+      <h1 className="text-3xl">Connect a repository</h1>
       <p className="mt-3 max-w-[62ch] text-base leading-relaxed text-ink-soft">
         Pick one and we will work out how it builds. You will see what we found before
         anything runs.

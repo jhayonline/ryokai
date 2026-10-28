@@ -29,7 +29,7 @@ export default async function UsagePage({
   if (!allows(workspace, "billing.view")) {
     return (
       <div className="max-w-3xl">
-        <h1 className="font-display text-3xl">Usage</h1>
+        <h1 className="text-3xl">Usage</h1>
         <p className="mt-3 text-base text-ink-soft">
           Your role cannot see this workspace&rsquo;s usage.
         </p>
@@ -48,7 +48,7 @@ export default async function UsagePage({
 
   return (
     <div className="max-w-3xl">
-      <h1 className="font-display text-3xl">Usage</h1>
+      <h1 className="text-3xl">Usage</h1>
       <p className="mt-3 max-w-[62ch] text-base leading-relaxed text-ink-soft">
         What {month} has used so far, and what it would come to. Nothing is being charged:
         there is no wallet and no balance yet, and these figures exist so the price is
@@ -89,7 +89,7 @@ export default async function UsagePage({
       ) : (
         <>
           <section className="mt-10">
-            <h2 className="font-display text-xl">By resource</h2>
+            <h2 className="text-xl">By resource</h2>
             <table className="rule mt-4 w-full text-base">
               <thead>
                 <tr className="text-left text-sm text-ink-faint">
@@ -118,7 +118,7 @@ export default async function UsagePage({
           </section>
 
           <section className="mt-10">
-            <h2 className="font-display text-xl">By environment</h2>
+            <h2 className="text-xl">By environment</h2>
             <p className="mt-2 max-w-[62ch] text-base text-ink-soft">
               A deleted environment still appears for the usage it accrued this month, so
               these rows add up to the figure above.
@@ -157,7 +157,7 @@ export default async function UsagePage({
       )}
 
       <section className="mt-12">
-        <h2 className="font-display text-xl">Prices</h2>
+        <h2 className="text-xl">Prices</h2>
         <p className="mt-2 max-w-[62ch] text-base leading-relaxed text-ink-soft">
           Compute and databases are quoted per 30-day month, builds per minute, storage per
           GB-month. A minute is counted whenever a replica was running for any part of it,

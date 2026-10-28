@@ -95,17 +95,17 @@ export function RuntimeLog({
             setProblem(null);
             setWatching((on) => !on);
           }}
-          className="border border-ink px-4 py-2 text-base transition-colors hover:bg-ink hover:text-paper-bright"
+          className="border border-ink px-4 py-2 text-base transition-colors hover:bg-ink hover:text-paper"
         >
           {watching ? "Stop tailing" : "Tail the logs"}
         </button>
 
         {watching && <span className="text-sm text-cedi">live</span>}
-        {problem !== null && <span className="text-sm text-gold">{problem}</span>}
+        {problem !== null && <span className="text-sm text-charge">{problem}</span>}
       </div>
 
       {lines.length > 0 && (
-        <div className="plate mt-4 bg-paper-bright">
+        <div className="plate mt-4 bg-paper">
           <div className="max-h-[28rem] overflow-y-auto p-4">
             <ol className="space-y-0.5">
               {lines.map((line) => (

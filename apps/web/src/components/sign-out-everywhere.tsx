@@ -13,7 +13,7 @@ export function SignOutEverywhere() {
       <button
         type="button"
         onClick={() => setState("confirming")}
-        className="border border-ink px-5 py-2.5 text-base transition-colors hover:bg-ink hover:text-paper-bright"
+        className="border border-ink px-5 py-2.5 text-base transition-colors hover:bg-ink hover:text-paper"
       >
         Sign out everywhere
       </button>
@@ -21,7 +21,7 @@ export function SignOutEverywhere() {
   }
 
   return (
-    <div className="border-l-2 border-gold pl-4">
+    <div className="border-l-2 border-charge pl-4">
       <p className="max-w-[56ch] text-base leading-relaxed">
         This ends every session on every device, including this one. Use it if you think
         someone else has access.
@@ -35,7 +35,7 @@ export function SignOutEverywhere() {
             await post("/api/auth/sign-out", { everywhere: true });
             router.replace("/");
           }}
-          className="border border-charge bg-charge px-5 py-2.5 text-base text-paper-bright disabled:opacity-70"
+          className="border border-charge bg-charge px-5 py-2.5 text-base text-paper disabled:opacity-70"
         >
           {state === "working" ? "Signing out…" : "Sign out everywhere"}
         </button>

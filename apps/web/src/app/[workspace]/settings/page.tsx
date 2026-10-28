@@ -14,7 +14,7 @@ export default async function SettingsPage({
 
   return (
     <div className="max-w-2xl">
-      <h1 className="font-display text-3xl">Settings</h1>
+      <h1 className="text-3xl">Settings</h1>
 
       <section className="mt-8">
         <h2 className="text-lg">Workspace</h2>
@@ -49,7 +49,7 @@ export default async function SettingsPage({
           <dt className="text-ink-soft">Email</dt>
           <dd>
             {user.email}
-            {!user.emailVerified && <span className="ml-2 text-sm text-gold">unverified</span>}
+            {!user.emailVerified && <span className="ml-2 text-sm text-charge">unverified</span>}
           </dd>
         </dl>
 

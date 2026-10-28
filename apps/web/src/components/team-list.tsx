@@ -104,7 +104,7 @@ export function TeamList({
                   <span className="block">{member.name}</span>
                   <span className="block text-sm text-ink-faint">{member.email}</span>
                   {member.pending && (
-                    <span className="mt-1 block text-sm text-gold">
+                    <span className="mt-1 block text-sm text-charge">
                       Invited. No access until they set a password.
                     </span>
                   )}
@@ -119,7 +119,7 @@ export function TeamList({
                       onChange={(event) => {
                         void changeRole(member, event.target.value as MemberRole);
                       }}
-                      className="border border-ink bg-paper-bright px-2 py-1.5 text-base"
+                      className="border border-ink bg-paper px-2 py-1.5 text-base"
                     >
                       {grantable.map((role) => (
                         <option key={role} value={role}>
@@ -189,7 +189,7 @@ function InviteForm({ slug, grantable }: { slug: string; grantable: readonly Mem
   }
 
   return (
-    <form onSubmit={onSubmit} noValidate className="plate mt-10 bg-paper-bright">
+    <form onSubmit={onSubmit} noValidate className="plate mt-10 bg-paper">
       <div className="p-6">
         <h2 className="text-lg">Invite someone</h2>
         <p className="mt-2 max-w-[56ch] text-base leading-relaxed text-ink-soft">
@@ -218,7 +218,7 @@ function InviteForm({ slug, grantable }: { slug: string; grantable: readonly Mem
               id="role"
               name="role"
               defaultValue="engineer"
-              className="mt-2 border border-ink bg-paper-bright px-3 py-2.5 text-base"
+              className="mt-2 border border-ink bg-paper px-3 py-2.5 text-base"
             >
               {grantable.map((role) => (
                 <option key={role} value={role}>
@@ -231,7 +231,7 @@ function InviteForm({ slug, grantable }: { slug: string; grantable: readonly Mem
           <button
             type="submit"
             disabled={busy}
-            className="mt-5 border border-ink bg-ink px-5 py-2.5 text-base text-paper-bright transition-colors hover:border-cedi hover:bg-cedi disabled:border-ink-faint disabled:bg-ink-faint"
+            className="mt-5 border border-ink bg-ink px-5 py-2.5 text-base text-paper transition-colors hover:border-cedi hover:bg-cedi disabled:border-ink-faint disabled:bg-ink-faint"
           >
             {busy ? "Inviting…" : "Send invitation"}
           </button>

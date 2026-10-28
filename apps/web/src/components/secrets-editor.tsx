@@ -131,7 +131,7 @@ export function SecretsEditor({
                     ),
                   )
                 }
-                className={`w-full border bg-paper-bright px-3 py-2 text-base ${
+                className={`w-full border bg-paper px-3 py-2 text-base ${
                   problems[row.name] === undefined ? "border-ink" : "border-charge"
                 }`}
               />
@@ -164,7 +164,7 @@ export function SecretsEditor({
                       ),
                     )
                   }
-                  className="w-full border border-ink bg-paper-bright px-3 py-2 text-base"
+                  className="w-full border border-ink bg-paper px-3 py-2 text-base"
                 />
               )}
             </div>
@@ -195,7 +195,7 @@ export function SecretsEditor({
               ]);
               setNextId((id) => id + 1);
             }}
-            className="border border-ink px-4 py-2 text-base transition-colors hover:bg-ink hover:text-paper-bright"
+            className="border border-ink px-4 py-2 text-base transition-colors hover:bg-ink hover:text-paper"
           >
             Add a variable
           </button>
@@ -204,7 +204,7 @@ export function SecretsEditor({
             type="button"
             disabled={busy}
             onClick={() => void save()}
-            className="border border-ink bg-ink px-5 py-2 text-base text-paper-bright transition-colors hover:border-cedi hover:bg-cedi disabled:border-ink-faint disabled:bg-ink-faint"
+            className="border border-ink bg-ink px-5 py-2 text-base text-paper transition-colors hover:border-cedi hover:bg-cedi disabled:border-ink-faint disabled:bg-ink-faint"
           >
             {busy ? "Saving…" : "Save changes"}
           </button>

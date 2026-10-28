@@ -48,7 +48,7 @@ export function RenameWorkspace({ slug, name }: { slug: string; name: string }) 
         <button
           type="submit"
           disabled={busy}
-          className="border border-ink bg-ink px-5 py-2.5 text-base text-paper-bright transition-colors hover:border-cedi hover:bg-cedi disabled:border-ink-faint disabled:bg-ink-faint"
+          className="border border-ink bg-ink px-5 py-2.5 text-base text-paper transition-colors hover:border-cedi hover:bg-cedi disabled:border-ink-faint disabled:bg-ink-faint"
         >
           {busy ? "Saving…" : "Save changes"}
         </button>

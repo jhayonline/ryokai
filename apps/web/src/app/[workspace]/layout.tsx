@@ -17,10 +17,13 @@ export default async function WorkspaceLayout({
 
   return (
     <div className="min-h-screen">
-      <header className="border-b border-ink">
+      <header className="site-masthead">
         <div className="mx-auto flex max-w-5xl flex-wrap items-baseline gap-x-6 gap-y-2 px-4 py-5 sm:px-8">
-          <Link href={`/${slug}`} className="font-display text-xl leading-none">
-            Ryokai
+          <Link href={`/${slug}`} className="brand-mark" aria-label="Ryokai home">
+            <span aria-hidden="true" className="brand-mark__glyph">
+              ★
+            </span>
+            <span>Ryokai</span>
           </Link>
           <span className="text-base text-ink-soft">{workspace.name}</span>
           <span className="text-sm text-ink-faint">{workspace.role}</span>
@@ -42,7 +45,7 @@ export default async function WorkspaceLayout({
       </header>
 
       {!user.emailVerified && (
-        <div className="border-b border-gold/60 bg-gold/10">
+        <div className="border-b border-charge/60 bg-charge/10">
           <div className="mx-auto flex max-w-5xl flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-3 text-base sm:px-8">
             <p>
               Verify <span className="text-ink-soft">{user.email}</span> to keep your account
