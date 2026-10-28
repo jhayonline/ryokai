@@ -143,7 +143,7 @@ export function BuildLog({
                 key={line.sequence}
                 className={`whitespace-pre-wrap break-words text-sm leading-relaxed ${
                   line.stream === "platform"
-                    ? "text-plate"
+                    ? "text-work"
                     : line.stream === "stderr"
                       ? "text-charge"
                       : "text-ink"

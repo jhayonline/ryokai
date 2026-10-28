@@ -6,14 +6,21 @@
  * whether they are the same thing.
  */
 
+/**
+ * One ink per outcome.
+ *
+ * Failure is red and work-in-progress is blue, neither of them the amber this design
+ * reserves for money still being charged — a failed build and a storage charge must
+ * not look like the same kind of event.
+ */
 const COLOUR: Record<string, string> = {
   queued: "text-ink-faint",
-  detecting: "text-plate",
-  building: "text-plate",
-  publishing: "text-plate",
-  releasing: "text-plate",
+  detecting: "text-work",
+  building: "text-work",
+  publishing: "text-work",
+  releasing: "text-work",
   live: "text-cedi",
-  failed: "text-charge",
+  failed: "text-fail",
   cancelled: "text-ink-faint",
 };
 
@@ -34,15 +41,15 @@ export function DeploymentStatus({
         aria-hidden="true"
         className={`inline-block h-2 w-2 translate-y-[-1px] rounded-full ${
           status === "failed"
-            ? "bg-charge"
-            : status === "live" || status === "releasing"
+            ? "bg-fail"
+            : status === "live"
               ? "bg-cedi"
               : IN_FLIGHT.has(status)
-                ? "animate-pulse bg-charge"
+                ? "animate-pulse bg-work"
                 : "bg-ink-faint"
         }`}
       />
-      <span className={`text-base ${colour}`}>{status}</span>
+      <span className={`text-[0.9375rem] ${colour}`}>{status}</span>
       {framework !== null && framework !== undefined && framework !== "unknown" && (
         <span className="text-sm text-ink-faint">{framework}</span>
       )}

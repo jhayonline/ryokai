@@ -35,9 +35,19 @@
   --color-cedi-bright: #11875a;
   --color-cedi-wash: #effaf4;
 
-  /* Charging while asleep. Rationed to exactly that meaning. */
+  /* Charging while asleep. Rationed to exactly that meaning, which is why failure and
+   * work-in-progress below have inks of their own rather than borrowing this one. */
   --color-charge: #9a5b0a;
   --color-charge-wash: #fdf6ec;
+
+  /* Something broke. A printing red, far enough from the amber that a failed build
+   * and a storage charge are never mistaken for each other at a glance. */
+  --color-fail: #b4231f;
+  --color-fail-wash: #fdf1f0;
+
+  /* Something is happening. The engraved-plate blue: present, unalarming, and the
+   * only cool ink on the page, so in-flight reads as neither good nor bad. */
+  --color-work: #3a4a6b;
 
   --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-jetbrains), ui-monospace, "SF Mono", monospace;
@@ -533,6 +543,277 @@
   .field > * {
     position: relative;
     z-index: 1;
+  }
+
+  /* --- the console ---------------------------------------------------------
+   *
+   * The workspace is somewhere people stay, so it gets a frame rather than a page:
+   * navigation down the side where it does not scroll away, and one column of work
+   * beside it. The marketing lattice is deliberately absent here — out there the
+   * rules are the composition, in here they would be noise behind a list someone is
+   * trying to read.
+   */
+  /* minmax(0, 1fr) rather than 1fr: a grid column's default minimum is its content,
+   * so the horizontally scrolling navigation rail stretched the whole column past the
+   * viewport and took the page's right edge with it. */
+  .console {
+    display: grid;
+    min-height: 100vh;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  @media (min-width: 64rem) {
+    .console {
+      grid-template-columns: 15.5rem minmax(0, 1fr);
+    }
+  }
+
+  .console__side {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 1rem;
+    padding: 0.875rem;
+    border-bottom: 1px solid var(--color-rule);
+    background: var(--color-paper-sunk);
+  }
+
+  @media (min-width: 64rem) {
+    .console__side {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      border-bottom: 0;
+      border-right: 1px solid var(--color-rule);
+    }
+  }
+
+  /* Below the sidebar breakpoint it folds into a header and a rail. Stacked, the five
+   * navigation items pushed the first project three hundred pixels down a phone
+   * screen, which is most of the screen spent on where you are rather than on what
+   * you came for. */
+  @media (max-width: 63.99rem) {
+    .console__side {
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 0.75rem;
+    }
+
+    .console__side .brand-mark {
+      padding: 0;
+    }
+
+  }
+
+  .console__main {
+    min-width: 0;
+    background: var(--color-paper);
+  }
+
+  /* The bar that names where you are. Sticky, because the actions in it apply to what
+   * is below and following a list down the page should not take them away. */
+  .console__bar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem;
+    padding: 1rem 1.25rem;
+    border-bottom: 1px solid var(--color-rule);
+    background: color-mix(in oklab, var(--color-paper) 88%, transparent);
+    backdrop-filter: saturate(1.4) blur(10px);
+  }
+
+  @media (min-width: 48rem) {
+    .console__bar {
+      padding-inline: 2rem;
+    }
+  }
+
+  .console__body {
+    padding: 1.5rem 1.25rem 4rem;
+  }
+
+  @media (min-width: 48rem) {
+    .console__body {
+      padding: 2rem 2rem 5rem;
+    }
+  }
+
+  /* --- switcher ------------------------------------------------------------- */
+  .switcher {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    padding: 0.5rem;
+    border-radius: 0.625rem;
+    border: 1px solid transparent;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease;
+  }
+
+  .switcher:not(.switcher--static):hover {
+    background: var(--color-paper);
+    border-color: var(--color-rule);
+  }
+
+  .switcher__glyph {
+    display: grid;
+    width: 1.75rem;
+    height: 1.75rem;
+    flex: none;
+    place-items: center;
+    border-radius: 0.5rem;
+    background: var(--color-ink);
+    color: var(--color-paper);
+    font-size: 0.8125rem;
+    font-weight: 700;
+  }
+
+  .switcher__menu {
+    position: absolute;
+    top: calc(100% + 0.35rem);
+    left: 0;
+    right: 0;
+    z-index: 30;
+    padding: 0.25rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.625rem;
+    background: var(--color-paper);
+    box-shadow: 0 10px 30px -12px rgb(13 15 20 / 0.18);
+  }
+
+  .switcher__option {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.4rem 0.45rem;
+    border-radius: 0.45rem;
+    font-size: 0.9375rem;
+    color: var(--color-ink);
+  }
+
+  .switcher__option:hover {
+    background: var(--color-paper-sunk);
+  }
+
+  /* --- side navigation ------------------------------------------------------ */
+  .side-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .side-nav__item {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.5rem 0.625rem;
+    border-radius: 0.5rem;
+    font-size: 0.9375rem;
+    color: var(--color-ink-soft);
+    transition:
+      background-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .side-nav__item:hover {
+    background: var(--color-paper);
+    color: var(--color-ink);
+  }
+
+  .side-nav__item[aria-current="page"] {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px var(--color-rule);
+  }
+
+  /* Written after the rules above rather than beside the rest of the mobile block,
+   * because at equal specificity the later declaration wins — placed earlier, this
+   * was overridden by the column layout and did nothing at all. */
+  @media (max-width: 63.99rem) {
+    .side-nav {
+      flex-direction: row;
+      width: 100%;
+      gap: 0.25rem;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding-bottom: 0.125rem;
+    }
+
+    .side-nav::-webkit-scrollbar {
+      display: none;
+    }
+
+    .side-nav__item {
+      white-space: nowrap;
+    }
+  }
+
+  /* --- a row in a list of things ------------------------------------------- */
+  .row-list {
+    border: 1px solid var(--color-rule);
+    border-radius: 0.75rem;
+    overflow: hidden;
+  }
+
+  .row-list > * + * {
+    border-top: 1px solid var(--color-rule);
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.875rem 1rem;
+    background: var(--color-paper);
+    transition: background-color 140ms ease;
+  }
+
+  .row:hover {
+    background: var(--color-paper-sunk);
+  }
+
+  /* The project's mark. An initial rather than a screenshot: a thumbnail of a page
+   * that has never deployed is a grey rectangle pretending to be information. */
+  .row__glyph {
+    display: grid;
+    width: 2.25rem;
+    height: 2.25rem;
+    flex: none;
+    place-items: center;
+    border-radius: 0.5rem;
+    border: 1px solid var(--color-rule);
+    background: var(--color-paper-sunk);
+    font-size: 0.9375rem;
+    font-weight: 700;
+    color: var(--color-ink-soft);
+  }
+
+  /* --- toolbar controls ----------------------------------------------------- */
+  .control {
+    height: 2.25rem;
+    padding-inline: 0.75rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.5rem;
+    background: var(--color-paper);
+    font-size: 0.9375rem;
+    color: var(--color-ink);
+    transition: border-color 140ms ease;
+  }
+
+  .control:hover {
+    border-color: var(--color-ink-faint);
+  }
+
+  .control::placeholder {
+    color: var(--color-ink-faint);
   }
 
   /* --- surfaces carried over by the dashboard ------------------------------ */
