@@ -469,6 +469,13 @@ describe("usage", () => {
   // record — which is itself the point, and is asserted in db/tests.
   const OTHER_SLUG = `e2e-other-${suffix}`;
 
+  // Removed here rather than at the end of the test that creates it, so a failing
+  // assertion does not leave a workspace and its usage behind — which is exactly what
+  // happened the first time this block ran.
+  afterAll(async () => {
+    await owner`DELETE FROM workspaces WHERE slug = ${OTHER_SLUG}`;
+  });
+
   // The session-lifecycle tests above deliberately sign out and revoke, so this block
   // establishes its own rather than depending on the order it happens to run in.
   beforeAll(async () => {
@@ -554,7 +561,5 @@ describe("usage", () => {
     // And the first workspace's own figure is still there, so this is not passing
     // because the page broke.
     expect(rendered.text).toContain("₵0.0277");
-
-    await owner`DELETE FROM workspaces WHERE slug = ${OTHER_SLUG}`;
   });
 });
