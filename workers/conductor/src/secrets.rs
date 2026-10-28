@@ -72,6 +72,39 @@ mod tests {
         assert_eq!(decrypt(&key(), &sealed).expect("decrypts"), values);
     }
 
+    /// A bundle produced by the TypeScript side, pinned.
+    ///
+    /// This is the test that matters: the API seals env vars and the controller opens
+    /// them, in different languages, and nothing else checks that they agree. A change
+    /// to either byte layout breaks a deploy's configuration silently — the pod starts
+    /// with no variables, or with the wrong ones — so the agreement is asserted here
+    /// against bytes the other implementation actually wrote.
+    ///
+    /// Regenerate with:
+    ///   RYOKAI_SECRET_KEY=$(python3 -c 'import base64;print(base64.b64encode(bytes([7])*32).decode())') \
+    ///   bun -e 'const {seal}=await import("./src/server/secrets.ts"); \
+    ///           console.log(seal({…}).toString("base64"))'
+    const SEALED_BY_THE_API: &str = "0OaPd+dX5zXJC14Ckg7uU/VB0NjsdeIKdCnK3cRmkcMZKfrneOs7SbI1HAV3SAum7E9HPAlAjxXEFd6NLV0vgAFjc+FDRsMaats2iA/bg6LOSGL+AfLxcf7plAuBmQ4628w=";
+
+    #[test]
+    fn opens_a_bundle_sealed_by_the_api() {
+        use base64::Engine as _;
+        let sealed = base64::engine::general_purpose::STANDARD
+            .decode(SEALED_BY_THE_API)
+            .expect("valid base64 fixture");
+
+        let values = decrypt(&key(), &sealed).expect("the API's bundle decrypts");
+
+        assert_eq!(
+            values.get("DATABASE_URL").map(String::as_str),
+            Some("postgres://host/db")
+        );
+        // An empty value is a value, not an absent variable.
+        assert_eq!(values.get("EMPTY").map(String::as_str), Some(""));
+        // UTF-8 survives the round trip; a cedi sign in a value is not exotic here.
+        assert_eq!(values.get("UNICODE").map(String::as_str), Some("Accra ₵"));
+    }
+
     #[test]
     fn refuses_the_wrong_key() {
         let sealed = seal(&key(), &BTreeMap::from([("A".to_owned(), "b".to_owned())]));

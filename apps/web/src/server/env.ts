@@ -50,6 +50,35 @@ export function signingKey(): Buffer {
   return key;
 }
 
+let cachedSecretKey: Buffer | null = null;
+
+/**
+ * The key environment variables are encrypted with.
+ *
+ * The same key the controller decrypts with, which is the only place a whole bundle is
+ * ever turned back into plaintext. Separate from `env()` so a deployment without it
+ * still serves every page that does not touch secrets, and fails loudly on the ones
+ * that do.
+ */
+export function secretKey(): Buffer {
+  if (cachedSecretKey !== null) return cachedSecretKey;
+
+  const raw = required("RYOKAI_SECRET_KEY");
+  const key = Buffer.from(raw, "base64");
+
+  // Checked rather than padded or hashed to length. A short key weakens every secret
+  // the platform holds, and quietly stretching one hides that for good.
+  if (key.byteLength !== 32) {
+    throw new Error(
+      `RYOKAI_SECRET_KEY must decode to exactly 32 bytes, got ${key.byteLength}. ` +
+        `Generate one with: head -c 32 /dev/urandom | base64 -w0`,
+    );
+  }
+
+  cachedSecretKey = key;
+  return key;
+}
+
 export interface GithubConfig {
   readonly appId: string;
   /** PEM. Signs the app JWT and nothing else. */
