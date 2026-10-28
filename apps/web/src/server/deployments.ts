@@ -158,6 +158,12 @@ export interface ProjectSummary {
   readonly latestStatus: string | null;
   readonly latestFramework: string | null;
   readonly latestQueuedAt: Date | null;
+  /** The production hostname, once the controller has routed one. */
+  readonly hostname: string | null;
+  /** The commit line of the most recent attempt, for the project list. */
+  readonly latestMessage: string | null;
+  readonly latestCommit: string | null;
+  readonly latestFinishedAt: Date | null;
 }
 
 /**
@@ -177,15 +183,20 @@ export async function listProjects(
              e.id   AS environment_id,
              e.name AS environment_name,
              e.branch,
+             nullif(e.hostname, '') AS hostname,
              latest.status::text    AS latest_status,
              latest.framework::text AS latest_framework,
-             latest.queued_at       AS latest_queued_at
+             latest.queued_at       AS latest_queued_at,
+             nullif(latest.source_message, '') AS latest_message,
+             nullif(latest.source_commit, '')  AS latest_commit,
+             latest.finished_at     AS latest_finished_at
       FROM projects p
       LEFT JOIN git_sources gs ON gs.project_id = p.id
       LEFT JOIN environments e
              ON e.project_id = p.id AND e.kind = 'production' AND e.deleted_at IS NULL
       LEFT JOIN LATERAL (
-        SELECT d.status, d.framework, d.queued_at
+        SELECT d.status, d.framework, d.queued_at, d.finished_at,
+               d.source_message, d.source_commit
         FROM deployments d
         WHERE d.environment_id = e.id
         ORDER BY d.queued_at DESC
