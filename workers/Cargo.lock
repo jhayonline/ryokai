@@ -2133,6 +2133,8 @@ dependencies = [
  "itoa",
  "serde",
  "serde_json",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 

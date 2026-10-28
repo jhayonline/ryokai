@@ -28,6 +28,14 @@ use uuid::Uuid;
 /// forever.
 const FIELD_MANAGER: &str = "ryokai-conductor";
 
+/// What a pass did, for the metrics the operator watches.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Report {
+    pub environments: u64,
+    pub failures: u64,
+    pub namespaces_removed: u64,
+}
+
 pub struct Reconciler {
     client: Client,
     config: Config,
@@ -43,17 +51,22 @@ impl Reconciler {
     /// An environment that fails is logged and skipped rather than aborting the pass:
     /// one customer's broken image must not stop every other customer's environment
     /// from being reconciled.
-    pub async fn tick(&self, store: &Store) -> Result<()> {
+    pub async fn tick(&self, store: &Store) -> Result<Report> {
         let desired = store
             .desired_environments(&self.config.region, &self.config.secret_key)
             .await?;
 
         let mut reconciled = HashSet::with_capacity(desired.len());
+        let mut report = Report {
+            environments: desired.len() as u64,
+            ..Report::default()
+        };
 
         for environment in &desired {
             reconciled.insert(environment.environment_id);
 
             if let Err(error) = self.apply(store, environment).await {
+                report.failures += 1;
                 tracing::error!(
                     environment = %environment.environment_id,
                     revision = environment.revision_version,
@@ -65,9 +78,9 @@ impl Reconciler {
             }
         }
 
-        self.sweep(store, &reconciled).await?;
+        report.namespaces_removed = self.sweep(store, &reconciled).await?;
 
-        Ok(())
+        Ok(report)
     }
 
     async fn apply(&self, store: &Store, env: &Environment) -> Result<()> {
@@ -346,12 +359,14 @@ impl Reconciler {
         Ok(())
     }
 
-    async fn sweep(&self, store: &Store, reconciled: &HashSet<Uuid>) -> Result<()> {
+    async fn sweep(&self, store: &Store, reconciled: &HashSet<Uuid>) -> Result<u64> {
         let namespaces: Api<Namespace> = Api::all(self.client.clone());
         let managed = namespaces
             .list(&ListParams::default().labels("app.kubernetes.io/managed-by=ryokai-conductor"))
             .await
             .context("listing managed namespaces")?;
+
+        let mut removed = 0u64;
 
         for namespace in managed.items {
             let Some(id) = namespace
@@ -386,9 +401,10 @@ impl Reconciler {
                 .with_context(|| format!("deleting namespace {name}"))?;
 
             store.stop_all_replicas(id).await?;
+            removed += 1;
         }
 
-        Ok(())
+        Ok(removed)
     }
 }
 

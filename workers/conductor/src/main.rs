@@ -11,6 +11,7 @@
 
 mod config;
 mod desired;
+mod metrics;
 mod naming;
 mod objects;
 mod reconcile;
@@ -55,6 +56,12 @@ async fn main() -> Result<()> {
         "conductor starting"
     );
 
+    let metrics = std::sync::Arc::new(metrics::Metrics::default());
+    metrics::serve(
+        std::sync::Arc::clone(&metrics),
+        std::env::var("RYOKAI_METRICS_LISTEN").unwrap_or_else(|_| "0.0.0.0:9101".to_owned()),
+    );
+
     let reconciler = Reconciler::new(client, config.clone());
     let mut store = Store::connect(&config.database_url).await?;
 
@@ -82,8 +89,19 @@ async fn main() -> Result<()> {
 
                 // One failed pass is logged and retried on the next tick. Exiting
                 // would leave the cluster at whatever the last partial pass managed.
-                if let Err(error) = reconciler.tick(&store).await {
-                    tracing::error!("reconcile pass failed: {error:#}");
+                match reconciler.tick(&store).await {
+                    Ok(report) => {
+                        metrics.passes_completed.increment();
+                        metrics.environments.set(report.environments);
+                        metrics.environment_failures.set(report.failures);
+                        metrics.namespaces_removed.add(report.namespaces_removed);
+                        // Last, so the timestamp only moves on a pass that finished.
+                        metrics.last_pass.touch();
+                    }
+                    Err(error) => {
+                        metrics.passes_failed.increment();
+                        tracing::error!("reconcile pass failed: {error:#}");
+                    }
                 }
             }
 

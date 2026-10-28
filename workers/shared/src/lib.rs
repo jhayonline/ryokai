@@ -5,6 +5,7 @@
 //! Run `bun run generate` at the repository root after changing the contract.
 
 mod generated;
+pub mod metrics;
 pub mod wire;
 
 pub use generated::domain;
