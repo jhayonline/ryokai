@@ -6,6 +6,7 @@
 
 mod generated;
 pub mod metrics;
+pub mod redact;
 pub mod wire;
 
 pub use generated::domain;

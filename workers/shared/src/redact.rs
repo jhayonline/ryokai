@@ -17,7 +17,34 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-const MASK: &str = "[redacted]";
+/// What a redacted span is replaced with.
+pub const MASK: &str = "[redacted]";
+
+/// The patterns, as text.
+///
+/// Public and named because they are not only compiled here: the log pipeline that
+/// ships a running application's output to object storage is Vector, a separate
+/// binary configured with VRL, and it must redact the same shapes. Vector is itself
+/// Rust and uses the same regex crate, so these strings are portable verbatim — and a
+/// test asserts the pipeline's copies are character-identical to these, because
+/// redaction that holds in one path and not the other is worse than none.
+pub mod patterns {
+    /// Credentials embedded in a URL.
+    pub const URL_CREDENTIALS: &str = r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s:@]+)(:[^/\s@]*)?@";
+
+    /// Tokens recognisable by their own issuer prefix.
+    pub const PREFIXED_TOKENS: &str = r"\b(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,})";
+
+    /// `NAME=value` where the name says it is a secret.
+    pub const NAMED_SECRET: &str = r"(?i)\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|ACCESS_KEY|CREDENTIAL)[A-Z0-9_]*)(\s*[=:]\s*)(\x22[^\x22]*\x22|'[^']*'|[^\s\x22']+)";
+
+    /// `Authorization: Bearer …` and friends.
+    pub const AUTH_HEADER: &str =
+        r"(?i)\b(authorization\s*:\s*|bearer\s+|token\s+)([A-Za-z0-9._~+/=-]{16,})";
+
+    /// The first line of a PEM private key.
+    pub const PEM_HEADER: &str = r"-----BEGIN [A-Z ]*PRIVATE KEY-----";
+}
 
 /// Credentials embedded in a URL.
 ///
@@ -25,45 +52,34 @@ const MASK: &str = "[redacted]";
 /// with a short-lived installation token in the URL, and git prints the URL on
 /// failure. The host is kept, since knowing which host was unreachable is the point of
 /// the line.
-static URL_CREDENTIALS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s:@]+)(:[^/\s@]*)?@").expect("valid pattern")
-});
+static URL_CREDENTIALS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(patterns::URL_CREDENTIALS).expect("valid pattern"));
 
 /// Tokens recognisable by their own prefix.
 ///
 /// Issuers added these prefixes precisely so that scanners can find them; using them
 /// is more accurate than guessing at entropy.
-static PREFIXED_TOKENS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"\b(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,})",
-    )
-    .expect("valid pattern")
-});
+static PREFIXED_TOKENS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(patterns::PREFIXED_TOKENS).expect("valid pattern"));
 
 /// `NAME=value` where the name says it is a secret.
 ///
 /// Matched on the name rather than the value: `DATABASE_PASSWORD=hunter2` is a secret
 /// and `hunter2` on its own is not, and a tool that redacted every short word would be
 /// useless.
-static NAMED_SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|ACCESS_KEY|CREDENTIAL)[A-Z0-9_]*)(\s*[=:]\s*)(\x22[^\x22]*\x22|'[^']*'|[^\s\x22']+)",
-    )
-    .expect("valid pattern")
-});
+static NAMED_SECRET: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(patterns::NAMED_SECRET).expect("valid pattern"));
 
 /// `Authorization: Bearer …` and friends.
-static AUTH_HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(authorization\s*:\s*|bearer\s+|token\s+)([A-Za-z0-9._~+/=-]{16,})")
-        .expect("valid pattern")
-});
+static AUTH_HEADER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(patterns::AUTH_HEADER).expect("valid pattern"));
 
 /// The first line of a PEM private key.
 ///
 /// The body is handled by the caller blanking the whole block: a key spread over forty
 /// lines is not reconstructable from one, but there is no reason to keep any of it.
 static PEM_HEADER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"-----BEGIN [A-Z ]*PRIVATE KEY-----").expect("valid pattern"));
+    LazyLock::new(|| Regex::new(patterns::PEM_HEADER).expect("valid pattern"));
 
 /// Redacts one line.
 #[must_use]
