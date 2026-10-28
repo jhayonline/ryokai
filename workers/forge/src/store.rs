@@ -294,6 +294,62 @@ impl Store {
         Ok(())
     }
 
+    /// Records the shape detection worked out.
+    ///
+    /// Written before the build rather than after, so a build that fails still leaves
+    /// behind what was detected — which is most of what anyone wants to look at when
+    /// asking why it failed.
+    pub async fn record_runtime_profile(
+        &self,
+        work: &Work,
+        deployment_id: Uuid,
+        health_check_path: &str,
+        process_type: &str,
+        command: &str,
+        size: &str,
+    ) -> Result<Uuid> {
+        let profile = self
+            .client
+            .query_one(
+                "INSERT INTO runtime_profiles (workspace_id, health_check_path)
+                 VALUES ($1, $2)
+                 RETURNING id",
+                &[&work.workspace_id, &health_check_path],
+            )
+            .await
+            .context("recording the runtime profile")?;
+
+        let profile_id: Uuid = profile.get("id");
+
+        self.client
+            .execute(
+                "INSERT INTO process_specs
+                     (workspace_id, runtime_profile_id, process_type, command, size,
+                      replica_floor, replica_ceiling)
+                 VALUES ($1, $2, $3::text::process_type, $4, $5::text::process_size, 1, 1)",
+                &[
+                    &work.workspace_id,
+                    &profile_id,
+                    &process_type,
+                    &command,
+                    &size,
+                ],
+            )
+            .await
+            .context("recording the process spec")?;
+
+        self.client
+            .execute(
+                "UPDATE deployments SET runtime_profile_id = $2, updated_at = now()
+                 WHERE id = $1",
+                &[&deployment_id, &profile_id],
+            )
+            .await
+            .context("attaching the runtime profile to the deployment")?;
+
+        Ok(profile_id)
+    }
+
     /// Records the image, and hands the deployment to whatever releases it.
     ///
     /// The builder stops here deliberately. It cannot create the revision that would

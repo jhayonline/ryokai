@@ -89,6 +89,18 @@ pub struct Detection {
     /// usually right and always better than a guess.
     pub start_command: Option<String>,
 
+    /// The size this framework is given unless the customer changes it.
+    ///
+    /// Framework-aware because the floor differs by an order of magnitude: a static
+    /// site needs enough memory for nginx, and a JVM needs enough not to die. Starting
+    /// everything at the same size either wastes a customer's money or looks broken.
+    pub size: &'static str,
+
+    /// Readiness path. Empty means "probe the port instead of asking for a page",
+    /// which is the only readiness signal that works for every framework — an app
+    /// that answers 404 at `/` is running perfectly well.
+    pub health_check_path: String,
+
     /// Shown with the detection result. These exist because a silent assumption is
     /// what makes a developer distrust the whole feature.
     pub notes: Vec<String>,
@@ -108,9 +120,21 @@ impl Detection {
             builder,
             build_env: BTreeMap::new(),
             start_command: None,
+            size: "nano",
+            health_check_path: String::new(),
             notes: Vec::new(),
             blocker: None,
         }
+    }
+
+    const fn sized(mut self, size: &'static str) -> Self {
+        self.size = size;
+        self
+    }
+
+    fn probe(mut self, path: &str) -> Self {
+        self.health_check_path = path.to_owned();
+        self
     }
 
     fn blocked(mut self, reason: &str) -> Self {
@@ -144,7 +168,9 @@ pub fn detect(repo: &Repository) -> Detection {
     // A developer who wrote a Dockerfile has already decided how this builds, and
     // overriding them would be both wrong and infuriating.
     if repo.has("Dockerfile") {
+        // Unknown contents, so the middle of the range rather than the floor.
         return Detection::new(Framework::Dockerfile, Builder::Dockerfile)
+            .sized("micro")
             .note("Built from your Dockerfile. Buildpack detection was skipped.");
     }
 
@@ -173,7 +199,9 @@ pub fn detect(repo: &Repository) -> Detection {
     }
 
     if repo.has("go.mod") {
+        // A compiled binary with no runtime to load.
         return Detection::new(Framework::Go, Builder::Buildpack)
+            .sized("nano")
             .note("Go detected. The compiled binary is the only thing in the final image.");
     }
 
@@ -210,7 +238,9 @@ pub fn detect(repo: &Repository) -> Detection {
 
 /// The shared shape of every Node-based framework.
 fn node_based(repo: &Repository, framework: Framework) -> Detection {
-    let mut detection = Detection::new(framework, Builder::Buildpack);
+    // Node holds its whole dependency tree in memory at start-up; nano is where a
+    // framework boot gets OOM-killed rather than slow.
+    let mut detection = Detection::new(framework, Builder::Buildpack).sized("micro");
 
     // Buildpacks do not guess at npm scripts: a `build` script is only run when it is
     // named. Most frameworks need it, and not running it produces an image that boots
@@ -230,6 +260,7 @@ fn node_based(repo: &Repository, framework: Framework) -> Detection {
 
 fn laravel(repo: &Repository) -> Detection {
     let mut detection = Detection::new(Framework::Laravel, Builder::Buildpack)
+        .sized("micro")
         // Laravel serves from public/, and pointing a web server at the project root
         // exposes .env, composer.json and the whole application source.
         .env("BP_PHP_SERVER", "nginx")
@@ -304,7 +335,9 @@ fn django(repo: &Repository) -> Detection {
 }
 
 fn rails(repo: &Repository) -> Detection {
-    let detection = Detection::new(Framework::Rails, Builder::Buildpack).note("Rails detected.");
+    let detection = Detection::new(Framework::Rails, Builder::Buildpack)
+        .sized("small")
+        .note("Rails detected.");
 
     match procfile_web(repo) {
         Some(command) => detection
@@ -335,6 +368,10 @@ fn static_site(repo: &Repository) -> Option<Detection> {
 
     Some(
         Detection::new(Framework::Static, Builder::Buildpack)
+            .sized("nano")
+            // nginx always answers at the root, so a real HTTP probe is safe here in a
+            // way it is not for an application that may 404 there.
+            .probe("/")
             .env("BP_WEB_SERVER", "nginx")
             .env("BP_WEB_SERVER_ROOT", root)
             .env("BP_WEB_SERVER_ENABLE_PUSH_STATE", "true")
@@ -781,6 +818,38 @@ mod tests {
                 .notes
                 .iter()
                 .any(|note| note.contains("Dockerfile"))
+        );
+    }
+
+    #[test]
+    fn sizes_suit_the_framework() {
+        // A static site needs enough for nginx; a Node framework boot gets OOM-killed
+        // at that size. One default for everything is wrong in both directions.
+        assert_eq!(detect(&repo(&["index.html"])).size, "nano");
+        assert_eq!(detect(&repo(&["go.mod"])).size, "nano");
+        assert_eq!(
+            detect(&repo(&["next.config.js", "package.json"])).size,
+            "micro"
+        );
+        assert_eq!(
+            detect(&repo(&["artisan", "composer.json", "composer.lock"])).size,
+            "micro"
+        );
+        assert_eq!(detect(&repo(&["config/application.rb"])).size, "small");
+    }
+
+    #[test]
+    fn only_a_static_site_gets_an_http_probe() {
+        // nginx always answers at the root. An application that returns 404 there is
+        // running perfectly well, and probing it would restart a healthy pod forever.
+        assert_eq!(detect(&repo(&["index.html"])).health_check_path, "/");
+        assert_eq!(
+            detect(&repo(&["next.config.js", "package.json"])).health_check_path,
+            ""
+        );
+        assert_eq!(
+            detect(&repo(&["manage.py", "app/wsgi.py"])).health_check_path,
+            ""
         );
     }
 

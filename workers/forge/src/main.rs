@@ -228,6 +228,19 @@ async fn build(
             .collect::<BTreeMap<_, _>>(),
     };
 
+    // Recorded before the build: a failed build still leaves behind what was
+    // detected, which is most of what anyone wants when asking why it failed.
+    store
+        .record_runtime_profile(
+            work,
+            work.deployment_id,
+            &detection.health_check_path,
+            "web",
+            detection.start_command.as_deref().unwrap_or_default(),
+            detection.size,
+        )
+        .await?;
+
     let job_name = job::job_name(work.deployment_id);
     store
         .record_detection(

@@ -15,7 +15,7 @@ use k8s_openapi::api::core::v1::{
     Capabilities, Container, ContainerPort, EnvFromSource, EnvVar, HTTPGetAction, LimitRange,
     LimitRangeItem, LimitRangeSpec, Namespace, PodSecurityContext, PodSpec, PodTemplateSpec, Probe,
     ResourceQuota, ResourceQuotaSpec, SeccompProfile, Secret, SecretEnvSource, SecurityContext,
-    Service, ServicePort, ServiceSpec,
+    Service, ServicePort, ServiceSpec, TCPSocketAction,
 };
 use k8s_openapi::api::networking::v1::{
     HTTPIngressPath, HTTPIngressRuleValue, IPBlock, Ingress, IngressBackend, IngressRule,
@@ -378,18 +378,31 @@ pub fn deployment(env: &Environment, process: &Process) -> Deployment {
     ];
     env_vars.sort_by(|a, b| a.name.cmp(&b.name));
 
-    let probe = (!env.health_check_path.is_empty()).then(|| Probe {
-        http_get: Some(HTTPGetAction {
+    // Always probed, never skipped. An empty path means "check the port is listening"
+    // rather than "do not check": a readiness-gated cut-over is only as good as the
+    // readiness signal, and a pod with no probe is ready the instant its container
+    // starts — which is some way before it can serve anything.
+    //
+    // A TCP probe is the weakest honest signal and the only one that works for every
+    // framework. Asking for a page is better when the application is known to answer
+    // at a path, and wrong when it returns 404 there, which would restart a perfectly
+    // healthy pod forever.
+    let probe = Probe {
+        http_get: (!env.health_check_path.is_empty()).then(|| HTTPGetAction {
             path: Some(env.health_check_path.clone()),
             port: IntOrString::Int(CONTAINER_PORT),
             ..HTTPGetAction::default()
+        }),
+        tcp_socket: env.health_check_path.is_empty().then(|| TCPSocketAction {
+            port: IntOrString::Int(CONTAINER_PORT),
+            ..TCPSocketAction::default()
         }),
         initial_delay_seconds: Some(2),
         period_seconds: Some(5),
         timeout_seconds: Some(3),
         failure_threshold: Some(3),
         ..Probe::default()
-    });
+    };
 
     let container = Container {
         name: process.process_type.clone(),
@@ -421,11 +434,7 @@ pub fn deployment(env: &Environment, process: &Process) -> Deployment {
         // Only the web process is probed: a worker has no endpoint to ask, and a
         // probe against one would kill it for failing to answer a question it was
         // never given.
-        readiness_probe: if process.process_type == "web" {
-            probe.clone()
-        } else {
-            None
-        },
+        readiness_probe: (process.process_type == "web").then(|| probe.clone()),
         liveness_probe: None,
         security_context: Some(SecurityContext {
             allow_privilege_escalation: Some(false),
@@ -724,6 +733,49 @@ mod tests {
 
         assert_eq!(strategy.max_unavailable, Some(IntOrString::Int(0)));
         assert_eq!(strategy.max_surge, Some(IntOrString::Int(1)));
+    }
+
+    #[test]
+    fn a_web_process_with_no_probe_path_still_gets_a_probe() {
+        let mut no_path = env();
+        no_path.health_check_path = String::new();
+
+        let probe = deployment(&no_path, &web())
+            .spec
+            .expect("spec")
+            .template
+            .spec
+            .expect("pod")
+            .containers[0]
+            .readiness_probe
+            .clone()
+            .expect("a readiness probe");
+
+        // Without this, a pod is ready the instant its container starts — some way
+        // before it can serve anything — and the readiness-gated cut-over means
+        // nothing.
+        assert!(probe.tcp_socket.is_some());
+        assert!(probe.http_get.is_none());
+    }
+
+    #[test]
+    fn a_probe_path_is_asked_for_over_http() {
+        let probe = deployment(&env(), &web())
+            .spec
+            .expect("spec")
+            .template
+            .spec
+            .expect("pod")
+            .containers[0]
+            .readiness_probe
+            .clone()
+            .expect("a readiness probe");
+
+        assert_eq!(
+            probe.http_get.expect("an http probe").path,
+            Some("/healthz".to_owned())
+        );
+        assert!(probe.tcp_socket.is_none());
     }
 
     #[test]
