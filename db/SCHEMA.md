@@ -392,6 +392,7 @@ One attempt to make an environment run new code, and the thing a developer watch
 | `framework` | `framework` | no | — |
 | `root_directory` | `text` | no | Subdirectory built; empty string for the repository root. |
 | `artifact_id` | `uuid` | yes | Set once an image exists. Null for every deployment that failed before publishing. |
+| `runtime_profile_id` | `uuid` | yes | The shape detection worked out: processes, sizes, start command. Created by the builder alongside the artifact, and snapshotted into the revision at release. |
 | `revision_id` | `uuid` | yes | Set once the artifact has been bound into a revision. |
 | `job_name` | `text` | yes | The Kubernetes Job running the build, so it can be found and cancelled. |
 | `failure_reason` | `text` | yes | One line, written for the developer rather than quoting an internal error. |

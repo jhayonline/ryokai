@@ -417,6 +417,12 @@ export const contract: Contract = {
         text("root_directory", "Subdirectory built; empty string for the repository root."),
 
         nullable(uuid("artifact_id", "Set once an image exists. Null for every deployment that failed before publishing.")),
+        nullable(
+          uuid(
+            "runtime_profile_id",
+            "The shape detection worked out: processes, sizes, start command. Created by the builder alongside the artifact, and snapshotted into the revision at release.",
+          ),
+        ),
         nullable(uuid("revision_id", "Set once the artifact has been bound into a revision.")),
 
         nullable(text("job_name", "The Kubernetes Job running the build, so it can be found and cancelled.")),

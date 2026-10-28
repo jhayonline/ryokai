@@ -413,6 +413,8 @@ export interface Deployment {
   rootDirectory: string;
   /** Set once an image exists. Null for every deployment that failed before publishing. */
   artifactId: string | null;
+  /** The shape detection worked out: processes, sizes, start command. Created by the builder alongside the artifact, and snapshotted into the revision at release. */
+  runtimeProfileId: string | null;
   /** Set once the artifact has been bound into a revision. */
   revisionId: string | null;
   /** The Kubernetes Job running the build, so it can be found and cancelled. */

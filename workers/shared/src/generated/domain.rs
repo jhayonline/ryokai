@@ -804,6 +804,8 @@ pub struct Deployment {
     pub root_directory: String,
     /// Set once an image exists. Null for every deployment that failed before publishing.
     pub artifact_id: Option<Uuid>,
+    /// The shape detection worked out: processes, sizes, start command. Created by the builder alongside the artifact, and snapshotted into the revision at release.
+    pub runtime_profile_id: Option<Uuid>,
     /// Set once the artifact has been bound into a revision.
     pub revision_id: Option<Uuid>,
     /// The Kubernetes Job running the build, so it can be found and cancelled.
