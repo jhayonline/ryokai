@@ -227,3 +227,119 @@ export async function deployment(
 
   return found ?? null;
 }
+
+export interface RevisionSummary {
+  readonly id: string;
+  readonly version: number;
+  readonly createdAt: Date;
+  readonly imageDigest: string;
+  readonly sourceCommit: string;
+  readonly active: boolean;
+}
+
+/** An environment's revisions, newest first, for choosing one to go back to. */
+export async function listRevisions(
+  workspaceId: string,
+  userId: string,
+  environmentId: string,
+  limit = 20,
+): Promise<RevisionSummary[]> {
+  return withScope({ workspaceId, userId }, (tx) =>
+    tx<RevisionSummary[]>`
+      SELECT r.id, r.version, r.created_at,
+             a.image_digest,
+             coalesce(d.source_commit, '') AS source_commit,
+             (e.active_revision_id = r.id) AS active
+      FROM revisions r
+      JOIN environments e ON e.id = r.environment_id
+      JOIN artifacts    a ON a.id = r.artifact_id
+      LEFT JOIN LATERAL (
+        SELECT source_commit FROM deployments
+        WHERE revision_id = r.id ORDER BY queued_at LIMIT 1
+      ) AS d ON true
+      WHERE r.environment_id = ${environmentId}
+      ORDER BY r.version DESC
+      LIMIT ${Math.min(Math.max(limit, 1), 100)}
+    `,
+  );
+}
+
+/**
+ * Points an environment back at an earlier revision.
+ *
+ * No build runs: the revision already names an image, a configuration and a shape, so
+ * going back to it is a single write. That is the whole reason revisions are immutable
+ * and kept — a rollback during an incident must not depend on a builder being
+ * available, or on a repository still containing the commit.
+ *
+ * A deployment row is created for it so the rollback appears in the history beside the
+ * deploys, and the release step confirms it the same way it confirms any other.
+ */
+export async function rollBackTo(
+  workspaceId: string,
+  userId: string,
+  environmentId: string,
+  revisionId: string,
+): Promise<{ deploymentId: string; version: number }> {
+  return withScope({ workspaceId, userId }, async (tx) => {
+    const [revision] = await tx<
+      { version: number; artifactId: string; runtimeProfileId: string }[]
+    >`
+      SELECT version, artifact_id, runtime_profile_id
+      FROM revisions
+      WHERE id = ${revisionId} AND environment_id = ${environmentId}
+    `;
+
+    // Scoped to this environment, so a revision id from somewhere else cannot be
+    // promoted into it even by someone who knows the id.
+    if (revision === undefined) throw new ApiError("not_found");
+
+    const [environment] = await tx<{ branch: string; activeRevisionId: string | null }[]>`
+      SELECT branch, active_revision_id FROM environments
+      WHERE id = ${environmentId} AND deleted_at IS NULL
+    `;
+    if (environment === undefined) throw new ApiError("not_found");
+
+    if (environment.activeRevisionId === revisionId) {
+      throw new ApiError("conflict", { message: "That revision is already serving." });
+    }
+
+    // Anything mid-flight is cancelled: it was heading somewhere the person has just
+    // decided against.
+    await tx`
+      UPDATE deployments
+      SET status = 'cancelled', finished_at = coalesce(finished_at, now()), updated_at = now()
+      WHERE environment_id = ${environmentId}
+        AND status = ANY (${[...IN_FLIGHT]}::text[]::deployment_status[])
+    `;
+
+    const [deployment] = await tx<{ id: string }[]>`
+      INSERT INTO deployments
+        (workspace_id, environment_id, trigger, status, source_branch,
+         artifact_id, runtime_profile_id, revision_id, started_at)
+      VALUES (${workspaceId}, ${environmentId}, 'rollback', 'releasing',
+              ${environment.branch}, ${revision.artifactId}, ${revision.runtimeProfileId},
+              ${revisionId}, now())
+      RETURNING id
+    `;
+    if (deployment === undefined) throw new Error("deployment insert returned no row");
+
+    await tx`
+      UPDATE environments
+      SET active_revision_id = ${revisionId}, status = 'deploying', updated_at = now()
+      WHERE id = ${environmentId}
+    `;
+
+    await record(tx, {
+      workspaceId,
+      actorUserId: userId,
+      action: "environment.rolled_back",
+      subjectType: "Environment",
+      subjectId: environmentId,
+      before: { revisionId: environment.activeRevisionId },
+      after: { revisionId, version: revision.version },
+    });
+
+    return { deploymentId: deployment.id, version: revision.version };
+  });
+}
