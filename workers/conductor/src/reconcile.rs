@@ -171,8 +171,16 @@ impl Reconciler {
             .context("listing the environment's pods")?;
 
         let mut seen = Vec::with_capacity(listed.items.len());
-        let mut any_ready = false;
-        let mut any_unhealthy = false;
+
+        // Counted for the active revision only.
+        //
+        // A zero-downtime rollout keeps the previous revision's pods serving until the
+        // new one is ready, so "any pod in this namespace is ready" is true throughout
+        // a deploy that is in fact failing. Reporting the environment running on that
+        // basis told the release step a broken revision was serving, and it marked the
+        // deployment live.
+        let mut active_ready = false;
+        let mut active_unhealthy = false;
 
         for pod in listed.items {
             let Some(uid) = pod.metadata.uid.clone() else {
@@ -224,11 +232,13 @@ impl Reconciler {
             let phase = store::phase_of(&k8s_phase, ready, restarting, deleting);
             let detail = container_detail(&status);
 
-            if phase == "ready" {
-                any_ready = true;
-            }
-            if phase == "unhealthy" {
-                any_unhealthy = true;
+            if revision_id == env.revision_id {
+                if phase == "ready" {
+                    active_ready = true;
+                }
+                if phase == "unhealthy" {
+                    active_unhealthy = true;
+                }
             }
 
             store
@@ -253,12 +263,17 @@ impl Reconciler {
             .stop_unseen_replicas(env.environment_id, &seen)
             .await?;
 
-        // Ready beats unhealthy: if something is serving, the environment is running,
-        // whatever else is crash-looping beside it. Saying "failed" while the site is
-        // up would make the dashboard disagree with the customer's own browser.
-        let status = if any_ready {
+        // Ready beats unhealthy within the active revision: if it is serving, the
+        // environment is running, whatever is crash-looping beside it. Saying "failed"
+        // while the site is up would make the dashboard disagree with the customer's
+        // own browser.
+        //
+        // "deploying" while the previous revision is still serving is correct and
+        // deliberate: the site is up, and what the status describes is whether the
+        // revision the environment points at has taken over.
+        let status = if active_ready {
             "running"
-        } else if any_unhealthy {
+        } else if active_unhealthy {
             "failed"
         } else {
             "deploying"
