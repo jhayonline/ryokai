@@ -12,14 +12,14 @@
  */
 @theme {
   /* Toned security paper — cool, so it does not read as the usual warm cream. */
-  --color-paper: #dfe4e0;
-  --color-paper-deep: #d2d9d3;
-  --color-paper-bright: #eef1ec;
+  --color-paper: #0b1410;
+  --color-paper-deep: #132019;
+  --color-paper-bright: #1a2a21;
 
   /* Ink. A dark green-black, which is a real printing ink rather than a tinted grey. */
-  --color-ink: #16231c;
-  --color-ink-soft: #3f5146;
-  --color-ink-faint: #6d7d72;
+  --color-ink: #edf3eb;
+  --color-ink-soft: #b8c6ba;
+  --color-ink-faint: #839489;
 
   /* The ten-cedi note: the colour of something running. */
   --color-cedi: #2f6b4f;
@@ -72,7 +72,7 @@
 
 @layer components {
   .site-masthead {
-    background: var(--color-paper);
+    background: #08110c;
     border-bottom: 1px solid color-mix(in oklab, var(--color-ink) 15%, transparent);
   }
 
@@ -126,12 +126,12 @@
   }
 
   .hero-shell {
-    background: var(--color-ink);
+    background-color: #08110c;
     background-image: url("/images/ryokai-hero-launch.png");
     background-position: center;
     background-repeat: no-repeat;
     background-size: cover;
-    color: var(--color-paper-bright);
+    color: var(--color-ink);
   }
 
   .hero-grid {
@@ -143,7 +143,7 @@
 
   .hero-content {
     padding: 1.5rem;
-    background: color-mix(in oklab, var(--color-ink) 88%, transparent);
+    background: color-mix(in oklab, #08110c 89%, transparent);
     border-left: 1px solid color-mix(in oklab, var(--color-paper-bright) 35%, transparent);
   }
 
@@ -175,7 +175,7 @@
   }
 
   .hero-title em {
-    color: var(--color-paper);
+    color: #d8e5d9;
     font-style: italic;
     font-weight: 400;
   }
@@ -194,12 +194,13 @@
   }
 
   .hero-cta {
-    background: var(--color-paper-bright);
-    color: var(--color-ink);
+    background: var(--color-cedi);
+    color: #fff;
   }
 
   .hero-cta:hover {
     background: var(--color-gold);
+    color: #08110c;
     transform: translateY(-2px);
   }
 
