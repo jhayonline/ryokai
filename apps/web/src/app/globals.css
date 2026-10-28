@@ -127,6 +127,10 @@
 
   .hero-shell {
     background: var(--color-ink);
+    background-image: url("/images/ryokai-hero-launch.png");
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: cover;
     color: var(--color-paper-bright);
   }
 
@@ -394,6 +398,7 @@
 @media (max-width: 1023px) {
   .deployment-field { inset: 0 -20% auto 43%; height: 26rem; opacity: 0.48; }
   .hero-grid { min-height: 38rem; }
+  .hero-shell { background-position: 62% center; }
 }
 
 @media (max-width: 639px) {
