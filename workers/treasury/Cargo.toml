@@ -1,0 +1,34 @@
+# The treasury.
+#
+# The only component that may move money. It turns accrued usage into debits, credits
+# payments a verified webhook confirmed, enforces the spending limit, and suspends a
+# workspace whose balance has run out.
+#
+# It holds no Kubernetes credentials and no payment credentials. Everything it does is
+# a write to Postgres; the cluster follows, and the provider is only ever spoken to by
+# the web tier.
+
+[package]
+name = "ryokai-treasury"
+description = "Settles usage into debits, credits payments, and enforces limits"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ryokai-shared = { path = "../shared" }
+
+uuid.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
+tokio-postgres = { version = "0.7", features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
+
+[lints]
+workspace = true
