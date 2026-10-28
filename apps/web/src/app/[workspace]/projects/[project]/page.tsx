@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { DeployButton } from "@/components/deploy-button.tsx";
 import { DeploymentStatus } from "@/components/deployment-status.tsx";
+import { EnvironmentMetrics } from "@/components/environment-metrics.tsx";
 import { RevisionList } from "@/components/revision-list.tsx";
 import { RuntimeLog } from "@/components/runtime-log.tsx";
 import { SecretsEditor } from "@/components/secrets-editor.tsx";
@@ -77,6 +78,11 @@ export default async function ProjectPage({
           )}
         </div>
       </div>
+
+      <section className="mt-10">
+        <h2 className="font-display text-2xl">How it is doing</h2>
+        <EnvironmentMetrics workspace={slug} environmentId={project.environmentId} />
+      </section>
 
       <section className="mt-10">
         <div className="flex flex-wrap items-baseline justify-between gap-4">
