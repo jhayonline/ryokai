@@ -1,0 +1,384 @@
+# Metrics: collection, storage and rule evaluation.
+#
+# VictoriaMetrics rather than Prometheus, for the reason ARCHITECTURE gives: it is
+# materially lighter at this cluster's size, and the query language is the same one
+# everything else expects. It scrapes directly rather than through a separate agent,
+# which is one fewer process on capacity that has none to spare.
+
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: victoria-metrics
+  namespace: ryokai-system
+
+---
+# Read-only, and only what service discovery needs. It is given nodes/proxy because
+# cAdvisor — the source of every container's CPU and memory — is served through the
+# kubelet.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ryokai-victoria-metrics
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "nodes/metrics", "nodes/proxy", "services", "endpoints", "pods"]
+    verbs: ["get", "list", "watch"]
+  - nonResourceURLs: ["/metrics", "/metrics/cadvisor"]
+    verbs: ["get"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ryokai-victoria-metrics
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ryokai-victoria-metrics
+subjects:
+  - kind: ServiceAccount
+    name: victoria-metrics
+    namespace: ryokai-system
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: victoria-metrics-scrape
+  namespace: ryokai-system
+data:
+  scrape.yaml: |
+    global:
+      scrape_interval: 30s
+      scrape_timeout: 10s
+
+    scrape_configs:
+      # Container CPU and memory, per pod. This is what "CPU and memory against the
+      # size ceiling" is computed from, and the ceiling comes from the revision's
+      # runtime profile rather than from here.
+      - job_name: cadvisor
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          insecure_skip_verify: true
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - action: labelmap
+            regex: __meta_kubernetes_node_label_(.+)
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: __metrics_path__
+            regex: (.+)
+            replacement: /api/v1/nodes/${1}/proxy/metrics/cadvisor
+
+      # Every tenant request passes through Traefik, so this is where request rate,
+      # latency and error rate come from without the application doing anything.
+      - job_name: traefik
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [kube-system]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+            action: keep
+            regex: traefik
+          - source_labels: [__address__]
+            target_label: __address__
+            regex: (.+?)(?::\d+)?
+            replacement: ${1}:9100
+
+      # Ryokai's own workers, once they run in the cluster. Finds nothing in
+      # development, where they run on the host — see the job below.
+      - job_name: ryokai-workers-in-cluster
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [ryokai-system]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_ryokai_dev_worker]
+            action: keep
+            regex: .+
+          - source_labels: [__meta_kubernetes_pod_label_ryokai_dev_worker]
+            target_label: worker
+
+      # The same workers while they run on the developer's machine.
+      #
+      # The address is substituted by bootstrap.sh, because it is the Docker network's
+      # gateway and therefore specific to this cluster — committing an IP here would
+      # be committing one machine's network. k3d is meant to publish
+      # host.k3d.internal in CoreDNS for exactly this, and does not survive the
+      # CoreDNS pod being replaced, so the gateway is used directly.
+      - job_name: ryokai-workers
+        static_configs:
+          - targets:
+              - WORKER_HOST:9101
+              - WORKER_HOST:9102
+              - WORKER_HOST:9103
+        relabel_configs:
+          - source_labels: [__address__]
+            target_label: worker
+            regex: .*:9101
+            replacement: conductor
+          - source_labels: [__address__]
+            target_label: worker
+            regex: .*:9102
+            replacement: forge
+          - source_labels: [__address__]
+            target_label: worker
+            regex: .*:9103
+            replacement: releaser
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: victoria-metrics-rules
+  namespace: ryokai-system
+data:
+  rules.yaml: |
+    groups:
+      - name: ryokai-platform
+        interval: 30s
+        rules:
+          # The alert phase 5 exists to produce. A worker that has silently stopped
+          # and one that cannot reach the database look identical from here, which is
+          # correct: both mean nothing is being reconciled.
+          - alert: ReconcileStalled
+            expr: time() - ryokai_conductor_last_pass_timestamp_seconds > 120
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: "The controller has not completed a pass in over two minutes"
+              detail: >-
+                Nothing is being reconciled: a deploy will not go live and a
+                rolled-back environment will not come back. Check the conductor's
+                logs and its database connection.
+
+          - alert: BuilderStalled
+            expr: time() - ryokai_forge_last_pass_timestamp_seconds > 120
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: "The builder has not completed a pass in over two minutes"
+
+          - alert: ReleaserStalled
+            expr: time() - ryokai_releaser_last_pass_timestamp_seconds > 120
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: "The release step has not completed a pass in over two minutes"
+
+          # A queue that grows while the builder is alive means builds are failing to
+          # claim or taking longer than they should — a different problem from a
+          # builder that has stopped, and invisible if only staleness were alerted.
+          - alert: BuildQueueBacked
+            expr: ryokai_forge_queue_depth > 5
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "More than five builds have been waiting for ten minutes"
+
+          - alert: ReleasesNotReachingReadiness
+            expr: ryokai_releaser_awaiting_readiness > 2
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Several promoted revisions are not becoming ready"
+
+          - alert: DeploysFailing
+            expr: >-
+              sum(rate(ryokai_forge_builds_total{outcome="failed"}[15m]))
+              > sum(rate(ryokai_forge_builds_total{outcome="succeeded"}[15m]))
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "More builds are failing than succeeding"
+              detail: >-
+                Expected after a bad platform change and unremarkable on a quiet
+                cluster with one broken repository. Check which projects.
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: victoria-metrics
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: victoria-metrics
+    app.kubernetes.io/part-of: ryokai
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: victoria-metrics
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: victoria-metrics
+    spec:
+      serviceAccountName: victoria-metrics
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: victoria-metrics
+          image: victoriametrics/victoria-metrics:v1.111.0
+          args:
+            - -storageDataPath=/storage
+            - -promscrape.config=/config/scrape.yaml
+            # One month on a development cluster. Real capacity gets a number worked
+            # out against what the billing dashboard needs to show.
+            - -retentionPeriod=1
+            - -httpListenAddr=:8428
+            # Without this a scrape config that fails to parse is fatal on every
+            # restart, which turns a typo into an outage of the thing that would have
+            # told you about it.
+            - -promscrape.configCheckInterval=60s
+          ports:
+            - containerPort: 8428
+              name: http
+          volumeMounts:
+            - { name: config, mountPath: /config }
+            - { name: storage, mountPath: /storage }
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8428
+            initialDelaySeconds: 5
+            periodSeconds: 10
+      volumes:
+        - name: config
+          configMap:
+            name: victoria-metrics-scrape
+        # emptyDir in development: metrics are not what a restore drill is for, and a
+        # claim here would be the only stateful thing in this namespace besides the
+        # database. Real capacity gets a volume.
+        - name: storage
+          emptyDir: {}
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: victoria-metrics
+  namespace: ryokai-system
+spec:
+  selector:
+    app.kubernetes.io/name: victoria-metrics
+  ports:
+    - port: 8428
+      targetPort: 8428
+      name: http
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vmalert
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: vmalert
+    app.kubernetes.io/part-of: ryokai
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vmalert
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vmalert
+    spec:
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: vmalert
+          image: victoriametrics/vmalert:v1.111.0
+          args:
+            - -rule=/rules/rules.yaml
+            - -datasource.url=http://victoria-metrics:8428
+            - -remoteRead.url=http://victoria-metrics:8428
+            - -httpListenAddr=:8880
+            # No notifier configured yet. Rules evaluate and firing alerts are visible
+            # at /api/v1/alerts; actually delivering them to a person — Alertmanager,
+            # then email and SMS — is launch-readiness work, and claiming otherwise
+            # would be worse than leaving it plainly unfinished.
+            - -notifier.blackhole=true
+          ports:
+            - containerPort: 8880
+              name: http
+          volumeMounts:
+            - { name: rules, mountPath: /rules }
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8880
+            initialDelaySeconds: 5
+            periodSeconds: 10
+      volumes:
+        - name: rules
+          configMap:
+            name: victoria-metrics-rules
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vmalert
+  namespace: ryokai-system
+spec:
+  selector:
+    app.kubernetes.io/name: vmalert
+  ports:
+    - port: 8880
+      targetPort: 8880
+      name: http

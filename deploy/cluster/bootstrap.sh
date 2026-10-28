@@ -100,17 +100,46 @@ datastores() {
   $K -n ryokai-system wait --for=condition=Ready cluster/ryokai-platform --timeout=10m
 }
 
+metrics() {
+  echo "==> traefik metrics"
+  $K apply -f "$ROOT/deploy/cluster/manifests/60-traefik-metrics.yaml"
+
+  echo "==> victoriametrics and vmalert"
+
+  # The workers run on the developer's machine, which from inside the cluster is the
+  # Docker network's gateway. Resolved here rather than committed, because it is this
+  # machine's network rather than a property of the platform.
+  local worker_host
+  worker_host="$(docker network inspect k3d-ryokai \
+    --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}' 2>/dev/null)"
+  worker_host="${worker_host:-host.k3d.internal}"
+  echo "    workers scraped at ${worker_host}"
+
+  sed "s/WORKER_HOST/${worker_host}/g" \
+    "$ROOT/deploy/cluster/manifests/61-metrics.yaml" | $K apply -f -
+
+  # The scrape config is a ConfigMap, and a running VictoriaMetrics re-reads it on its
+  # own schedule rather than on change — so a changed address would otherwise take a
+  # minute to take effect, which looks like a broken target.
+  $K -n ryokai-system rollout restart deployment/victoria-metrics
+
+  $K -n ryokai-system rollout status deployment/victoria-metrics --timeout=5m
+  $K -n ryokai-system rollout status deployment/vmalert --timeout=5m
+}
+
 case "${1:-all}" in
   cilium) cilium ;;
   certs) certs ;;
   datastores) datastores ;;
+  metrics) metrics ;;
   all)
     cilium
     certs
     datastores
+    metrics
     ;;
   *)
-    echo "usage: bootstrap.sh [all|cilium|certs|datastores]" >&2
+    echo "usage: bootstrap.sh [all|cilium|certs|datastores|metrics]" >&2
     exit 1
     ;;
 esac

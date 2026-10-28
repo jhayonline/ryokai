@@ -1,0 +1,27 @@
+# Turns on Traefik's Prometheus endpoint.
+#
+# Traefik is what every tenant request passes through, which makes it the only place
+# that knows a customer's request rate, latency and error rate without the application
+# being instrumented. That is the difference between "see why your app is slow" being
+# a feature and being advice to add a library.
+#
+# k3s installs Traefik from a HelmChart, so it is configured by adding values rather
+# than editing the Deployment — which k3s would overwrite on restart.
+
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    metrics:
+      prometheus:
+        entryPoint: metrics
+        # Buckets chosen for a web request rather than the chart's defaults: the
+        # interesting range for "is this slow" is tens of milliseconds to a few
+        # seconds, and the default buckets spend most of their resolution elsewhere.
+        buckets: "0.05,0.1,0.25,0.5,1,2.5,5,10"
+        addEntryPointsLabels: true
+        addServicesLabels: true
+        addRoutersLabels: true
