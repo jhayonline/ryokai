@@ -343,3 +343,48 @@ export async function rollBackTo(
     return { deploymentId: deployment.id, version: revision.version };
   });
 }
+
+export interface ProjectDetail {
+  readonly projectId: string;
+  readonly projectSlug: string;
+  readonly projectName: string;
+  readonly repositoryFullName: string | null;
+  readonly environmentId: string;
+  readonly environmentName: string;
+  readonly branch: string;
+  readonly rootDirectory: string;
+  readonly region: string;
+  readonly hostname: string;
+  readonly environmentStatus: string;
+  readonly activeRevisionVersion: number | null;
+}
+
+export async function projectDetail(
+  workspaceId: string,
+  userId: string,
+  projectSlug: string,
+): Promise<ProjectDetail | null> {
+  const [found] = await withScope({ workspaceId, userId }, (tx) =>
+    tx<ProjectDetail[]>`
+      SELECT p.id   AS project_id,
+             p.slug AS project_slug,
+             p.name AS project_name,
+             gs.repository_full_name,
+             e.id   AS environment_id,
+             e.name AS environment_name,
+             e.branch, e.root_directory, e.region, e.hostname,
+             e.status::text AS environment_status,
+             (SELECT version FROM revisions WHERE id = e.active_revision_id)
+               AS active_revision_version
+      FROM projects p
+      LEFT JOIN git_sources gs ON gs.project_id = p.id
+      JOIN environments e
+        ON e.project_id = p.id AND e.kind = 'production' AND e.deleted_at IS NULL
+      WHERE p.workspace_id = ${workspaceId}
+        AND p.slug = ${projectSlug}
+        AND p.deleted_at IS NULL
+    `,
+  );
+
+  return found ?? null;
+}

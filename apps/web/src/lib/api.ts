@@ -16,8 +16,16 @@ export type ApiResult<T> =
   | { readonly ok: true; readonly data: T }
   | { readonly ok: false; readonly error: ApiFailure };
 
+export async function get<T>(path: string): Promise<ApiResult<T>> {
+  return send<T>("GET", path);
+}
+
 export async function post<T>(path: string, body?: unknown): Promise<ApiResult<T>> {
   return send<T>("POST", path, body);
+}
+
+export async function put<T>(path: string, body?: unknown): Promise<ApiResult<T>> {
+  return send<T>("PUT", path, body);
 }
 
 export async function patch<T>(path: string, body?: unknown): Promise<ApiResult<T>> {

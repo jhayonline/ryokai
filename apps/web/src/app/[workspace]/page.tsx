@@ -70,10 +70,10 @@ export default async function ProjectsPage({
               </div>
 
               <Link
-                href={`/${slug}/deployments?project=${project.slug}`}
+                href={`/${slug}/projects/${project.slug}`}
                 className="text-base text-ink-soft underline decoration-ink/30 hover:text-ink"
               >
-                Deployments
+                Open
               </Link>
             </li>
           ))}
