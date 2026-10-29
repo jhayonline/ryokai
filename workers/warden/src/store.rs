@@ -143,6 +143,10 @@ impl Store {
              VALUES ($1, $2, now())
              ON CONFLICT DO NOTHING",
             &[&watched.workspace_id, &watched.environment_id],
+    ///
+    /// Safe to call on every pass while it stays asleep. The insert is conditional
+    /// and the status is asserted each time: the warden owns the sleeping state, and
+    /// owning it means keeping it true rather than setting it once and hoping.
         )
         .await
         .context("opening a sleep window")?;

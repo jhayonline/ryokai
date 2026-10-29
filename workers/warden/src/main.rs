@@ -104,8 +104,14 @@ async fn pass(store: &mut Store, gauges: &metrics::Metrics, region: &str) -> Res
                 }
             }
 
-            // Still at zero with a window open: nothing to do.
-            (true, Some(_)) => sleeping += 1,
+            // Still at zero with a window open. The status is re-asserted rather
+            // than left alone: the controller observes no ready pods and would
+            // otherwise call this "deploying" forever, and a column with two writers
+            // who disagree is a column nobody can trust.
+            (true, Some(_)) => {
+                store.record_sleep(&watched).await?;
+                sleeping += 1;
+            }
 
             // A replica is back and a window is open: the wake is over.
             (false, Some(window)) => {
