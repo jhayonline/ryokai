@@ -129,7 +129,7 @@ function Hero() {
           {[
             { term: "Region", detail: "Accra, Ghana" },
             { term: "Source", detail: "GitHub App, per repository" },
-            { term: "Payment", detail: "MTN MoMo, Telecel, AT" },
+            { term: "Payment", detail: "Mobile money, card or bank" },
             { term: "Idle compute", detail: "Not charged" },
           ].map((fact) => (
             <div key={fact.term}>
@@ -299,9 +299,9 @@ function SpendSection() {
 
           <div className="flex flex-col">
             <p className="claim">
-              <b>The wallet is prepaid.</b> Top up with MTN MoMo, Telecel Cash or AT
-              Money. The worst a bad month can cost you is what you put in it, and
-              compute stops at a limit you set.
+              <b>The wallet is prepaid.</b> Top up from MTN MoMo, Telecel Cash or AT
+              Money — or with a Visa or Mastercard from your own bank, if that is where
+              you keep it. The worst a bad month can cost you is what you put in it.
             </p>
             <div className="mt-6">
               <WalletSurface />

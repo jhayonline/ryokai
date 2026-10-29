@@ -50,6 +50,16 @@ describe("public landing page", () => {
     expect(starts.length).toBeGreaterThanOrEqual(3);
   });
 
+  test("does not read as mobile money only", () => {
+    // The product is for Ghanaian developers, and plenty of them keep their money in
+    // a bank rather than on a phone. A landing page that names only the three
+    // networks tells those people this is not for them, which was true of this page
+    // until the channels were widened.
+    expect(markup).toMatch(/MTN MoMo/);
+    expect(markup).toMatch(/bank/i);
+    expect(markup).toMatch(/Visa or Mastercard/);
+  });
+
   test("does not invent customers", () => {
     // There are none yet. A logo wall here would be the one thing a hosting company
     // cannot come back from.

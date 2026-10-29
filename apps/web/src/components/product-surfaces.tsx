@@ -128,7 +128,9 @@ export function WalletSurface() {
     <div className="panel">
       <div className="panel__bar">
         <span>wallet · October</span>
-        <span className="ml-auto">MTN MoMo</span>
+        {/* Deliberately no payment method here. Naming one in the only wallet on the
+            page made it read as the only one accepted, which is the impression this
+            product cannot afford to give someone who banks rather than uses MoMo. */}
       </div>
 
       <div className="panel__body">

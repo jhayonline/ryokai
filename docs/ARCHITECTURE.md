@@ -339,7 +339,11 @@ A real screen, not a link to a pricing page. Before the first deploy of an envir
 
 ### Mobile money
 
-Top-ups via MTN MoMo, Telecel Cash and AT Money, plus card for diaspora and corporate customers.
+Top-ups via MTN MoMo, Telecel Cash and AT Money, plus card and bank transfer.
+
+A card is **not** a diaspora option, and describing it as one was wrong. A Visa or Mastercard debit card from a Ghanaian bank settles through exactly the same path, and plenty of the people this platform is for keep their money in a bank rather than on a phone. The interface presents mobile money and bank methods as two equal groups rather than burying the second in a dropdown.
+
+Which channels a deployment can actually offer is **declared by the provider at runtime**, not fixed in the schema. A Ghanaian Paystack account settles mobile money and cards; bank transfer is a channel Paystack runs in other markets. A method the aggregator has not switched on never appears and is refused by the API if asked for anyway — offering something that fails at the last step is worse than not offering it, because by then the customer has already decided to pay.
 
 **Integrate through an aggregator** — Paystack or Hubtel — and present the three networks as channels, behind one internal `PaymentProvider` interface so a second aggregator is configuration rather than a rewrite. One integration, one webhook format, one reconciliation flow, one set of credentials, and no direct commercial relationship with three telcos to negotiate and maintain. Direct telco integration is a decision to make later, from revenue data, not from the start.
 

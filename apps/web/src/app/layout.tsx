@@ -34,7 +34,7 @@ export const metadata: Metadata = {
     template: "%s · Ryokai",
   },
   description:
-    "Ryokai builds your repository, runs it close to your users in Accra, and stops charging for compute the moment it goes idle. Paid from mobile money, in cedis.",
+    "Ryokai builds your repository, runs it close to your users in Accra, and stops charging for compute the moment it goes idle. Paid in cedis, from mobile money or your bank.",
 };
 
 export const viewport: Viewport = {
