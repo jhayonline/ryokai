@@ -666,6 +666,124 @@ describe("the warden role", () => {
   });
 });
 
+describe("the steward role", () => {
+  test("cannot create or remove a datastore", async () => {
+    // It provisions databases customers asked for. One nobody asked for should not be
+    // able to appear, and a row should not be able to vanish while the data it names
+    // is still sitting in object storage.
+    //
+    // Asserted against table-level grants on purpose: its UPDATE is column-level and
+    // shows up in `column_privileges` instead, so an empty result for everything but
+    // SELECT here says it holds no blanket write at all.
+    const grants = await owner<{ privilege_type: string }[]>`
+      SELECT DISTINCT privilege_type FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_steward' AND table_name = 'datastores'
+    `;
+
+    expect(grants.map((grant) => grant.privilege_type).sort()).toEqual(["SELECT"]);
+  });
+
+  test("cannot rename a datastore", async () => {
+    // The name is the variable an application reads its connection string from, so a
+    // steward that could change it could quietly disconnect a running application.
+    // Nor the size or the retention: those are what the customer bought.
+    const columns = await owner<{ column_name: string }[]>`
+      SELECT column_name FROM information_schema.column_privileges
+      WHERE grantee = 'ryokai_steward' AND table_name = 'datastores'
+        AND privilege_type = 'UPDATE'
+    `;
+
+    const names = columns.map((column) => column.column_name);
+
+    expect(names).not.toContain("name");
+    expect(names).not.toContain("size");
+    expect(names).not.toContain("retention_days");
+    expect(names).toContain("status");
+    expect(names).toContain("cluster_name");
+  });
+
+  test("deletes only expired backups", async () => {
+    // The one place it may delete. Everywhere else a delete is a customer losing
+    // something, and the datastore row in particular is the only record that what is
+    // sitting in object storage belongs to somebody.
+    const deletes = await owner<{ table_name: string }[]>`
+      SELECT table_name FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_steward' AND privilege_type = 'DELETE'
+    `;
+
+    expect(deletes.map((row) => row.table_name)).toEqual(["datastore_backups"]);
+  });
+
+  test("cannot read secrets, credentials or money", async () => {
+    // It holds superuser on the cluster storing every customer's data, which is
+    // exactly why it holds almost nothing here.
+    const reachable = await owner<{ table_name: string }[]>`
+      SELECT table_name FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_steward'
+        AND table_name IN ('secret_bundles', 'wallets', 'ledger_entries',
+                           'credentials', 'top_ups', 'usage_ticks')
+    `;
+
+    expect(reachable).toEqual([]);
+  });
+});
+
+describe("the application role and datastores", () => {
+  test("can ask for one and cannot declare it ready", async () => {
+    // `available` is what makes the controller inject a connection string. A web tier
+    // that could write it could point an environment at a database that was never
+    // created, and the first symptom would be an application that will not start.
+    const requested = asWorkspace({ workspaceId: alpha.workspaceId }, (tx) =>
+      tx`
+        INSERT INTO datastores (workspace_id, environment_id, engine, name)
+        VALUES (${alpha.workspaceId}, ${alpha.environmentId}, 'postgres', 'probe')
+        RETURNING id
+      `,
+    );
+
+    await expect(requested).resolves.toHaveLength(1);
+
+    const declared = asWorkspace({ workspaceId: alpha.workspaceId }, (tx) =>
+      tx`UPDATE datastores SET status = 'available' WHERE name = 'probe'`,
+    );
+
+    await expect(declared).rejects.toThrow(/row-level security/i);
+  });
+
+  test("cannot say where a database lives", async () => {
+    // A cluster name the dashboard can write is a cluster the dashboard can point at,
+    // and the one it would point at is somebody else's.
+    const attempt = asWorkspace({ workspaceId: alpha.workspaceId }, (tx) =>
+      tx`UPDATE datastores SET cluster_name = 'elsewhere' WHERE name = 'probe'`,
+    );
+
+    await expect(attempt).rejects.toThrow(/permission denied/i);
+  });
+
+  test("cannot write its own backup records", async () => {
+    // A customer reads their backups. A customer who could write one could claim a
+    // restore point that does not exist, and find out at the worst moment.
+    const attempt = asWorkspace({ workspaceId: alpha.workspaceId }, (tx) =>
+      tx`
+        INSERT INTO datastore_backups
+          (workspace_id, datastore_id, kind, object_key, expires_at)
+        SELECT ${alpha.workspaceId}, id, 'manual', 'invented', now() + interval '1 day'
+        FROM datastores WHERE name = 'probe'
+      `,
+    );
+
+    await expect(attempt).rejects.toThrow(/permission denied/i);
+  });
+
+  test("cannot see another workspace's datastores", async () => {
+    const seen = await asWorkspace({ workspaceId: beta.workspaceId }, (tx) =>
+      tx`SELECT id FROM datastores WHERE name = 'probe'`,
+    );
+
+    expect(seen).toEqual([]);
+  });
+});
+
 describe("scope leakage", () => {
   test("does not survive the transaction that set it", async () => {
     await asWorkspace({ workspaceId: alpha.workspaceId }, (tx) => tx`SELECT 1`);
