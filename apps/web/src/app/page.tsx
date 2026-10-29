@@ -8,6 +8,7 @@ import {
   WalletSurface,
 } from "@/components/product-surfaces.tsx";
 import { priceList } from "@/lib/money.ts";
+import { publishedWakeLatency, type PublishedWakeLatency } from "@/server/sleep.ts";
 
 const RESOURCE_LABELS: Record<string, string> = {
   process_compute: "Compute",
@@ -18,10 +19,19 @@ const RESOURCE_LABELS: Record<string, string> = {
   reserved_capacity: "Always-warm",
 };
 
-export default function Home() {
+export default async function Home() {
   // The same table the meter charges from. A marketing page quoting its own numbers
   // is how a price list and a bill end up disagreeing.
   const rates = priceList();
+
+  // And the same table the dashboard reads its cold starts from. A price can be a
+  // constant because somebody decided it; a wake latency cannot, because nobody
+  // decides it — it is whatever the measurements say this week, including the weeks
+  // they say something unflattering.
+  // Null when the figures could not be read, which is not the same as none being
+  // published. This page is where people arrive, so it renders without them rather
+  // than failing with them.
+  const wakes = await publishedWakeLatency();
 
   return (
     <div className="lattice min-h-screen">
@@ -49,7 +59,7 @@ export default function Home() {
           stage="SPEND"
           trace="wallet ₵48.60 · compute ₵12.40 · asleep 14h today"
         />
-        <SpendSection />
+        <SpendSection wakes={wakes} />
 
         <Pricing rates={rates} />
         <Closing />
@@ -271,7 +281,7 @@ function RunSection() {
   );
 }
 
-function SpendSection() {
+function SpendSection({ wakes }: { wakes: readonly PublishedWakeLatency[] | null }) {
   return (
     <section id="spend" className="scroll-mt-16">
       <div className="shell pt-16 pb-12 sm:pt-20">
@@ -295,6 +305,8 @@ function SpendSection() {
             <div className="mt-6">
               <SleepMeter />
             </div>
+
+            {wakes !== null && <ColdStarts wakes={wakes} />}
           </div>
 
           <div className="flex flex-col">
@@ -310,6 +322,72 @@ function SpendSection() {
         </div>
       </div>
     </section>
+  );
+}
+
+/**
+ * What waking up actually takes, from the platform's own records.
+ *
+ * Every hosting company that sells scale-to-zero describes the cold start as "almost
+ * instant" and none of them says how they know. This is the measured figure, the
+ * number of wakes it came from, and nothing when there is nothing — an empty table
+ * says the platform has not measured enough yet, which is a true sentence and a
+ * better one than a confident number with no wakes behind it.
+ */
+function ColdStarts({ wakes }: { wakes: readonly PublishedWakeLatency[] }) {
+  return (
+    <div className="mt-8 border-t border-rule pt-5">
+      <p className="text-[0.9375rem] text-ink">
+        <b>The first request after a sleep waits.</b> Here is how long, measured.
+      </p>
+
+      {wakes.length === 0 ? (
+        <p className="mt-2 max-w-[56ch] text-[0.9375rem] leading-relaxed text-ink-soft">
+          Not enough wakes measured yet to publish a figure. This fills in from real
+          traffic rather than from a benchmark run on a good day.
+        </p>
+      ) : (
+        <table className="mt-4 w-full border-collapse text-[0.9375rem]">
+          <caption className="sr-only">
+            Measured cold start by framework, over the last seven days
+          </caption>
+          <thead>
+            <tr className="border-b border-rule text-left text-[0.8125rem] text-ink-faint">
+              <th scope="col" className="py-2 pr-4 font-medium">
+                Framework
+              </th>
+              <th scope="col" className="py-2 pr-4 text-right font-medium">
+                Typical
+              </th>
+              <th scope="col" className="py-2 pr-4 text-right font-medium">
+                Slowest 5%
+              </th>
+              <th scope="col" className="py-2 text-right font-medium">
+                Wakes
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {wakes.map((wake) => (
+              <tr key={wake.framework} className="border-b border-rule-soft">
+                <td className="py-2 pr-4">{wake.framework}</td>
+                <td className="py-2 pr-4 text-right font-mono tabular-nums">
+                  {(wake.p50Ms / 1000).toFixed(1)}s
+                </td>
+                <td className="py-2 pr-4 text-right font-mono tabular-nums">
+                  {(wake.p95Ms / 1000).toFixed(1)}s
+                </td>
+                {/* Shown rather than tucked away: a p95 over six wakes is not a
+                    statistic, and the reader is owed the means to notice that. */}
+                <td className="py-2 text-right font-mono tabular-nums text-ink-faint">
+                  {wake.measured}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
   );
 }
 

@@ -156,15 +156,31 @@ export interface PublishedWakeLatency {
  * across every workspace and the rows carry no workspace, no environment and no
  * customer. Published figures are public, which is why this is the one read in the
  * application that steps outside row-level security without a workspace in hand.
+ *
+ * Returns null when the figures cannot be read at all, which the public page needs to
+ * tell apart from an empty list. An empty list means nothing has been measured yet
+ * and is worth saying out loud; a failed read means we do not know, and a page that
+ * renders "not enough wakes measured" during a database outage would be stating
+ * something it has no way of knowing. The landing page is also the page that most
+ * needs to stay up when the database is down, since it is where people arrive.
  */
-export async function publishedWakeLatency(): Promise<readonly PublishedWakeLatency[]> {
-  const sql = unscoped();
+export async function publishedWakeLatency(): Promise<
+  readonly PublishedWakeLatency[] | null
+> {
+  try {
+    const sql = unscoped();
 
-  return sql<PublishedWakeLatency[]>`
-    SELECT framework, measured, p50_ms, p95_ms, window_start, window_end
-    FROM wake_latency_stats
-    ORDER BY measured DESC, framework
-  `;
+    return await sql<PublishedWakeLatency[]>`
+      SELECT framework, measured, p50_ms, p95_ms, window_start, window_end
+      FROM wake_latency_stats
+      ORDER BY measured DESC, framework
+    `;
+  } catch (error) {
+    // Logged rather than swallowed. Degrading quietly is right for the page and wrong
+    // for whoever has to work out why the figures stopped appearing.
+    console.error("could not read the published wake latencies", error);
+    return null;
+  }
 }
 
 /**
