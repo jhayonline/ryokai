@@ -105,7 +105,12 @@ async fn main() -> Result<()> {
                     // failed pass: every datastore is claimed before work starts and
                     // either reaches `available` or is recorded as failed with the
                     // reason, so the next pass sees a state rather than a guess.
-                    tracing::error!(%error, "a steward pass failed");
+                    //
+                    // `{error:#}` rather than `%error`, because anyhow's plain
+                    // Display shows only the outermost context — "recording a backup"
+                    // without the database error that explains it, which is the half
+                    // worth having at three in the morning.
+                    tracing::error!(error = format!("{error:#}"), "a steward pass failed");
                 }
             }
             _ = terminate.recv() => break,
@@ -168,6 +173,12 @@ async fn pass(
         }
     }
 
+    // What the operator has backed up, recorded against the datastores it covers.
+    // Walked afresh every pass rather than remembered: the unique index is what makes
+    // that cheap, and a steward that kept its own high-water mark would miss every
+    // backup taken while it was restarting.
+    record_backups(store, kube, settings, gauges).await?;
+
     // Restores after provisioning, because a restore's target is an ordinary
     // datastore and has to exist before anything can be copied into it.
     let restores = store.pending_restores(&settings.region).await?;
@@ -190,6 +201,60 @@ async fn pass(
     }
 
     gauges.last_pass.touch();
+    Ok(())
+}
+
+/// Writes one row per datastore for every backup the operator has completed.
+///
+/// A physical backup is of a cluster, not a database: one object covers every
+/// customer sharing it. Each of them gets a row pointing at the same object, which is
+/// what makes retention a per-customer figure and lets row-level security answer
+/// "which backups are mine" without reaching into anything operational.
+async fn record_backups(
+    store: &Store,
+    kube: &kube::Client,
+    settings: &Settings,
+    gauges: &metrics::Metrics,
+) -> Result<()> {
+    let backups =
+        cluster::completed_backups(kube, &settings.data_namespace, &settings.shared_cluster)
+            .await?;
+
+    if backups.is_empty() {
+        return Ok(());
+    }
+
+    let datastores = store.datastores_on(&settings.shared_cluster).await?;
+
+    for (id, workspace_id, retention_days) in datastores {
+        for backup in &backups {
+            // A backup taken before a datastore existed is not a point that datastore
+            // can be restored to. Recording one would offer a customer a moment at
+            // which their database was not there.
+            let written = store
+                .record_backup(&store::RecordedBackup {
+                    datastore_id: id,
+                    workspace_id,
+                    kind: &backup.kind,
+                    object_key: &backup.object_key,
+                    started_at: backup.started_at,
+                    completed_at: backup.completed_at,
+                    retention_days,
+                })
+                .await?;
+
+            if written {
+                gauges.backups.add(1);
+                tracing::info!(
+                    datastore = %id,
+                    kind = %backup.kind,
+                    object = %backup.object_key,
+                    "backup recorded"
+                );
+            }
+        }
+    }
+
     Ok(())
 }
 

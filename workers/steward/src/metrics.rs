@@ -26,6 +26,10 @@ pub struct Metrics {
     pub restoring: Gauge,
     pub restores: Counter,
     pub restore_failures: Counter,
+
+    /// Backups newly recorded. Zero for a long stretch means the nightly schedule has
+    /// stopped producing them, which is invisible until somebody needs one.
+    pub backups: Counter,
 }
 
 impl Metrics {
@@ -67,6 +71,12 @@ impl Metrics {
                 "Restores that did not complete.",
                 Kind::Counter,
                 self.restore_failures.value() as f64,
+            ),
+            Sample::new(
+                "ryokai_steward_backups_recorded_total",
+                "Completed backups newly recorded against a datastore.",
+                Kind::Counter,
+                self.backups.value() as f64,
             ),
         ])
     }

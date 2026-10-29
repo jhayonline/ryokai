@@ -12,6 +12,7 @@
 
 use crate::naming;
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::api::networking::v1::{
     NetworkPolicy, NetworkPolicyIngressRule, NetworkPolicyPeer, NetworkPolicyPort,
@@ -20,7 +21,8 @@ use k8s_openapi::api::networking::v1::{
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::Client;
-use kube::api::{Api, Patch, PatchParams};
+use kube::api::{Api, ListParams, Patch, PatchParams};
+use kube::core::{ApiResource, DynamicObject, GroupVersionKind};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -198,6 +200,106 @@ pub async fn admit_environment(
         .context("admitting an environment to the data namespace")?;
 
     Ok(())
+}
+
+/// One completed physical backup of a cluster.
+#[derive(Debug, Clone)]
+pub struct ClusterBackup {
+    /// Where it is in object storage, as the operator reports it.
+    pub object_key: String,
+    /// Scheduled or asked for by hand, which matters: a restore drill that only ever
+    /// exercises manual backups has not tested the nightly ones.
+    pub kind: String,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: DateTime<Utc>,
+}
+
+/// The backups of one cluster that actually finished.
+///
+/// An incomplete backup is excluded, not reported as pending. The restore screen
+/// reads these, and offering a moment that cannot be recovered to is worse than
+/// offering nothing — the customer finds out at the point of using it.
+pub async fn completed_backups(
+    client: &Client,
+    namespace: &str,
+    cluster: &str,
+) -> Result<Vec<ClusterBackup>> {
+    let resource =
+        ApiResource::from_gvk(&GroupVersionKind::gvk("postgresql.cnpg.io", "v1", "Backup"));
+
+    let api: Api<DynamicObject> = Api::namespaced_with(client.clone(), namespace, &resource);
+
+    let all = api
+        .list(&ListParams::default())
+        .await
+        .context("listing the operator's backups")?;
+
+    let mut backups = Vec::new();
+
+    for object in all {
+        let spec_cluster = object
+            .data
+            .get("spec")
+            .and_then(|spec| spec.get("cluster"))
+            .and_then(|c| c.get("name"))
+            .and_then(serde_json::Value::as_str);
+
+        if spec_cluster != Some(cluster) {
+            continue;
+        }
+
+        let Some(status) = object.data.get("status") else {
+            continue;
+        };
+
+        if status.get("phase").and_then(serde_json::Value::as_str) != Some("completed") {
+            continue;
+        }
+
+        let text = |key: &str| {
+            status
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+
+        let (Some(id), Some(path), Some(server), Some(started), Some(stopped)) = (
+            text("backupId"),
+            text("destinationPath"),
+            text("serverName"),
+            text("startedAt"),
+            text("stoppedAt"),
+        ) else {
+            continue;
+        };
+
+        let parse = |value: &str| {
+            DateTime::parse_from_rfc3339(value)
+                .map(|at| at.with_timezone(&Utc))
+                .ok()
+        };
+
+        let (Some(started_at), Some(completed_at)) = (parse(&started), parse(&stopped)) else {
+            continue;
+        };
+
+        // A ScheduledBackup stamps the backups it creates with its own name. Anything
+        // without that owner was asked for by a person.
+        let scheduled = object
+            .metadata
+            .owner_references
+            .as_ref()
+            .is_some_and(|owners| owners.iter().any(|owner| owner.kind == "ScheduledBackup"));
+
+        backups.push(ClusterBackup {
+            object_key: format!("{path}/{server}/base/{id}"),
+            kind: if scheduled { "scheduled" } else { "manual" }.to_owned(),
+            started_at,
+            completed_at,
+        });
+    }
+
+    Ok(backups)
 }
 
 /// Withdraws the admission. Called when a datastore goes away.

@@ -24,6 +24,21 @@ pub struct Pending {
     pub namespace: String,
 }
 
+/// One backup, as it is about to be written down.
+///
+/// A struct because the alternative is seven positional arguments, two of which are
+/// uuids and two of which are timestamps — an order that can be got wrong silently.
+#[derive(Debug)]
+pub struct RecordedBackup<'a> {
+    pub datastore_id: Uuid,
+    pub workspace_id: Uuid,
+    pub kind: &'a str,
+    pub object_key: &'a str,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: DateTime<Utc>,
+    pub retention_days: i32,
+}
+
 /// A restore the customer has asked for and nobody has finished.
 #[derive(Debug, Clone)]
 pub struct PendingRestore {
@@ -123,6 +138,84 @@ impl Store {
                 namespace: ryokai_shared::naming::environment_namespace(row.get("environment_id")),
             })
             .collect())
+    }
+
+    /// Datastores a cluster's backups should be recorded against.
+    ///
+    /// Only the available ones. A datastore still provisioning has nothing in the
+    /// backup yet, and recording one against it would offer a restore point from
+    /// before the database existed.
+    pub async fn datastores_on(&self, cluster: &str) -> Result<Vec<(Uuid, Uuid, i32)>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT id, workspace_id, retention_days
+                 FROM datastores
+                 WHERE cluster_name = $1
+                   AND status = 'available'
+                   AND deleted_at IS NULL",
+                &[&cluster],
+            )
+            .await
+            .context("reading datastores on a cluster")?;
+
+        Ok(rows
+            .iter()
+            .map(|row| {
+                (
+                    row.get("id"),
+                    row.get("workspace_id"),
+                    row.get("retention_days"),
+                )
+            })
+            .collect())
+    }
+
+    /// Records one completed backup against one datastore.
+    ///
+    /// Ignores a backup already recorded. The steward re-walks the operator's
+    /// backups on every pass rather than remembering which it has seen, so the unique
+    /// index is what keeps the restore screen from offering the same moment a hundred
+    /// times over.
+    pub async fn record_backup(&self, backup: &RecordedBackup<'_>) -> Result<bool> {
+        let RecordedBackup {
+            datastore_id,
+            workspace_id,
+            kind,
+            object_key,
+            started_at,
+            completed_at,
+            retention_days,
+        } = backup;
+
+        let written = self
+            .client
+            .execute(
+                "INSERT INTO datastore_backups
+                     (workspace_id, datastore_id, kind, object_key,
+                      started_at, completed_at, expires_at)
+                 -- $6 is cast explicitly because it is used twice: once as the
+                 -- completion time and once as the base of the expiry. Without the
+                 -- cast Postgres deduces a type from each use and refuses the
+                 -- disagreement, which reads as a bug in the data rather than in the
+                 -- statement.
+                 VALUES ($1, $2, $3::text::backup_kind, $4, $5, $6::timestamptz,
+                         $6::timestamptz + make_interval(days => $7))
+                 ON CONFLICT (datastore_id, object_key) DO NOTHING",
+                &[
+                    workspace_id,
+                    datastore_id,
+                    kind,
+                    object_key,
+                    started_at,
+                    completed_at,
+                    retention_days,
+                ],
+            )
+            .await
+            .context("recording a backup")?;
+
+        Ok(written == 1)
     }
 
     /// Restores still running, in this region.
