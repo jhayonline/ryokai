@@ -29,7 +29,7 @@ Three commitments drive every decision below.
 | Platform datastore | PostgreSQL |
 | Work distribution | Redis Streams |
 | Tenant databases | CloudNativePG (PostgreSQL), Valkey |
-| Edge | ingress + TLS via cert-manager, request activator for sleeping workloads |
+| Edge | ingress + TLS via cert-manager, KEDA's HTTP interceptor holding requests for sleeping workloads |
 | Metrics / logs | VictoriaMetrics, Vector |
 | Object storage | SeaweedFS (S3 API) |
 
@@ -262,6 +262,12 @@ A wake is: scale the Deployment, schedule the pod, pull the image if it is not c
 Mitigations worth building rather than promising around: keep the last Artifact's layers cached on the node after sleep so a wake is not a registry pull; pre-pull on deploy; set readiness probes that are accurate rather than optimistic. Then publish the measured p50 and p95 per framework and keep them current. An **always-warm** option — a replica floor of one, priced accordingly — is both an honest upsell and the correct answer for anyone who finds cold starts unacceptable.
 
 Every wake writes its latency to the `SleepWindow`. When a customer says "it was slow once," there is a record.
+
+**What the first measurements said.** The prediction above was 1–8 seconds "dominated by image pull and runtime boot", and the first real wake came in at 7.0 seconds — inside the range, and for the wrong reason. Broken down, the pod was scheduled immediately, the container was running inside a second, and the remaining six were the readiness probe: its first attempt arrived a fraction too early and its next was five seconds behind it. The image was on the node throughout.
+
+A startup probe at a one-second cadence took it to 3.0 seconds. So the first of the mitigations above — layer caching and pre-pull — addresses something that was not the bottleneck on a single-node cluster, and the third, "readiness probes that are accurate rather than optimistic", turned out to mean *frequent* rather than accurate. Pre-pull is worth revisiting when there is a multi-node cluster where the image genuinely may not be local, and not before: the reason the probe cadence went unnoticed for a whole phase is that it was never measured, and building the pre-pull would have made the same mistake twice.
+
+Two numbers are worth keeping apart. The measurement in `SleepWindow` runs from the pod's creation to its first readiness, which is what the platform controls. The visitor also waits for the interceptor's queue and for TLS, and saw 3.7 seconds against the recorded 3.0. Neither figure is wrong; the published one is the one the platform can be held to.
 
 ---
 
