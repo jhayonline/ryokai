@@ -146,6 +146,10 @@ Join phases 2 and 3 into the actual product experience.
 
 **Done when:** an idle environment sleeps, the next request is served rather than refused, compute accrual provably stops during the sleep window and resumes on wake, and the measured wake latency is published rather than estimated.
 
+**What the measurement said.** The pre-pull bullet assumed the image pull dominates a cold start. On the development cluster it does not: a woken pod is scheduled immediately and has its container running inside a second, and the six seconds after that were the readiness probe's cadence — the first attempt arriving a fraction too early and the next one five seconds behind it. A startup probe at a one-second cadence took the measured wake from 7000ms to 3000ms, which is a larger improvement than pre-pulling an image that was already on the node could ever have produced.
+
+Pre-pull stays on the list for the multi-node cluster of phase 10, where the image genuinely may not be local — but it is deferred rather than built, because building machinery against an unmeasured assumption is how the probe cadence went unnoticed in the first place.
+
 Deliberately after billing: scale-to-zero is a billing feature as much as an infrastructure one, and it is easier to prove compute charges stop when there is a ledger to prove it against.
 
 ---
