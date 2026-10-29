@@ -11,6 +11,7 @@
 
 mod config;
 mod desired;
+mod hostnames;
 mod metrics;
 mod naming;
 mod objects;
@@ -62,6 +63,12 @@ async fn main() -> Result<()> {
         std::env::var("RYOKAI_METRICS_LISTEN").unwrap_or_else(|_| "0.0.0.0:9101".to_owned()),
     );
 
+    // Explicit resolvers when given, the host's own configuration otherwise. In the
+    // cluster the pod's resolver is CoreDNS, which answers for internal names first
+    // and caches — neither of which is wanted when the question is about a customer's
+    // public zone.
+    let resolver = hostnames::resolver(&config.dns_resolvers)?;
+
     let reconciler = Reconciler::new(client, config.clone());
     let mut store = Store::connect(&config.database_url).await?;
 
@@ -85,6 +92,17 @@ async fn main() -> Result<()> {
                             continue;
                         }
                     }
+                }
+
+                // Hostname proofs before reconciling, so a name verified this pass
+                // gets its Ingress rule in the same pass rather than the next one. A
+                // failure here is logged and does not stop the reconcile: DNS being
+                // unreachable should not stop the cluster being made to match the
+                // database.
+                if let Err(error) =
+                    verify_hostnames(&store, &resolver, &config.region, &metrics).await
+                {
+                    tracing::error!("hostname verification failed: {error:#}");
                 }
 
                 // One failed pass is logged and retried on the next tick. Exiting
@@ -114,6 +132,60 @@ async fn main() -> Result<()> {
             _ = terminate.recv() => {
                 tracing::info!("terminated, stopping");
                 break;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Looks for the proof on every hostname still waiting for one.
+///
+/// Each claim is independent: a lookup that times out for one domain must not stop
+/// the others being checked, because one customer's unreachable nameserver would
+/// otherwise hold up everybody's verification.
+async fn verify_hostnames(
+    store: &Store,
+    resolver: &hickory_resolver::TokioResolver,
+    region: &str,
+    metrics: &metrics::Metrics,
+) -> anyhow::Result<()> {
+    let claims = store.unverified_hostnames(region).await?;
+
+    metrics.hostnames_awaiting.set(claims.len() as u64);
+
+    for claim in claims {
+        let challenge = hostnames::challenge_name(&claim.hostname);
+
+        let found = match hostnames::lookup_txt(resolver, &challenge).await {
+            Ok(found) => found,
+            Err(error) => {
+                // A resolver failure is not the customer's answer. It is recorded as
+                // a look that happened — so the dashboard's "last checked" stays
+                // honest — and nothing is concluded from it.
+                tracing::warn!(hostname = %claim.hostname, "could not resolve: {error:#}");
+                store.hostname_checked(claim.id).await?;
+                continue;
+            }
+        };
+
+        let looked_for = (chrono::Utc::now() - claim.claimed_at)
+            .to_std()
+            .unwrap_or_default();
+
+        match hostnames::assess(&found, &claim.token, looked_for, &challenge) {
+            hostnames::Verdict::Verified => {
+                store.hostname_verified(claim.id).await?;
+                metrics.hostnames_verified.add(1);
+                tracing::info!(hostname = %claim.hostname, "ownership proved");
+            }
+            hostnames::Verdict::StillLooking => {
+                store.hostname_checked(claim.id).await?;
+            }
+            hostnames::Verdict::GaveUp(reason) => {
+                store.hostname_failed(claim.id, &reason).await?;
+                metrics.hostnames_abandoned.add(1);
+                tracing::warn!(hostname = %claim.hostname, %reason, "stopped looking");
             }
         }
     }

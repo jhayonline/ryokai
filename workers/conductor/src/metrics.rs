@@ -21,6 +21,15 @@ pub struct Metrics {
 
     /// Namespaces removed, cumulative. A sudden jump here is worth noticing.
     pub namespaces_removed: Counter,
+
+    /// Hostname claims still waiting for their TXT record.
+    ///
+    /// Expected to be non-zero much of the time — a customer adding a domain is
+    /// waiting on a registrar, not on us — so it is the age of the oldest that would
+    /// be worth alerting on rather than the count.
+    pub hostnames_awaiting: Gauge,
+    pub hostnames_verified: Counter,
+    pub hostnames_abandoned: Counter,
 }
 
 impl Metrics {
@@ -64,6 +73,24 @@ impl Metrics {
                 "Tenant namespaces removed because their environment was gone.",
                 Kind::Counter,
                 self.namespaces_removed.value() as f64,
+            ),
+            Sample::new(
+                "ryokai_conductor_hostnames_awaiting_proof",
+                "Custom domains claimed whose TXT record has not been found yet.",
+                Kind::Gauge,
+                self.hostnames_awaiting.value() as f64,
+            ),
+            Sample::new(
+                "ryokai_conductor_hostnames_verified_total",
+                "Custom domains whose ownership was proved.",
+                Kind::Counter,
+                self.hostnames_verified.value() as f64,
+            ),
+            Sample::new(
+                "ryokai_conductor_hostnames_abandoned_total",
+                "Custom domains the platform stopped looking for.",
+                Kind::Counter,
+                self.hostnames_abandoned.value() as f64,
             ),
         ])
     }

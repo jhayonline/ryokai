@@ -41,6 +41,9 @@ aes-gcm = "0.10"
 # A direct dependency so the TLS backend is a choice rather than whatever feature
 # unification happens to produce. See main() for why it is installed explicitly.
 rustls = { version = "0.23", features = ["ring"] }
+# Resolving TXT records for custom-domain verification. The standard library and
+# tokio only resolve addresses; a TXT lookup needs a real DNS client.
+hickory-resolver = { version = "0.25", default-features = false, features = ["tokio", "system-config"] }
 base64 = "0.22"
 
 [lints]

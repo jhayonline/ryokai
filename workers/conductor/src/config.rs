@@ -14,6 +14,11 @@ pub struct Config {
 
     /// Environments in other regions belong to other controllers.
     pub region: String,
+    /// Where to send DNS questions about customers' domains.
+    ///
+    /// Empty means the host's own configuration, which is right in development. In
+    /// the cluster it is set explicitly, because the pod's resolver is CoreDNS.
+    pub dns_resolvers: Vec<std::net::SocketAddr>,
 
     /// Hostnames are built under this.
     pub base_domain: String,
@@ -50,6 +55,16 @@ impl Config {
         Ok(Self {
             database_url: required("RYOKAI_CONDUCTOR_DATABASE_URL")?,
             region: optional("RYOKAI_REGION", "accra-1"),
+            dns_resolvers: optional("RYOKAI_DNS_RESOLVERS", "")
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(|entry| {
+                    entry
+                        .parse()
+                        .with_context(|| format!("RYOKAI_DNS_RESOLVERS has a bad address: {entry}"))
+                })
+                .collect::<Result<Vec<_>>>()?,
             base_domain: optional("RYOKAI_BASE_DOMAIN", "ryokai.test"),
             ingress_class: optional("RYOKAI_INGRESS_CLASS", "traefik"),
             secret_key,

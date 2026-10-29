@@ -351,6 +351,110 @@ impl Store {
                 .is_some()),
         }
     }
+
+    /// Hostname claims still waiting for their proof, in this region.
+    ///
+    /// Oldest check first, so a name added an hour ago is looked at before one added
+    /// a minute ago. Without the ordering a busy workspace adding domains could keep
+    /// an older claim at the back of the queue indefinitely.
+    pub async fn unverified_hostnames(&self, region: &str) -> Result<Vec<Claim>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT h.id, h.hostname, h.verification_token, h.created_at
+                 FROM hostnames h
+                 JOIN environments e ON e.id = h.environment_id
+                 WHERE e.region = $1
+                   AND h.verification = 'pending'
+                   AND h.deleted_at IS NULL
+                   AND e.deleted_at IS NULL
+                 ORDER BY h.last_checked_at NULLS FIRST
+                 LIMIT 50",
+                &[&region],
+            )
+            .await
+            .context("reading hostname claims awaiting proof")?;
+
+        Ok(rows
+            .iter()
+            .map(|row| Claim {
+                id: row.get("id"),
+                hostname: row.get("hostname"),
+                token: row.get("verification_token"),
+                claimed_at: row.get("created_at"),
+            })
+            .collect())
+    }
+
+    /// Records that the platform looked and did not find it yet.
+    ///
+    /// Written even when nothing changed, because the timestamp is the thing the
+    /// customer is shown. A dashboard that cannot say when it last looked leaves
+    /// somebody refreshing a page with no idea whether anything is happening.
+    pub async fn hostname_checked(&self, id: Uuid) -> Result<()> {
+        self.client
+            .execute(
+                "UPDATE hostnames SET last_checked_at = now() WHERE id = $1",
+                &[&id],
+            )
+            .await
+            .context("recording a hostname check")?;
+
+        Ok(())
+    }
+
+    /// Records that the proof was found.
+    ///
+    /// Clears any earlier failure: a claim that gave up and was then satisfied is
+    /// verified, and leaving the old reason beside it would have the dashboard
+    /// explaining a problem that no longer exists.
+    pub async fn hostname_verified(&self, id: Uuid) -> Result<()> {
+        self.client
+            .execute(
+                "UPDATE hostnames
+                    SET verification = 'verified',
+                        verified_at = coalesce(verified_at, now()),
+                        last_checked_at = now(),
+                        failure_reason = NULL,
+                        updated_at = now()
+                  WHERE id = $1",
+                &[&id],
+            )
+            .await
+            .context("recording a verified hostname")?;
+
+        Ok(())
+    }
+
+    /// Records that the platform stopped looking, and why.
+    pub async fn hostname_failed(&self, id: Uuid, reason: &str) -> Result<()> {
+        let reason: String = reason.chars().take(500).collect();
+
+        self.client
+            .execute(
+                "UPDATE hostnames
+                    SET verification = 'failed',
+                        last_checked_at = now(),
+                        failure_reason = $2,
+                        updated_at = now()
+                  WHERE id = $1",
+                &[&id, &reason],
+            )
+            .await
+            .context("recording a failed hostname claim")?;
+
+        Ok(())
+    }
+}
+
+/// A hostname claim the platform has yet to prove.
+#[derive(Debug, Clone)]
+pub struct Claim {
+    pub id: Uuid,
+    pub hostname: String,
+    pub token: String,
+    /// When the customer claimed it, which is what the give-up clock runs from.
+    pub claimed_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// Maps a pod's Kubernetes state onto the platform's own vocabulary.
