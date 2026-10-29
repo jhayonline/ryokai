@@ -3,12 +3,12 @@
 import { useState } from "react";
 import { post } from "@/lib/api.ts";
 
-const CHANNELS = [
-  { value: "mtn_momo", label: "MTN MoMo" },
-  { value: "telecel_cash", label: "Telecel Cash" },
-  { value: "at_money", label: "AT Money" },
-  { value: "card", label: "Card" },
-] as const;
+export interface ChannelOption {
+  readonly value: string;
+  readonly label: string;
+  readonly detail: string;
+  readonly needsPhone: boolean;
+}
 
 /** Round figures, in pesewas. What people actually top up. */
 const AMOUNTS = [1000n, 2000n, 5000n, 10000n];
@@ -22,9 +22,15 @@ const AMOUNTS = [1000n, 2000n, 5000n, 10000n];
  * optimistically. Optimistic credit on a prepaid product is a hole: anyone willing to
  * abandon a charge can spend money that never arrived.
  */
-export function TopUpForm({ workspace }: { workspace: string }) {
+export function TopUpForm({
+  workspace,
+  channels,
+}: {
+  workspace: string;
+  channels: readonly ChannelOption[];
+}) {
   const [amount, setAmount] = useState(2000n);
-  const [channel, setChannel] = useState<string>("mtn_momo");
+  const [channel, setChannel] = useState<string>(channels[0]?.value ?? "card");
   const [phone, setPhone] = useState("");
   const [state, setState] = useState<"idle" | "starting" | "pending">("idle");
   const [problem, setProblem] = useState<string | null>(null);
@@ -61,6 +67,15 @@ export function TopUpForm({ workspace }: { workspace: string }) {
     setState("pending");
   }
 
+  const chosen = channels.find((option) => option.value === channel);
+  const needsPhone = chosen?.needsPhone === true;
+
+  // Money on a phone, and money in a bank. Split because they are different
+  // decisions: one needs the number you hold the money on, the other sends you to a
+  // page to type a card into.
+  const onPhone = channels.filter((option) => option.needsPhone);
+  const elsewhere = channels.filter((option) => !option.needsPhone);
+
   if (state === "pending") {
     return (
       <div className="plate bg-paper p-5">
@@ -69,9 +84,9 @@ export function TopUpForm({ workspace }: { workspace: string }) {
           Waiting for your confirmation
         </p>
         <p className="mt-2 max-w-[48ch] text-[0.9375rem] leading-relaxed text-ink-soft">
-          {channel === "card"
-            ? "Finish the payment in the window that opened."
-            : "Approve the prompt on your phone. It can take up to a minute."}{" "}
+          {needsPhone
+            ? "Approve the prompt on your phone. It can take up to a minute."
+            : "Finish the payment in the window that opened."}{" "}
           Your balance updates here when the payment clears — you do not need to stay
           on this page.
         </p>
@@ -110,35 +125,56 @@ export function TopUpForm({ workspace }: { workspace: string }) {
         </div>
       </fieldset>
 
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
-        <label className="block">
-          <span className="block text-[0.9375rem] font-medium">Pay with</span>
-          <select
-            value={channel}
-            onChange={(event) => setChannel(event.target.value)}
-            className="control mt-1.5 w-full"
-          >
-            {CHANNELS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
+      <fieldset className="mt-5 border-0 p-0">
+        <legend className="text-[0.9375rem] font-semibold">Pay with</legend>
 
-        {channel !== "card" && (
-          <label className="block">
-            <span className="block text-[0.9375rem] font-medium">Mobile number</span>
-            <input
-              value={phone}
-              onChange={(event) => setPhone(event.target.value)}
-              inputMode="numeric"
-              placeholder="0241234567"
-              className="control mt-1.5 w-full"
-            />
-          </label>
+        {onPhone.length > 0 && (
+          <>
+            <p className="mt-2 text-[0.8125rem] text-ink-faint">Mobile money</p>
+            <div className="mt-1.5 grid gap-1.5">
+              {onPhone.map((option) => (
+                <Method
+                  key={option.value}
+                  option={option}
+                  chosen={channel === option.value}
+                  onChoose={setChannel}
+                />
+              ))}
+            </div>
+          </>
         )}
-      </div>
+
+        {elsewhere.length > 0 && (
+          <>
+            <p className="mt-4 text-[0.8125rem] text-ink-faint">From a bank</p>
+            <div className="mt-1.5 grid gap-1.5">
+              {elsewhere.map((option) => (
+                <Method
+                  key={option.value}
+                  option={option}
+                  chosen={channel === option.value}
+                  onChoose={setChannel}
+                />
+              ))}
+            </div>
+          </>
+        )}
+      </fieldset>
+
+      {needsPhone && (
+        <label className="mt-4 block">
+          <span className="block text-[0.9375rem] font-medium">
+            Number to charge
+          </span>
+          <input
+            value={phone}
+            onChange={(event) => setPhone(event.target.value)}
+            inputMode="numeric"
+            placeholder="0241234567"
+            className="control mt-1.5 w-full"
+          />
+        </label>
+      )}
 
       {problem !== null && (
         <p
@@ -154,9 +190,52 @@ export function TopUpForm({ workspace }: { workspace: string }) {
       </button>
 
       <p className="mt-3 max-w-[52ch] text-[0.8125rem] leading-relaxed text-ink-faint">
-        Your network charges a transfer fee on top of this. The amount above is what
-        reaches your Ryokai balance.
+        {needsPhone
+          ? "Your network charges a transfer fee on top of this."
+          : "Your bank may charge a fee on top of this."}{" "}
+        The amount above is what reaches your Ryokai balance.
       </p>
     </form>
+  );
+}
+
+/**
+ * One way to pay.
+ *
+ * A row with its own explanation rather than an option in a select. A select hides
+ * every choice but one behind a click, and the whole point here is that somebody who
+ * keeps their money in a bank can see at a glance that they are catered for.
+ */
+function Method({
+  option,
+  chosen,
+  onChoose,
+}: {
+  option: ChannelOption;
+  chosen: boolean;
+  onChoose: (value: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onChoose(option.value)}
+      aria-pressed={chosen}
+      className={`flex items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+        chosen ? "border-ink bg-paper-sunk" : "border-rule hover:border-ink-faint"
+      }`}
+    >
+      <span
+        aria-hidden="true"
+        className={`grid size-4 shrink-0 place-items-center rounded-full border ${
+          chosen ? "border-cedi" : "border-rule"
+        }`}
+      >
+        {chosen && <span className="size-2 rounded-full bg-cedi" />}
+      </span>
+      <span className="min-w-0">
+        <span className="block text-[0.9375rem]">{option.label}</span>
+        <span className="block text-[0.8125rem] text-ink-faint">{option.detail}</span>
+      </span>
+    </button>
   );
 }

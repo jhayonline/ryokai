@@ -15,6 +15,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   hintFrom,
   pesewasFrom,
+  type Channel,
   type ChargeRequest,
   type ChargeStarted,
   type PaymentProvider,
@@ -22,21 +23,65 @@ import {
 } from "./provider.ts";
 
 /** What Paystack calls the three networks. */
-const CHANNEL_CODE: Record<string, string> = {
+const NETWORK_CODE: Record<string, string> = {
   mtn_momo: "mtn",
   telecel_cash: "vod",
   at_money: "atl",
-  card: "card",
 };
+
+/**
+ * What a Ghanaian Paystack account can settle today.
+ *
+ * Mobile money and cards. Bank transfer is a channel Paystack runs in some markets
+ * and not this one, so it is absent here rather than offered and failed — and when it
+ * is switched on, it is one entry in this list rather than a migration.
+ *
+ * A card is not a diaspora-only option. A Visa or Mastercard debit card from any
+ * Ghanaian bank settles through exactly this path, which is how someone who keeps
+ * their money in a bank rather than on a phone pays.
+ */
+const SUPPORTED: readonly Channel[] = [
+  {
+    value: "mtn_momo",
+    label: "MTN MoMo",
+    detail: "Approve a prompt on your phone",
+    needsPhone: true,
+  },
+  {
+    value: "telecel_cash",
+    label: "Telecel Cash",
+    detail: "Approve a prompt on your phone",
+    needsPhone: true,
+  },
+  {
+    value: "at_money",
+    label: "AT Money",
+    detail: "Approve a prompt on your phone",
+    needsPhone: true,
+  },
+  {
+    value: "card",
+    label: "Card",
+    detail: "Visa or Mastercard, from a Ghanaian bank or abroad",
+    needsPhone: false,
+  },
+];
 
 export class PaystackProvider implements PaymentProvider {
   readonly name = "paystack";
 
   constructor(private readonly secretKey: string) {}
 
+  channels(): readonly Channel[] {
+    return SUPPORTED;
+  }
+
   async start(request: ChargeRequest): Promise<ChargeStarted> {
+    // Mobile money is charged directly, which produces the phone prompt. Everything
+    // else goes through a hosted page, because a card form this platform rendered
+    // itself would put it inside the card-data compliance boundary for no benefit.
     const mobileMoney =
-      request.channel !== "card" && request.phone !== undefined && request.phone !== "";
+      request.channel in NETWORK_CODE && request.phone !== undefined && request.phone !== "";
 
     const response = await fetch(
       mobileMoney
@@ -60,10 +105,15 @@ export class PaystackProvider implements PaymentProvider {
             ? {
                 mobile_money: {
                   phone: request.phone,
-                  provider: CHANNEL_CODE[request.channel] ?? "mtn",
+                  provider: NETWORK_CODE[request.channel] ?? "mtn",
                 },
               }
-            : { channels: ["card"] }),
+            : {
+                // Named explicitly rather than left to the account default, so the
+                // customer gets the method they chose instead of whichever one
+                // Paystack happens to put first.
+                channels: [request.channel === "bank_transfer" ? "bank_transfer" : "card"],
+              }),
         }),
         signal: AbortSignal.timeout(15_000),
       },

@@ -52,8 +52,29 @@ export interface VerifiedDelivery {
   readonly payload: unknown;
 }
 
+/** One way to pay, as it should be offered to a person. */
+export interface Channel {
+  readonly value: PaymentChannel;
+  readonly label: string;
+  /** What this is, in the words of somebody deciding which to press. */
+  readonly detail: string;
+  /** Mobile money needs the paying number; a card and a bank transfer do not. */
+  readonly needsPhone: boolean;
+}
+
 export interface PaymentProvider {
   readonly name: string;
+
+  /**
+   * What this deployment can actually settle.
+   *
+   * Declared by the provider rather than listed in the interface, because the answer
+   * depends on the aggregator and the market it is operating in — Paystack settles
+   * mobile money and cards for a Ghanaian merchant, and bank transfer only in some
+   * countries. Offering a method that will fail at the last step is worse than not
+   * offering it: the customer has already decided to pay by then.
+   */
+  channels(): readonly Channel[];
 
   /** Begins a charge and says where to send the customer. */
   start(request: ChargeRequest): Promise<ChargeStarted>;

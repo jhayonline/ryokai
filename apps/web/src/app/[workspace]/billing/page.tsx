@@ -1,5 +1,6 @@
 import { ConsolePage } from "@/components/console-page.tsx";
 import { TopUpForm } from "@/components/top-up-form.tsx";
+import { paymentProvider } from "@/server/payments/index.ts";
 import { cedis } from "@/lib/money.ts";
 import { timeAgo } from "@/lib/when.ts";
 import { allows, requireWorkspace } from "@/server/page-auth.ts";
@@ -158,7 +159,15 @@ export default async function BillingPage({
 
         <div>
           {canManage ? (
-            <TopUpForm workspace={slug} />
+            <TopUpForm
+              workspace={slug}
+              channels={paymentProvider().channels().map((channel) => ({
+                value: channel.value,
+                label: channel.label,
+                detail: channel.detail,
+                needsPhone: channel.needsPhone,
+              }))}
+            />
           ) : (
             <div className="plate bg-paper p-5 text-[0.9375rem] text-ink-soft">
               Only an owner can add money to this wallet.

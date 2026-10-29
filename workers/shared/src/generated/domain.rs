@@ -504,11 +504,12 @@ impl std::fmt::Display for TopUpStatus {
     }
 }
 
-/// How a customer paid. The three mobile money networks are presented as channels of one aggregator rather than as three integrations, so adding a second aggregator is configuration instead of a rewrite.
+/// How a customer paid. Every method is a channel of one aggregator rather than its own integration, so adding a second aggregator — or a channel an existing one switches on — is configuration instead of a rewrite. Which of these a deployment can actually offer is the provider's to declare; the list here is what the platform can represent.
 /// - `mtn_momo`: MTN Mobile Money.
 /// - `telecel_cash`: Telecel Cash, formerly Vodafone Cash.
 /// - `at_money`: AT Money, formerly AirtelTigo Money.
-/// - `card`: For diaspora and corporate customers paying from outside Ghana.
+/// - `card`: Visa or Mastercard, from a Ghanaian bank as readily as a foreign one. Plenty of people here keep their money in a bank rather than on a phone, and a debit card is how that money reaches us.
+/// - `bank_transfer`: Straight from a bank account, without a card. Offered only where the aggregator supports it — the platform can represent it everywhere; Paystack settles it in some markets and not others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaymentChannel {
@@ -516,6 +517,7 @@ pub enum PaymentChannel {
     TelecelCash,
     AtMoney,
     Card,
+    BankTransfer,
 }
 
 impl PaymentChannel {
@@ -527,6 +529,7 @@ impl PaymentChannel {
             Self::TelecelCash => "telecel_cash",
             Self::AtMoney => "at_money",
             Self::Card => "card",
+            Self::BankTransfer => "bank_transfer",
         }
     }
 }

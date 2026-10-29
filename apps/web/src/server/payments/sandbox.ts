@@ -14,6 +14,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   hintFrom,
   pesewasFrom,
+  type Channel,
   type ChargeRequest,
   type ChargeStarted,
   type PaymentProvider,
@@ -24,6 +25,23 @@ export class SandboxProvider implements PaymentProvider {
   readonly name = "sandbox";
 
   constructor(private readonly secret: string) {}
+
+  /**
+   * Every channel the platform can represent, including the ones a real aggregator
+   * may not have switched on. A sandbox that offered less than production would
+   * leave the paths it hid untested; one that offers more makes them reachable in
+   * development, which is where a bank transfer flow has to be built before anyone
+   * can enable it.
+   */
+  channels(): readonly Channel[] {
+    return [
+      { value: "mtn_momo", label: "MTN MoMo", detail: "Approve a prompt on your phone", needsPhone: true },
+      { value: "telecel_cash", label: "Telecel Cash", detail: "Approve a prompt on your phone", needsPhone: true },
+      { value: "at_money", label: "AT Money", detail: "Approve a prompt on your phone", needsPhone: true },
+      { value: "card", label: "Card", detail: "Visa or Mastercard, from a Ghanaian bank or abroad", needsPhone: false },
+      { value: "bank_transfer", label: "Bank transfer", detail: "Straight from your bank account", needsPhone: false },
+    ];
+  }
 
   start(request: ChargeRequest): Promise<ChargeStarted> {
     // No network call. The reference is ours, and the operator confirms the charge by

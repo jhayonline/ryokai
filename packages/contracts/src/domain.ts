@@ -205,12 +205,13 @@ export const contract: Contract = {
     {
       name: "PaymentChannel",
       pgName: "payment_channel",
-      doc: "How a customer paid. The three mobile money networks are presented as channels of one aggregator rather than as three integrations, so adding a second aggregator is configuration instead of a rewrite.",
+      doc: "How a customer paid. Every method is a channel of one aggregator rather than its own integration, so adding a second aggregator — or a channel an existing one switches on — is configuration instead of a rewrite. Which of these a deployment can actually offer is the provider's to declare; the list here is what the platform can represent.",
       values: [
         { value: "mtn_momo", doc: "MTN Mobile Money." },
         { value: "telecel_cash", doc: "Telecel Cash, formerly Vodafone Cash." },
         { value: "at_money", doc: "AT Money, formerly AirtelTigo Money." },
-        { value: "card", doc: "For diaspora and corporate customers paying from outside Ghana." },
+        { value: "card", doc: "Visa or Mastercard, from a Ghanaian bank as readily as a foreign one. Plenty of people here keep their money in a bank rather than on a phone, and a debit card is how that money reaches us." },
+        { value: "bank_transfer", doc: "Straight from a bank account, without a card. Offered only where the aggregator supports it — the platform can represent it everywhere; Paystack settles it in some markets and not others." },
       ],
     },
     {

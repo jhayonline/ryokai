@@ -1,5 +1,6 @@
-import { PAYMENT_CHANNEL } from "@ryokai/contracts";
+import type { PaymentChannel } from "@ryokai/contracts";
 import { readJson, requireMember, requireTrustedOrigin, respond } from "@/server/http/guard.ts";
+import { paymentProvider } from "@/server/payments/index.ts";
 import { created, failure } from "@/server/http/responses.ts";
 import { Fields } from "@/server/http/validate.ts";
 import { payerEmail, startTopUp } from "@/server/wallet.ts";
@@ -37,12 +38,20 @@ export async function POST(request: Request, { params }: Params): Promise<Respon
       patternMessage: "Expected a whole number of pesewas.",
     });
 
+    // Checked against what this deployment can actually settle, not against every
+    // channel the platform can represent. A method the aggregator has not switched on
+    // would otherwise be accepted here and fail at the provider, after the customer
+    // had already decided to pay.
+    const offered = paymentProvider().channels();
+
     const channel = fields.string("channel", {
-      pattern: new RegExp(`^(${PAYMENT_CHANNEL.join("|")})$`),
-      patternMessage: "Not a channel this platform accepts.",
+      pattern: new RegExp(`^(${offered.map((option) => option.value).join("|")})$`),
+      patternMessage: "That is not a way to pay we can take right now.",
     });
 
     fields.finish();
+
+    const chosen = offered.find((option) => option.value === channel);
 
     const amountPesewas = BigInt(amount);
 
@@ -60,11 +69,13 @@ export async function POST(request: Request, { params }: Params): Promise<Respon
       });
     }
 
-    // Mobile money needs the paying number; a card does not.
+    // Mobile money needs the paying number. A card and a bank transfer do not — the
+    // provider's hosted page collects what it needs, and asking for a phone number we
+    // would not use is a question with no purpose.
     const suppliedPhone = body["phone"];
     const phone = typeof suppliedPhone === "string" ? suppliedPhone.trim() : "";
 
-    if (channel !== "card" && !/^0[2-5][0-9]{8}$/.test(phone)) {
+    if (chosen?.needsPhone === true && !/^0[2-5][0-9]{8}$/.test(phone)) {
       return failure("validation_failed", {
         message: "That does not look like a Ghanaian mobile number.",
         details: { phone: "Expected ten digits, starting 0." },
@@ -73,7 +84,7 @@ export async function POST(request: Request, { params }: Params): Promise<Respon
 
     const started = await startTopUp(member.workspaceId, member.userId, {
       amountPesewas,
-      channel: channel as (typeof PAYMENT_CHANNEL)[number],
+      channel: channel as PaymentChannel,
       email: await payerEmail(member.userId),
       phone: phone === "" ? undefined : phone,
       callbackUrl: `${env().APP_ORIGIN}/${slug}/billing`,

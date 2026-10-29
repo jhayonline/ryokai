@@ -152,3 +152,39 @@ describe("amounts", () => {
     expect(hintFrom("0244123456")).toBe("••3456");
   });
 });
+
+describe("what a deployment can offer", () => {
+  test("paystack offers mobile money and cards, and not bank transfer", () => {
+    // A Ghanaian Paystack account settles mobile money and cards. Bank transfer is a
+    // channel Paystack runs in other markets, so offering it here would fail at the
+    // last step — after the customer has already decided to pay.
+    const offered = new PaystackProvider(SECRET).channels().map((channel) => channel.value);
+
+    expect(offered).toContain("card");
+    expect(offered).toContain("mtn_momo");
+    expect(offered).not.toContain("bank_transfer");
+  });
+
+  test("a card does not ask for a phone number", () => {
+    // Mobile money needs the number the money sits on. A card does not, and asking
+    // for one we would never use is a question with no purpose.
+    const card = new PaystackProvider(SECRET)
+      .channels()
+      .find((channel) => channel.value === "card");
+
+    expect(card?.needsPhone).toBe(false);
+    expect(card?.detail).toContain("Ghanaian bank");
+  });
+
+  test("the sandbox offers everything the platform can represent", () => {
+    // Including channels a real aggregator may not have switched on. A sandbox that
+    // offered less than production would leave those paths unreachable in
+    // development, which is where they have to be built before anyone enables them.
+    const offered = sandbox.channels().map((channel) => channel.value);
+
+    expect(offered).toContain("bank_transfer");
+    expect(offered.length).toBeGreaterThanOrEqual(
+      new PaystackProvider(SECRET).channels().length,
+    );
+  });
+});
