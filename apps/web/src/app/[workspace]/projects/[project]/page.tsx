@@ -8,12 +8,14 @@ import { RevisionList } from "@/components/revision-list.tsx";
 import { RuntimeLog } from "@/components/runtime-log.tsx";
 import { SecretsEditor } from "@/components/secrets-editor.tsx";
 import { DatastorePanel } from "@/components/datastore-panel.tsx";
+import { DomainPanel } from "@/components/domain-panel.tsx";
 import { SleepPanel } from "@/components/sleep-panel.tsx";
 import { listDeployments, listRevisions, projectDetail } from "@/server/deployments.ts";
 import { listKeys } from "@/server/secrets.ts";
 import { allows, requireWorkspace } from "@/server/page-auth.ts";
 import { environmentSleep, publishedWakeLatency } from "@/server/sleep.ts";
 import { listDatastores, listRestores } from "@/server/datastores.ts";
+import { listHostnames } from "@/server/hostnames.ts";
 
 export default async function ProjectPage({
   params,
@@ -26,7 +28,7 @@ export default async function ProjectPage({
   const project = await projectDetail(workspace.id, user.userId, projectSlug);
   if (project === null) notFound();
 
-  const [revisions, deployments, secrets, sleep, published, datastores, restores] =
+  const [revisions, deployments, secrets, sleep, published, datastores, restores, domains] =
     await Promise.all([
     listRevisions(workspace.id, user.userId, project.environmentId),
     listDeployments(workspace.id, user.userId, {
@@ -40,6 +42,7 @@ export default async function ProjectPage({
     publishedWakeLatency(),
     listDatastores(workspace.id, user.userId, project.environmentId),
     listRestores(workspace.id, user.userId, project.environmentId),
+    listHostnames(workspace.id, user.userId, project.environmentId),
   ]);
 
   // The platform-wide figure for this environment's framework, so the panel can put
@@ -131,6 +134,31 @@ export default async function ProjectPage({
           </div>
         </section>
       )}
+
+      <section className="mt-10">
+        <DomainPanel
+          workspace={slug}
+          environmentId={project.environmentId}
+          canManage={allows(workspace, "environment.deploy")}
+          domains={domains.map((domain) => ({
+            id: domain.id,
+            hostname: domain.hostname,
+            verification: domain.verification,
+            certificate: domain.certificate,
+            primary: domain.primary,
+            isApex: domain.isApex,
+            // Serialised rather than passed as Dates: this crosses into a client
+            // component, and "checked four minutes ago" is computed where the reader
+            // is rather than where the server is.
+            verifiedAt: domain.verifiedAt?.toISOString() ?? null,
+            lastCheckedAt: domain.lastCheckedAt?.toISOString() ?? null,
+            failureReason: domain.failureReason,
+            records: domain.records,
+            notes: domain.notes,
+            suggestion: domain.suggestion,
+          }))}
+        />
+      </section>
 
       <section className="mt-10">
         <DatastorePanel
