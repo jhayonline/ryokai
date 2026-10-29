@@ -312,6 +312,45 @@ pub fn network_policies(env: &Environment) -> Vec<NetworkPolicy> {
         }),
     };
 
+    // The managed datastores, for the same reason DNS needs naming: the internet rule
+    // below excludes the private ranges, and the shared cluster's Service address is
+    // inside them.
+    //
+    // Written for every environment, including the ones with no database. It is not a
+    // way in: the data namespace denies all ingress and the steward adds one policy
+    // per datastore admitting exactly the environment that owns it, so an environment
+    // without one can open a socket to nothing. Two locks, held by two components,
+    // and this is only the outer one — which is why the controller does not have to
+    // know which environments have databases.
+    let to_datastores = NetworkPolicy {
+        metadata: meta(env, "allow-datastores"),
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(all_pods.clone()),
+            policy_types: Some(vec!["Egress".to_owned()]),
+            egress: Some(vec![NetworkPolicyEgressRule {
+                to: Some(vec![NetworkPolicyPeer {
+                    namespace_selector: Some(LabelSelector {
+                        match_labels: Some(BTreeMap::from([(
+                            "ryokai.dev/role".to_owned(),
+                            "tenant-data".to_owned(),
+                        )])),
+                        ..LabelSelector::default()
+                    }),
+                    ..NetworkPolicyPeer::default()
+                }]),
+                // PostgreSQL only. A tenant has no business reaching anything else in
+                // that namespace, and naming the port keeps a future service there
+                // from becoming reachable by every customer the day it is added.
+                ports: Some(vec![NetworkPolicyPort {
+                    port: Some(IntOrString::Int(5432)),
+                    protocol: Some("TCP".to_owned()),
+                    ..NetworkPolicyPort::default()
+                }]),
+            }]),
+            ..NetworkPolicySpec::default()
+        }),
+    };
+
     let to_internet = NetworkPolicy {
         metadata: meta(env, "allow-internet"),
         spec: Some(NetworkPolicySpec {
@@ -346,6 +385,7 @@ pub fn network_policies(env: &Environment) -> Vec<NetworkPolicy> {
         deny_everything,
         from_ingress_controller,
         to_dns,
+        to_datastores,
         to_internet,
     ]
 }
@@ -458,15 +498,40 @@ pub fn deployment(env: &Environment, process: &Process) -> Deployment {
             ..ContainerPort::default()
         }]),
         env: Some(env_vars),
-        env_from: env.env_vars.as_ref().map(|_| {
-            vec![EnvFromSource {
-                secret_ref: Some(SecretEnvSource {
-                    name: naming::SECRET.to_owned(),
-                    optional: Some(false),
+        // Two sources, in this order, and the order is the policy.
+        //
+        // The datastore connection strings come first and the customer's own
+        // variables second, so a customer who sets `MAIN_DATABASE_URL` by hand
+        // overrides what the platform injected. That is the right way round: the
+        // platform's value is a default for a database it manages, and somebody
+        // pointing their application at a database they run themselves is a decision,
+        // not a mistake to be silently undone on the next deploy.
+        //
+        // The datastore secret is optional because most environments have none. A
+        // required reference to a Secret that does not exist leaves every pod stuck
+        // in CreateContainerConfigError, which is a confusing way to say "this
+        // project has no database".
+        env_from: Some(
+            [
+                Some(EnvFromSource {
+                    secret_ref: Some(SecretEnvSource {
+                        name: naming::DATASTORE_SECRET.to_owned(),
+                        optional: Some(true),
+                    }),
+                    ..EnvFromSource::default()
                 }),
-                ..EnvFromSource::default()
-            }]
-        }),
+                env.env_vars.as_ref().map(|_| EnvFromSource {
+                    secret_ref: Some(SecretEnvSource {
+                        name: naming::SECRET.to_owned(),
+                        optional: Some(false),
+                    }),
+                    ..EnvFromSource::default()
+                }),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ),
         resources: Some(size.requirements()),
         // Only the web process is probed: a worker has no endpoint to ask, and a
         // probe against one would kill it for failing to answer a question it was

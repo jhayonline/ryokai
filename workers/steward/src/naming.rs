@@ -44,7 +44,11 @@ pub fn policy_name(datastore_id: Uuid) -> String {
 /// One Secret for every datastore an environment has rather than one each: the
 /// container mounts it with `envFrom`, and a list of secret references that grows
 /// with the number of databases is a pod spec that changes every time one is added.
-pub const CONNECTION_SECRET: &str = "ryokai-datastores";
+///
+/// Shared with the controller, which mounts it. Two spellings of one name is a name
+/// that drifts, and the failure is an application that cannot see its database for
+/// reasons nothing reports.
+pub use ryokai_shared::naming::DATASTORE_SECRET as CONNECTION_SECRET;
 
 /// The environment variable a datastore's connection string arrives as.
 ///

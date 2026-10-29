@@ -18,6 +18,7 @@ const PART: usize = 16;
 /// Hex characters of environment-id digest appended to a hostname.
 const DIGEST: usize = 6;
 
+pub use ryokai_shared::naming::DATASTORE_SECRET;
 /// The namespace an environment's objects live in.
 ///
 /// Re-exported from `ryokai-shared` rather than derived here. The steward writes into

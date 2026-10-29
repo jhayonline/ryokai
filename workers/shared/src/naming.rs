@@ -22,6 +22,18 @@ pub fn environment_namespace(environment_id: Uuid) -> String {
     format!("ryokai-env-{environment_id}")
 }
 
+/// The Secret a datastore's connection string arrives in.
+///
+/// The steward writes it; the controller mounts it. The same crossing as the
+/// namespace above, and the same reason to have one definition: a constant spelled
+/// twice is one that can be respelled once.
+///
+/// Kept apart from the customer's own variables because the two have different owners
+/// and different lifetimes. Adding a database must not rewrite a secret bundle, and
+/// rolling back to an earlier bundle must not take away the database the application
+/// is currently using.
+pub const DATASTORE_SECRET: &str = "ryokai-datastores";
+
 #[cfg(test)]
 mod tests {
     use super::*;
