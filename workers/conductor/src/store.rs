@@ -30,6 +30,20 @@ pub struct Observed {
     pub node_name: Option<String>,
     /// Why the pod is in this phase, when Kubernetes says.
     pub detail: Option<String>,
+    /// When Kubernetes created the pod.
+    ///
+    /// Not when this controller first noticed it. A poller's first sighting can be
+    /// seconds late, and two things depend on the difference: the meter bills from
+    /// here, and a wake measured from a sighting rather than from the pod's own birth
+    /// reports a cold start of zero for something a visitor waited three seconds for.
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// When Kubernetes' own Ready condition last flipped to true.
+    ///
+    /// Also not when this controller noticed. The wake latency the platform publishes
+    /// is the difference between this and `created_at`, so taking either from a poll
+    /// would quietly add the poll interval to every number — measuring the controller
+    /// rather than the cold start.
+    pub ready_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl Store {
@@ -180,12 +194,15 @@ impl Store {
             .execute(
                 "INSERT INTO replicas
                      (workspace_id, environment_id, revision_id, pod_uid, namespace,
-                      pod_name, process_type, phase, node_name, last_seen_at, detail)
+                      pod_name, process_type, phase, node_name, last_seen_at, detail,
+                      ready_at, started_at)
                  -- Cast via text: given `$7::process_type` Postgres infers the
                  -- parameter as the enum itself, and the driver refuses to send a
                  -- Rust String as one. Going through text makes the inference `text`
                  -- and the cast explicit.
-                 VALUES ($1, $2, $3, $4, $5, $6, $7::text::process_type, $8::text::replica_phase, $9, now(), $10)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7::text::process_type, $8::text::replica_phase, $9, now(), $10,
+                         CASE WHEN $8 = 'ready' THEN coalesce($12::timestamptz, now()) END,
+                         coalesce($11::timestamptz, now()))
                  ON CONFLICT (pod_uid) DO UPDATE SET
                      phase        = excluded.phase,
                      node_name    = excluded.node_name,
@@ -196,6 +213,14 @@ impl Store {
                      last_seen_at = now(),
                      stopped_at   = CASE
                                       WHEN excluded.phase = 'stopped' THEN coalesce(replicas.stopped_at, now())
+                                      ELSE NULL
+                                    END,
+                     -- The first time it answered, and only the first. A pod that
+                     -- restarts hours later must not rewrite how long the wake that
+                     -- started it took, because that number is published.
+                     ready_at     = CASE
+                                      WHEN replicas.ready_at IS NOT NULL THEN replicas.ready_at
+                                      WHEN excluded.phase = 'ready' THEN excluded.ready_at
                                       ELSE NULL
                                     END",
                 &[
@@ -209,6 +234,8 @@ impl Store {
                     &observed.phase,
                     &observed.node_name,
                     &observed.detail,
+                    &observed.created_at,
+                    &observed.ready_at,
                 ],
             )
             .await
