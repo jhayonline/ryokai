@@ -18,7 +18,7 @@ Kubernetes for the runtime, on infrastructure operated locally.
 
 ## Where it is
 
-**Phases 1 to 8 of 11 are complete.** `GitHub → pick a repository → live URL` works
+**Phases 1 to 9 of 11 are complete.** `GitHub → pick a repository → live URL` works
 end to end: a commit becomes a digest-pinned image, the image becomes a revision, and
 the revision becomes a running container on a TLS URL — with a rollback that runs no
 build and an automatic one when a revision will not start. A developer can now watch
@@ -34,8 +34,12 @@ whole window — a measured 3.0 second wake, published per framework next to the
 of wakes it was computed from. Always-warm is there for anyone who would rather pay
 than wait.
 
-What is missing from here on is managed datastores and the operational work before a
-public launch.
+Databases are managed. An environment asks for one and gets a connection string it
+never configured, on a shared cluster where one customer cannot open another's
+database — and a table dropped by accident comes back, to the second, from the
+dashboard.
+
+What is missing from here on is the operational work before a public launch.
 
 What works today:
 
@@ -65,16 +69,17 @@ What works today:
 | Sleep | An idle environment scales to zero behind KEDA's interceptor; the next request is held, not refused. Every sleep and wake is recorded, with a named reason wherever an environment will not sleep |
 | Cold starts | Measured at both ends by Kubernetes' own clock rather than by a poll, published per framework with the sample count beside it, and shown on the project page next to that environment's own wakes |
 | Always-warm | A held replica, billed as reserved capacity at the same per-shape rate as the compute it replaces — the same money, named, so the invoice answers what the warmth cost |
+| Databases | PostgreSQL and Valkey on shared hardened clusters, a database and role or an ACL user per datastore, connection string injected into the environment and never shown on a page. One customer cannot open another's database, or reach the cluster from a namespace that was not admitted |
+| Recovery | Continuous WAL archiving and nightly base backups to object storage. A deliberate `DROP TABLE` is recovered to the second, into a new database alongside the original so a misjudged moment costs nothing |
 
-Not there yet: managed databases and SMS delivery — the notification
+Not there yet: dedicated database clusters and SMS delivery — the notification
 outbox records an SMS as unsent with a plain reason until a provider is configured,
 rather than quietly dropping it.
 
 A real top-up needs Paystack credentials. Without them the platform runs the sandbox
 provider, which signs and verifies exactly as the real one does, so the whole money
-path is exercised locally and in CI with no account. Three of the published rates — storage, managed databases and
-egress — are priced but not yet counted, and the price list says so per line rather
-than leaving it to be inferred. There is also no internal dashboard — the operator-facing side
+path is exercised locally and in CI with no account. Two of the published rates — storage and egress — are priced but not yet counted, and
+the price list says so per line rather than leaving it to be inferred. There is also no internal dashboard — the operator-facing side
 of phase 5 is the alerts plus the metrics store's own query API, and a console for it
 has not been built.
 

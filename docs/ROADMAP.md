@@ -166,6 +166,10 @@ Deliberately after billing: scale-to-zero is a billing feature as much as an inf
 
 **Done when:** an environment gets a working `DATABASE_URL` it did not configure, a deliberate `DROP TABLE` is recovered by point-in-time restore, and the restore is driven entirely from the dashboard.
 
+**What provisioning turned out to be.** Almost entirely subtraction. A fresh PostgreSQL database grants CONNECT to PUBLIC, so the work is not creating a database — it is revoking the access every other customer would otherwise have to it. The same was true of the cluster's own `tenancy`, `postgres` and `template1`, from inside any of which a tenant could read `pg_database` and enumerate every other customer's database and role names. That was found by trying it rather than by reasoning about it, which is the argument for trying it.
+
+**Dedicated clusters are deferred**, not built. The same operator handles them and the upgrade is a migration rather than a rebuild, which is what the architecture promised and still holds — but there is nobody to sell one to yet, and the shared path is the one every customer uses on day one. Building the paid upgrade first would mean testing the rare case and shipping the common one untested.
+
 ---
 
 ## Phase 10 — Domains and preview environments

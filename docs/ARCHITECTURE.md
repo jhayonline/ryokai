@@ -380,7 +380,16 @@ Two guards stop a retried delivery crediting twice — the treasury checks the s
 
 **Valkey** for cache and queues, same shape: shared by default, dedicated on request.
 
-**Backups.** Continuous WAL archiving plus nightly base backups to S3-compatible object storage, with point-in-time recovery. Retention is 7 days on entry tiers, 30 on paid. One-click restore into a new environment, which is the only restore path customers will actually use and also the only way the backup gets tested regularly. Quarterly restore drills on the platform's own database, scheduled and recorded. An untested backup is not a backup.
+The shape turned out not to be quite the same, and the difference is worth stating. Valkey has no equivalent of a database, so the wall between two tenants is an ACL user confined to a key prefix — enforced by the server, but only meaningful if the application uses the prefix. It therefore arrives as a variable of its own next to the connection string, and that constraint belongs on the page rather than in a footnote. The alternative, a Valkey pod per environment, costs more memory than the cache is worth at this scale.
+
+The default user is switched off outright. Left on it is an unauthenticated account with access to every key on an instance holding every customer's cache, and eviction is set to `allkeys-lru` rather than the default refusal, because a full cache that rejects writes is an application outage rather than a cache.
+
+**Backups.** Continuous WAL archiving plus nightly base backups to S3-compatible object storage, with point-in-time recovery.
+
+What recovery actually costs was not obvious until it was built. CloudNativePG recovers a *cluster*, not a database, so pulling one customer's database out of a shared cluster means standing up a second copy of that whole cluster at the chosen moment, taking the one database out, and loading it into a fresh datastore on the live one. Roughly ninety seconds on a development cluster with one small database; longer in proportion to the whole cluster, not to the customer's share of it. Restoring the shared cluster in place was never an option — it would roll every other customer back to a moment they did not choose.
+
+The restore lands in a new datastore beside the original, never over it, because a restore to a misjudged moment is only recoverable while the original is still there. The archive is what makes the precision real: restoring to 11:50:22 and to 11:50:25 gave different answers in testing, because the table in question was created in between.
+ Retention is 7 days on entry tiers, 30 on paid. One-click restore into a new environment, which is the only restore path customers will actually use and also the only way the backup gets tested regularly. Quarterly restore drills on the platform's own database, scheduled and recorded. An untested backup is not a backup.
 
 **Monitoring.** VictoriaMetrics for metrics — materially lighter than Prometheus at this cluster size — scraping cAdvisor and application endpoints. Customer-facing: request rate, p50/p95 latency, error rate, CPU and memory against the size ceiling, sleep and wake events. Internally: the same, plus queue depth, reconcile lag, wake latency distribution and ledger drift.
 
