@@ -20,6 +20,12 @@ const DIGEST: usize = 6;
 
 pub use ryokai_shared::naming::DATASTORE_SECRET;
 
+/// The Ingress carrying the names that redirect to the canonical one.
+pub const REDIRECT_INGRESS: &str = "web-redirect";
+
+/// The Traefik middleware that performs that redirect.
+pub const REDIRECT_MIDDLEWARE: &str = "canonical-redirect";
+
 /// The Secret cert-manager puts a custom hostname's certificate in.
 ///
 /// One per hostname rather than one for all of an environment's names. They are

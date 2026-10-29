@@ -197,6 +197,7 @@ impl Reconciler {
                 .await
                 .context("applying the ingress")?;
 
+            self.reconcile_redirects(env, &namespace).await?;
             self.reconcile_sleeping(env, &namespace).await?;
         }
 
@@ -208,6 +209,70 @@ impl Reconciler {
     /// Removed rather than left behind when an environment stops being eligible — a
     /// stale scaled object would keep an autoscaler pointed at a Deployment whose
     /// replica count the controller has taken back, and the two would fight.
+    /// The middleware and the Ingress that send non-canonical names to the canonical
+    /// one — or removes both when there is nothing to redirect.
+    ///
+    /// Removal matters as much as creation. A customer who changes which name is
+    /// canonical would otherwise leave the old redirect standing, pointing their new
+    /// canonical name at the old one, which is a loop.
+    async fn reconcile_redirects(&self, env: &Environment, namespace: &str) -> Result<()> {
+        let apply = PatchParams::apply(FIELD_MANAGER).force();
+
+        let middleware_resource = ApiResource::from_gvk(&GroupVersionKind::gvk(
+            "traefik.io",
+            "v1alpha1",
+            "Middleware",
+        ));
+
+        let middlewares: Api<DynamicObject> =
+            Api::namespaced_with(self.client.clone(), namespace, &middleware_resource);
+
+        let ingresses: Api<Ingress> = Api::namespaced(self.client.clone(), namespace);
+
+        match objects::redirect_middleware(env) {
+            Some(middleware) => {
+                let object: DynamicObject = serde_json::from_value(middleware)
+                    .context("building the canonical redirect middleware")?;
+
+                middlewares
+                    .patch(naming::REDIRECT_MIDDLEWARE, &apply, &Patch::Apply(&object))
+                    .await
+                    .context("applying the canonical redirect middleware")?;
+            }
+            None => {
+                already_gone_is_fine(
+                    middlewares
+                        .delete(naming::REDIRECT_MIDDLEWARE, &DeleteParams::default())
+                        .await,
+                )
+                .context("removing the canonical redirect middleware")?;
+            }
+        }
+
+        match objects::redirect_ingress(
+            env,
+            &self.config.ingress_class,
+            &self.config.certificate_issuer,
+        ) {
+            Some(ingress) => {
+                ingresses
+                    .patch(naming::REDIRECT_INGRESS, &apply, &Patch::Apply(&ingress))
+                    .await
+                    .context("applying the redirect ingress")?;
+            }
+            None => {
+                already_gone_is_fine(
+                    ingresses
+                        .delete(naming::REDIRECT_INGRESS, &DeleteParams::default())
+                        .await,
+                )
+                .context("removing the redirect ingress")?;
+            }
+        }
+
+        Ok(())
+    }
+
     async fn reconcile_sleeping(&self, env: &Environment, namespace: &str) -> Result<()> {
         let resource = ApiResource::from_gvk(&GroupVersionKind::gvk(
             "http.keda.sh",
@@ -529,4 +594,17 @@ fn container_detail(status: &k8s_openapi::api::core::v1::PodStatus) -> Option<St
     }
 
     None
+}
+
+/// Treats "it was not there" as the outcome a delete was asking for.
+///
+/// Reconciling towards absence should be idempotent: an object the last pass already
+/// removed is the state wanted, and failing on it would make every subsequent pass
+/// fail for having succeeded once.
+fn already_gone_is_fine<T>(result: Result<T, kube::Error>) -> Result<(), kube::Error> {
+    match result {
+        Ok(_) => Ok(()),
+        Err(kube::Error::Api(error)) if error.code == 404 => Ok(()),
+        Err(error) => Err(error),
+    }
 }

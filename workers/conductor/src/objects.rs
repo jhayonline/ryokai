@@ -719,6 +719,12 @@ pub fn ingress(
     ingress_class: &str,
     certificate_issuer: &str,
 ) -> Ingress {
+    // Everything except the names that redirect. Those get an Ingress of their own
+    // below, because a redirect is a Traefik middleware attached by annotation and
+    // annotations apply to a whole Ingress — so a single object cannot serve one
+    // name and redirect another.
+    let serves: Vec<String> = env.serving_hostnames();
+
     let host = naming::hostname(
         &env.environment_name,
         &env.project_slug,
@@ -727,20 +733,21 @@ pub fn ingress(
         base_domain,
     );
 
-    // The platform's own name first, then every custom one whose ownership has been
-    // proved. Unverified names are absent rather than present-and-broken: an Ingress
-    // rule for a name nobody proved they own would have this cluster answering for
-    // somebody else's domain the moment its DNS happened to point here.
+    // The platform's own name, then every custom one this Ingress is for.
+    //
+    // Unverified names never reach here. An Ingress rule for a name nobody proved
+    // they own would have this cluster answering for somebody else's domain the
+    // moment its DNS happened to point here.
     let hosts: Vec<String> = std::iter::once(host)
-        .chain(env.custom_hostnames.iter().cloned())
+        .chain(serves.iter().cloned())
         .collect();
 
     // Each custom name needs its own certificate; the platform's own is covered by
     // the wildcard the ingress controller serves by default. One Secret per hostname
     // rather than one for all of them, because they are issued independently and a
     // single Secret would make one slow issuance hold up every other name.
-    let tls = (!env.custom_hostnames.is_empty()).then(|| {
-        env.custom_hostnames
+    let tls = (!serves.is_empty()).then(|| {
+        serves
             .iter()
             .map(|hostname| IngressTLS {
                 hosts: Some(vec![hostname.clone()]),
@@ -759,7 +766,7 @@ pub fn ingress(
     // Only when there is something to issue. On every other environment the
     // annotation would ask for a certificate covering a name the wildcard already
     // serves, which is a certificate authority's rate limit spent on nothing.
-    if !env.custom_hostnames.is_empty() {
+    if !serves.is_empty() {
         metadata.annotations = Some(BTreeMap::from([(
             "cert-manager.io/cluster-issuer".to_owned(),
             certificate_issuer.to_owned(),
@@ -816,6 +823,132 @@ pub fn ingress(
     }
 }
 
+/// The Traefik middleware that sends a non-canonical name to the canonical one.
+///
+/// A permanent redirect, preserving the path and the query, because that is what a
+/// customer means by "www goes to the apex": somebody who bookmarked
+/// `www.example.com/pricing` should land on `example.com/pricing` rather than on a
+/// home page.
+///
+/// Permanent rather than temporary so search engines and browsers stop asking, which
+/// is the entire point of choosing a canonical name — a temporary redirect leaves two
+/// indexed sites and two cookie origins, which is the problem rather than the fix.
+#[must_use]
+pub fn redirect_middleware(env: &Environment) -> Option<serde_json::Value> {
+    let canonical = env.canonical_hostname()?;
+
+    if env.redirecting_hostnames().is_empty() {
+        return None;
+    }
+
+    Some(serde_json::json!({
+        "apiVersion": "traefik.io/v1alpha1",
+        "kind": "Middleware",
+        "metadata": {
+            "name": naming::REDIRECT_MIDDLEWARE,
+            "namespace": naming::namespace(env.environment_id),
+            "labels": environment_labels(env),
+        },
+        "spec": {
+            "redirectRegex": {
+                // Matches the scheme and authority and keeps everything after it.
+                // Anchored at the start so a path that happens to contain `://` is
+                // carried through rather than treated as a second authority.
+                "regex": "^https?://[^/]+(.*)",
+                "replacement": format!("https://{canonical}${{1}}"),
+                "permanent": true
+            }
+        }
+    }))
+}
+
+/// A second Ingress, for the names that redirect.
+///
+/// Separate from the main one because a Traefik middleware is attached by annotation
+/// and an annotation applies to a whole Ingress — so one object cannot serve one name
+/// and redirect another.
+///
+/// These names still need certificates. A redirect is served over HTTPS or it is a
+/// browser warning on the way to the right place, which is worse than not redirecting
+/// at all.
+#[must_use]
+pub fn redirect_ingress(
+    env: &Environment,
+    ingress_class: &str,
+    certificate_issuer: &str,
+) -> Option<Ingress> {
+    let redirecting = env.redirecting_hostnames();
+
+    if redirecting.is_empty() {
+        return None;
+    }
+
+    let mut metadata = meta(env, naming::REDIRECT_INGRESS);
+
+    metadata.annotations = Some(BTreeMap::from([
+        (
+            "cert-manager.io/cluster-issuer".to_owned(),
+            certificate_issuer.to_owned(),
+        ),
+        (
+            "traefik.ingress.kubernetes.io/router.middlewares".to_owned(),
+            format!(
+                "{}-{}@kubernetescrd",
+                naming::namespace(env.environment_id),
+                naming::REDIRECT_MIDDLEWARE
+            ),
+        ),
+    ]));
+
+    Some(Ingress {
+        metadata,
+        spec: Some(IngressSpec {
+            ingress_class_name: Some(ingress_class.to_owned()),
+            tls: Some(
+                redirecting
+                    .iter()
+                    .map(|hostname| IngressTLS {
+                        hosts: Some(vec![hostname.clone()]),
+                        secret_name: Some(naming::certificate_secret(hostname)),
+                    })
+                    .collect(),
+            ),
+            rules: Some(
+                redirecting
+                    .iter()
+                    .map(|hostname| IngressRule {
+                        host: Some(hostname.clone()),
+                        http: Some(HTTPIngressRuleValue {
+                            paths: vec![HTTPIngressPath {
+                                path: Some("/".to_owned()),
+                                path_type: "Prefix".to_owned(),
+                                // A backend is required by the schema and never
+                                // reached: the middleware answers first. Pointed at
+                                // the environment's own Service rather than the
+                                // interceptor, so a redirect never wakes a sleeping
+                                // application — nobody should pay a cold start to be
+                                // told to go somewhere else.
+                                backend: IngressBackend {
+                                    service: Some(IngressServiceBackend {
+                                        name: naming::SERVICE.to_owned(),
+                                        port: Some(ServiceBackendPort {
+                                            number: Some(80),
+                                            ..ServiceBackendPort::default()
+                                        }),
+                                    }),
+                                    ..IngressBackend::default()
+                                },
+                            }],
+                        }),
+                    })
+                    .collect(),
+            ),
+            ..IngressSpec::default()
+        }),
+        ..Ingress::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -834,6 +967,7 @@ mod tests {
             revision_version: 7,
             image_ref: "registry.ryokai.test/ama/checkout@sha256:".to_owned() + &"a".repeat(64),
             custom_hostnames: Vec::new(),
+            primary_hostname: None,
             health_check_path: "/healthz".to_owned(),
             sleep_eligible: false,
             suspended: false,

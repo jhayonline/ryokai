@@ -29,6 +29,14 @@ pub struct Environment {
     /// takeover rather than a pending state.
     pub custom_hostnames: Vec<String>,
 
+    /// The one the customer chose as canonical, if they chose one.
+    ///
+    /// Everything else redirects to it. Without a canonical name an application
+    /// served on both an apex and its `www` is two sites to a search engine and two
+    /// cookie origins to a browser — and the customer finds that out from their
+    /// analytics rather than from us.
+    pub primary_hostname: Option<String>,
+
     /// Empty string means no HTTP readiness probe.
     pub health_check_path: String,
     pub sleep_eligible: bool,
@@ -71,6 +79,45 @@ impl Environment {
     /// the add-on creates an autoscaler against this Deployment, and a controller
     /// that kept writing `replicas: 1` on every pass would spend all day undoing it.
     #[must_use]
+    /// The canonical name, when the customer has chosen one.
+    #[must_use]
+    pub fn canonical_hostname(&self) -> Option<&str> {
+        self.primary_hostname.as_deref()
+    }
+
+    /// The custom names this environment answers on directly.
+    ///
+    /// Everything except the ones that redirect. With no canonical name chosen every
+    /// verified name is served as itself, which is the right default: a customer who
+    /// has not expressed a preference should not have the platform inventing one and
+    /// silently redirecting half their traffic.
+    #[must_use]
+    pub fn serving_hostnames(&self) -> Vec<String> {
+        match self.canonical_hostname() {
+            None => self.custom_hostnames.clone(),
+            Some(canonical) => self
+                .custom_hostnames
+                .iter()
+                .filter(|hostname| hostname.as_str() == canonical)
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// The custom names that redirect to the canonical one.
+    #[must_use]
+    pub fn redirecting_hostnames(&self) -> Vec<String> {
+        match self.canonical_hostname() {
+            None => Vec::new(),
+            Some(canonical) => self
+                .custom_hostnames
+                .iter()
+                .filter(|hostname| hostname.as_str() != canonical)
+                .cloned()
+                .collect(),
+        }
+    }
+
     pub fn web_sleeps(&self) -> bool {
         !self.suspended
             && self.sleep_eligible
@@ -97,5 +144,62 @@ impl Environment {
         }
 
         Some(process.replica_floor.max(1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    /// Only the fields these rules read. The rest of an environment is irrelevant to
+    /// which of its names is canonical, and filling it in would obscure that.
+    fn with(names: &[&str], primary: Option<&str>) -> Environment {
+        Environment {
+            workspace_id: Uuid::nil(),
+            workspace_slug: String::new(),
+            project_slug: String::new(),
+            environment_id: Uuid::nil(),
+            environment_name: String::new(),
+            revision_id: Uuid::nil(),
+            revision_version: 1,
+            image_ref: String::new(),
+            custom_hostnames: names.iter().map(|name| (*name).to_owned()).collect(),
+            primary_hostname: primary.map(str::to_owned),
+            health_check_path: String::new(),
+            sleep_eligible: false,
+            idle_threshold_seconds: 60,
+            suspended: false,
+            processes: Vec::new(),
+            env_vars: None,
+        }
+    }
+
+    #[test]
+    fn with_no_canonical_name_everything_is_served() {
+        // A customer who has expressed no preference should not have the platform
+        // inventing one and silently redirecting half their traffic.
+        let environment = with(&["a.example.com", "b.example.com"], None);
+
+        assert_eq!(environment.serving_hostnames().len(), 2);
+        assert!(environment.redirecting_hostnames().is_empty());
+    }
+
+    #[test]
+    fn choosing_one_sends_the_rest_to_it() {
+        let environment = with(&["example.com", "www.example.com"], Some("example.com"));
+
+        assert_eq!(environment.serving_hostnames(), vec!["example.com"]);
+        assert_eq!(environment.redirecting_hostnames(), vec!["www.example.com"]);
+    }
+
+    #[test]
+    fn the_canonical_name_never_redirects_to_itself() {
+        // The loop this prevents is the obvious one, and its symptom is a browser
+        // reporting too many redirects on the name the customer most cares about.
+        let environment = with(&["example.com"], Some("example.com"));
+
+        assert!(environment.redirecting_hostnames().is_empty());
     }
 }

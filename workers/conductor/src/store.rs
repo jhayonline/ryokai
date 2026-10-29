@@ -109,7 +109,13 @@ impl Store {
                               AND h.verification = 'verified'
                               AND h.deleted_at IS NULL),
                           '{}'
-                        ) AS custom_hostnames
+                        ) AS custom_hostnames,
+                        (SELECT h.hostname FROM hostnames h
+                          WHERE h.environment_id = e.id
+                            AND h.\"primary\"
+                            AND h.verification = 'verified'
+                            AND h.deleted_at IS NULL
+                          LIMIT 1) AS primary_hostname
                  FROM environments e
                  JOIN projects   p  ON p.id  = e.project_id
                  JOIN workspaces w  ON w.id  = e.workspace_id
@@ -153,6 +159,7 @@ impl Store {
                 revision_version: row.get("version"),
                 image_ref: row.get("image_ref"),
                 custom_hostnames: row.get("custom_hostnames"),
+                primary_hostname: row.get("primary_hostname"),
                 health_check_path: row.get("health_check_path"),
                 sleep_eligible: row.get("sleep_eligible"),
                 // Read here rather than filtered out of the query: a suspended
