@@ -594,6 +594,78 @@ describe("the audit log", () => {
   });
 });
 
+describe("the warden role", () => {
+  test("can change an environment's sleep and nothing else about it", async () => {
+    // The warden decides what sleeps. It must not be able to repoint an environment
+    // at a different revision or soft-delete one: a component that observes and
+    // records should not be able to change what is running.
+    const columns = await owner<{ column_name: string }[]>`
+      SELECT column_name FROM information_schema.column_privileges
+      WHERE grantee = 'ryokai_warden' AND table_name = 'environments'
+        AND privilege_type = 'UPDATE'
+    `;
+
+    expect(columns.map((column) => column.column_name).sort()).toEqual([
+      "sleep_blocker",
+      "status",
+      "updated_at",
+    ]);
+  });
+
+  test("records sleeps and never erases one", async () => {
+    // Sleep windows are the evidence behind every published cold-start figure. A
+    // writer that could delete them could delete the slow ones.
+    const grants = await owner<{ privilege_type: string }[]>`
+      SELECT DISTINCT privilege_type FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_warden' AND table_name = 'sleep_windows'
+    `;
+
+    expect(grants.map((grant) => grant.privilege_type).sort()).toEqual([
+      "INSERT",
+      "SELECT",
+      "UPDATE",
+    ]);
+  });
+
+  test("deletes only the published figures, which belong to nobody", async () => {
+    // It replaces that table wholesale every pass. Everywhere else a delete would be
+    // a customer losing something.
+    const deletes = await owner<{ table_name: string }[]>`
+      SELECT table_name FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_warden' AND privilege_type = 'DELETE'
+    `;
+
+    expect(deletes.map((row) => row.table_name)).toEqual(["wake_latency_stats"]);
+  });
+
+  test("cannot read secrets, credentials or money", async () => {
+    // It needs pods, process specs and its own windows. Nothing it does involves a
+    // customer's environment variables or their balance.
+    const reachable = await owner<{ table_name: string }[]>`
+      SELECT table_name FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_warden'
+        AND table_name IN ('secret_bundles', 'wallets', 'ledger_entries',
+                           'credentials', 'top_ups')
+    `;
+
+    expect(reachable).toEqual([]);
+  });
+
+  test("publishes figures that carry no tenant", async () => {
+    // The one table read outside row-level security. It is safe to publish precisely
+    // because there is nothing in it belonging to anybody, and a workspace column
+    // appearing here later would make that quietly untrue.
+    const columns = await owner<{ column_name: string }[]>`
+      SELECT column_name FROM information_schema.columns
+      WHERE table_name = 'wake_latency_stats'
+    `;
+
+    const names = columns.map((column) => column.column_name);
+    expect(names).not.toContain("workspace_id");
+    expect(names).not.toContain("environment_id");
+  });
+});
+
 describe("scope leakage", () => {
   test("does not survive the transaction that set it", async () => {
     await asWorkspace({ workspaceId: alpha.workspaceId }, (tx) => tx`SELECT 1`);
