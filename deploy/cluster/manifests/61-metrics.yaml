@@ -140,6 +140,7 @@ data:
               - WORKER_HOST:9104
               - WORKER_HOST:9105
               - WORKER_HOST:9106
+              - WORKER_HOST:9107
         relabel_configs:
           - source_labels: [__address__]
             target_label: worker
@@ -165,6 +166,10 @@ data:
             target_label: worker
             regex: .*:9106
             replacement: warden
+          - source_labels: [__address__]
+            target_label: worker
+            regex: .*:9107
+            replacement: steward
 
 ---
 apiVersion: v1
@@ -342,6 +347,64 @@ data:
                 being billed correctly — the meter does not depend on this — but idle
                 environments stay awake and paying, and the published cold-start
                 figures stop moving.
+
+          # A database somebody asked for and has not been given. They are watching a
+          # spinner, and nothing else about the platform looks wrong.
+          - alert: DatastoresNotBeingProvisioned
+            expr: ryokai_steward_pending_datastores > 0
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "A database has been waiting fifteen minutes to be created"
+              detail: >-
+                Usually the shared cluster being unreachable or out of disk. The
+                steward records a reason against the datastore itself, which is also
+                what the customer is shown.
+
+          # The nightly schedule failing is invisible until somebody needs a restore,
+          # which is the worst possible moment to discover it. Two days rather than
+          # one, so a single missed night does not page anybody.
+          - alert: BackupsNotBeingRecorded
+            expr: >-
+              increase(ryokai_steward_backups_recorded_total[48h]) == 0
+              and ryokai_steward_pending_datastores >= 0
+            for: 1h
+            labels:
+              severity: critical
+            annotations:
+              summary: "No backup has been recorded in two days"
+              detail: >-
+                Either the nightly ScheduledBackup has stopped producing them or the
+                steward has stopped reading them. An untested, unwritten backup is not
+                a backup — check the Backup objects in ryokai-data before anything
+                else.
+
+          - alert: RestoresFailing
+            expr: sum(increase(ryokai_steward_restore_failures_total[6h])) > 0
+            for: 10m
+            labels:
+              severity: critical
+            annotations:
+              summary: "A restore did not complete"
+              detail: >-
+                Somebody is trying to get data back and has not. The target datastore
+                is deliberately left as it is, partial or not, because deleting it
+                would be the platform destroying data during the one operation a
+                customer performs after already losing some. The copy Job's log is
+                kept for a day.
+
+          - alert: StewardStalled
+            expr: time() - ryokai_steward_last_pass_timestamp_seconds > 300
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The steward has not completed a pass in five minutes"
+              detail: >-
+                No database is being created, removed or restored, and no backup is
+                being recorded. Existing databases carry on working — nothing in the
+                serving path depends on this process.
 
           - alert: BuildQueueBacked
             expr: ryokai_forge_queue_depth > 5
