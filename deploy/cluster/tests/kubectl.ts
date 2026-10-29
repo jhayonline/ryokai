@@ -61,6 +61,23 @@ export async function curlFrom(
   url: string,
   seconds = 5,
 ): Promise<{ connected: boolean; output: string }> {
+  // Tried twice, because `kubectl run --attach` races the container it is attaching
+  // to: a curl that connects, prints a page and exits can be gone before the attach
+  // lands, and the result comes back as a success with no output at all. A curl that
+  // genuinely reached a web server always prints something, so "connected and silent"
+  // is never an answer about the network — it is the harness having missed it.
+  for (let attempt = 0; ; attempt += 1) {
+    const result = await probe(namespace, url, seconds);
+
+    if (!result.connected || result.output !== "" || attempt === 1) return result;
+  }
+}
+
+async function probe(
+  namespace: string,
+  url: string,
+  seconds: number,
+): Promise<{ connected: boolean; output: string }> {
   const name = `probe-${Math.random().toString(36).slice(2, 8)}`;
 
   const result = await kubectl([
