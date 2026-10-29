@@ -139,6 +139,7 @@ data:
               - WORKER_HOST:9103
               - WORKER_HOST:9104
               - WORKER_HOST:9105
+              - WORKER_HOST:9106
         relabel_configs:
           - source_labels: [__address__]
             target_label: worker
@@ -160,6 +161,10 @@ data:
             target_label: worker
             regex: .*:9105
             replacement: treasury
+          - source_labels: [__address__]
+            target_label: worker
+            regex: .*:9106
+            replacement: warden
 
 ---
 apiVersion: v1
@@ -293,6 +298,50 @@ data:
                 provider. A steady rate of these means either a provider
                 misconfiguration or somebody probing the webhook, and both are worth
                 looking at.
+
+          # The number scale-to-zero is judged on, and the one most likely to decay
+          # quietly: nothing breaks when a wake gets slower, it just gets slower.
+          - alert: ColdStartsSlow
+            expr: ryokai_warden_wake_latency_ms{quantile="0.95"} > 15000
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "One wake in twenty is taking over fifteen seconds"
+              detail: >-
+                A visitor to a sleeping application is waiting through this. Usually
+                an image that is not on the node — check whether the registry is slow
+                or whether the pre-pull is reaching the nodes that actually run the
+                pods.
+
+          # A wake that produced no measurement is a pod that came back and never
+          # answered. Rare and ordinary one at a time; a steady rate means waking is
+          # failing rather than being slow, and the latency graphs will look fine
+          # because the failures are excluded from them.
+          - alert: WakesNotCompleting
+            expr: sum(rate(ryokai_warden_unmeasured_wakes_total[30m])) > 0
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Applications are waking without ever becoming ready"
+              detail: >-
+                These are excluded from the published percentiles on purpose, so the
+                cold-start figures will look healthy while customers cannot reach
+                their applications at all. Check the warden log for the environments.
+
+          - alert: WardenStalled
+            expr: time() - ryokai_warden_last_pass_timestamp_seconds > 180
+            for: 3m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The warden has not completed a pass in over three minutes"
+              detail: >-
+                Nothing is sleeping and no wake is being recorded. Compute carries on
+                being billed correctly — the meter does not depend on this — but idle
+                environments stay awake and paying, and the published cold-start
+                figures stop moving.
 
           - alert: BuildQueueBacked
             expr: ryokai_forge_queue_depth > 5
