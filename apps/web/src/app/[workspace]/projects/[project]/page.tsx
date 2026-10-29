@@ -7,9 +7,11 @@ import { EnvironmentMetrics } from "@/components/environment-metrics.tsx";
 import { RevisionList } from "@/components/revision-list.tsx";
 import { RuntimeLog } from "@/components/runtime-log.tsx";
 import { SecretsEditor } from "@/components/secrets-editor.tsx";
+import { SleepPanel } from "@/components/sleep-panel.tsx";
 import { listDeployments, listRevisions, projectDetail } from "@/server/deployments.ts";
 import { listKeys } from "@/server/secrets.ts";
 import { allows, requireWorkspace } from "@/server/page-auth.ts";
+import { environmentSleep, publishedWakeLatency } from "@/server/sleep.ts";
 
 export default async function ProjectPage({
   params,
@@ -22,7 +24,7 @@ export default async function ProjectPage({
   const project = await projectDetail(workspace.id, user.userId, projectSlug);
   if (project === null) notFound();
 
-  const [revisions, deployments, secrets] = await Promise.all([
+  const [revisions, deployments, secrets, sleep, published] = await Promise.all([
     listRevisions(workspace.id, user.userId, project.environmentId),
     listDeployments(workspace.id, user.userId, {
       environmentId: project.environmentId,
@@ -31,7 +33,14 @@ export default async function ProjectPage({
     allows(workspace, "secret.list")
       ? listKeys(workspace.id, user.userId, project.environmentId)
       : Promise.resolve({ version: 0, keys: [], updatedAt: null }),
+    environmentSleep(workspace.id, user.userId, project.environmentId),
+    publishedWakeLatency(),
   ]);
+
+  // The platform-wide figure for this environment's framework, so the panel can put
+  // one application's wakes next to everybody's. Nothing to show before anything has
+  // been measured, which the panel says rather than filling in a zero.
+  const platform = published.find((entry) => entry.framework === (sleep?.framework ?? "unknown"));
 
   const url = project.hostname === "" ? null : `https://${project.hostname}`;
 
@@ -79,6 +88,41 @@ export default async function ProjectPage({
           )}
         </div>
       </div>
+
+      {sleep !== null && (
+        <section className="mt-10">
+          <div className="flex flex-wrap items-baseline justify-between gap-4">
+            <h2 className="text-2xl">Sleep</h2>
+            <span className="text-sm text-ink-faint">measured, not estimated</span>
+          </div>
+
+          <div className="mt-4">
+            <SleepPanel
+              workspace={slug}
+              environmentId={project.environmentId}
+              canBuy={allows(workspace, "billing.manage")}
+              state={{
+                blocker: sleep.blocker,
+                explanation: sleep.explanation,
+                reserved: sleep.reserved,
+                idleThresholdSeconds: sleep.idleThresholdSeconds,
+                size: sleep.size,
+                framework: sleep.framework,
+                // Serialised rather than passed as a Date: this crosses into a client
+                // component, and "since 4 minutes ago" is computed where the reader is.
+                asleepSince: sleep.asleepSince?.toISOString() ?? null,
+                p50Ms: sleep.p50Ms,
+                p95Ms: sleep.p95Ms,
+                measured: sleep.recentWakes.filter(
+                  (wake) => wake.trigger === "request" && wake.latencyMs !== null,
+                ).length,
+                publishedP50Ms: platform?.p50Ms ?? null,
+                publishedMeasured: platform?.measured ?? 0,
+              }}
+            />
+          </div>
+        </section>
+      )}
 
       <section className="mt-10">
         <h2 className="text-2xl">How it is doing</h2>

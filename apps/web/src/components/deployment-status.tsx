@@ -15,11 +15,16 @@
  */
 const COLOUR: Record<string, string> = {
   queued: "text-ink-faint",
+  // Amber, which this design reserves for money still being charged. A sleeping
+  // environment has stopped paying for compute and has not stopped paying for its
+  // disk, and that is the one thing about sleep a customer must not be surprised by.
+  sleeping: "text-charge",
   detecting: "text-work",
   building: "text-work",
   publishing: "text-work",
   releasing: "text-work",
   live: "text-cedi",
+  running: "text-cedi",
   failed: "text-fail",
   cancelled: "text-ink-faint",
 };
@@ -42,11 +47,13 @@ export function DeploymentStatus({
         className={`inline-block h-2 w-2 translate-y-[-1px] rounded-full ${
           status === "failed"
             ? "bg-fail"
-            : status === "live"
-              ? "bg-cedi"
-              : IN_FLIGHT.has(status)
-                ? "animate-pulse bg-work"
-                : "bg-ink-faint"
+            : status === "sleeping"
+              ? "bg-charge"
+              : status === "live" || status === "running"
+                ? "bg-cedi"
+                : IN_FLIGHT.has(status)
+                  ? "animate-pulse bg-work"
+                  : "bg-ink-faint"
         }`}
       />
       <span className={`text-[0.9375rem] ${colour}`}>{status}</span>
