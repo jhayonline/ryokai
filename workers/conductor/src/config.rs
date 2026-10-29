@@ -26,6 +26,13 @@ pub struct Config {
     /// Ingress class the tenant Ingress objects ask for.
     pub ingress_class: String,
 
+    /// The cert-manager ClusterIssuer custom hostnames get certificates from.
+    ///
+    /// The local CA in development and an ACME issuer on real infrastructure. Putting
+    /// it behind a name means the objects that consume it do not change between the
+    /// two, which is the reason the issuers are ClusterIssuers in the first place.
+    pub certificate_issuer: String,
+
     /// 32 bytes, for AES-256-GCM. Decrypts secret bundles; held nowhere else.
     pub secret_key: [u8; 32],
 
@@ -67,6 +74,7 @@ impl Config {
                 .collect::<Result<Vec<_>>>()?,
             base_domain: optional("RYOKAI_BASE_DOMAIN", "ryokai.test"),
             ingress_class: optional("RYOKAI_INGRESS_CLASS", "traefik"),
+            certificate_issuer: optional("RYOKAI_CERTIFICATE_ISSUER", "ryokai-ca"),
             secret_key,
             reconcile_interval_seconds: optional("RYOKAI_RECONCILE_SECONDS", "10")
                 .parse()

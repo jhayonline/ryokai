@@ -19,6 +19,29 @@ const PART: usize = 16;
 const DIGEST: usize = 6;
 
 pub use ryokai_shared::naming::DATASTORE_SECRET;
+
+/// The Secret cert-manager puts a custom hostname's certificate in.
+///
+/// One per hostname rather than one for all of an environment's names. They are
+/// issued independently — each waits on the customer's own DNS reaching the
+/// authority — and sharing a Secret would make one slow name hold up every other.
+///
+/// The hostname is hashed rather than used directly: a Secret name is a DNS label and
+/// a hostname is longer than one, and dots are not allowed in the middle of names
+/// Kubernetes will accept here.
+#[must_use]
+pub fn certificate_secret(hostname: &str) -> String {
+    let digest = Sha256::digest(hostname.as_bytes());
+
+    let hex: String = digest
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+
+    format!("cert-{hex}")
+}
+
 /// The namespace an environment's objects live in.
 ///
 /// Re-exported from `ryokai-shared` rather than derived here. The steward writes into
@@ -149,6 +172,36 @@ mod tests {
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
             && !label.starts_with('-')
             && !label.ends_with('-')
+    }
+
+    #[test]
+    fn a_certificate_secret_is_a_legal_name_and_unique_per_hostname() {
+        let a = certificate_secret("shop.example.com");
+        let b = certificate_secret("www.example.com");
+
+        assert_ne!(a, b);
+
+        // A Secret name is a DNS label: no dots, no uppercase, inside 253 characters
+        // and comfortably inside the 63 a label allows. The hostname goes through a
+        // digest precisely because it satisfies none of that itself.
+        for name in [&a, &b] {
+            assert!(name.len() <= 63, "{name} is too long");
+            assert!(
+                name.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            );
+        }
+    }
+
+    #[test]
+    fn a_certificate_secret_is_stable() {
+        // Written into the Ingress and read by cert-manager. A name that moved
+        // between passes would reissue a certificate on every reconcile, which is a
+        // fast way to meet a certificate authority's rate limit.
+        assert_eq!(
+            certificate_secret("shop.example.com"),
+            certificate_secret("shop.example.com")
+        );
     }
 
     #[test]

@@ -191,6 +191,7 @@ impl Reconciler {
                         env,
                         &self.config.base_domain,
                         &self.config.ingress_class,
+                        &self.config.certificate_issuer,
                     )),
                 )
                 .await

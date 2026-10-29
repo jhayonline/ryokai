@@ -21,6 +21,14 @@ pub struct Environment {
     /// Digest-pinned, as the schema insists.
     pub image_ref: String,
 
+    /// Custom domains this environment serves, verified ones only.
+    ///
+    /// Unverified names are absent rather than present and broken. An Ingress rule for
+    /// a name nobody proved they own would have this cluster answering for somebody
+    /// else's domain the moment its DNS happened to point here, which is a hostname
+    /// takeover rather than a pending state.
+    pub custom_hostnames: Vec<String>,
+
     /// Empty string means no HTTP readiness probe.
     pub health_check_path: String,
     pub sleep_eligible: bool,

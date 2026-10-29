@@ -97,7 +97,19 @@ impl Store {
                         rp.sleep_eligible,
                         rp.idle_threshold_seconds,
                         e.status::text AS status,
-                        sb.encrypted_values
+                        sb.encrypted_values,
+                        -- Verified names only, and sorted so the Ingress this
+                        -- produces is byte-identical between passes. An unstable
+                        -- order would make every reconcile look like a change and
+                        -- rewrite an object that did not need rewriting.
+                        coalesce(
+                          (SELECT array_agg(h.hostname ORDER BY h.hostname)
+                             FROM hostnames h
+                            WHERE h.environment_id = e.id
+                              AND h.verification = 'verified'
+                              AND h.deleted_at IS NULL),
+                          '{}'
+                        ) AS custom_hostnames
                  FROM environments e
                  JOIN projects   p  ON p.id  = e.project_id
                  JOIN workspaces w  ON w.id  = e.workspace_id
@@ -140,6 +152,7 @@ impl Store {
                 revision_id: row.get("revision_id"),
                 revision_version: row.get("version"),
                 image_ref: row.get("image_ref"),
+                custom_hostnames: row.get("custom_hostnames"),
                 health_check_path: row.get("health_check_path"),
                 sleep_eligible: row.get("sleep_eligible"),
                 // Read here rather than filtered out of the query: a suspended

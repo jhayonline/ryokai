@@ -19,7 +19,7 @@ use k8s_openapi::api::core::v1::{
 };
 use k8s_openapi::api::networking::v1::{
     HTTPIngressPath, HTTPIngressRuleValue, IPBlock, Ingress, IngressBackend, IngressRule,
-    IngressServiceBackend, IngressSpec, NetworkPolicy, NetworkPolicyEgressRule,
+    IngressServiceBackend, IngressSpec, IngressTLS, NetworkPolicy, NetworkPolicyEgressRule,
     NetworkPolicyIngressRule, NetworkPolicyPeer, NetworkPolicyPort, NetworkPolicySpec,
     ServiceBackendPort,
 };
@@ -669,13 +669,15 @@ pub fn interceptor_service(env: &Environment) -> Service {
 /// that decides when their application goes quiet.
 #[must_use]
 pub fn http_scaled_object(env: &Environment, base_domain: &str) -> serde_json::Value {
-    let host = naming::hostname(
+    let hosts: Vec<String> = std::iter::once(naming::hostname(
         &env.environment_name,
         &env.project_slug,
         &env.workspace_slug,
         env.environment_id,
         base_domain,
-    );
+    ))
+    .chain(env.custom_hostnames.iter().cloned())
+    .collect();
 
     let ceiling = env
         .web()
@@ -690,7 +692,13 @@ pub fn http_scaled_object(env: &Environment, base_domain: &str) -> serde_json::V
             "labels": environment_labels(env),
         },
         "spec": {
-            "hosts": [host],
+            // Every name this environment answers on, not just the platform's own.
+            // The interceptor routes by Host header and 404s anything it was not
+            // told about — so a custom domain missing here reaches Traefik, reaches
+            // the interceptor, and gets a 404 instead of waking the application.
+            // The certificate and the Ingress rule are both correct at that point,
+            // which makes it a confusing failure to look at.
+            "hosts": hosts,
             "scaleTargetRef": {
                 "name": naming::deployment("web"),
                 "kind": "Deployment",
@@ -705,7 +713,12 @@ pub fn http_scaled_object(env: &Environment, base_domain: &str) -> serde_json::V
 }
 
 #[must_use]
-pub fn ingress(env: &Environment, base_domain: &str, ingress_class: &str) -> Ingress {
+pub fn ingress(
+    env: &Environment,
+    base_domain: &str,
+    ingress_class: &str,
+    certificate_issuer: &str,
+) -> Ingress {
     let host = naming::hostname(
         &env.environment_name,
         &env.project_slug,
@@ -714,45 +727,89 @@ pub fn ingress(env: &Environment, base_domain: &str, ingress_class: &str) -> Ing
         base_domain,
     );
 
+    // The platform's own name first, then every custom one whose ownership has been
+    // proved. Unverified names are absent rather than present-and-broken: an Ingress
+    // rule for a name nobody proved they own would have this cluster answering for
+    // somebody else's domain the moment its DNS happened to point here.
+    let hosts: Vec<String> = std::iter::once(host)
+        .chain(env.custom_hostnames.iter().cloned())
+        .collect();
+
+    // Each custom name needs its own certificate; the platform's own is covered by
+    // the wildcard the ingress controller serves by default. One Secret per hostname
+    // rather than one for all of them, because they are issued independently and a
+    // single Secret would make one slow issuance hold up every other name.
+    let tls = (!env.custom_hostnames.is_empty()).then(|| {
+        env.custom_hostnames
+            .iter()
+            .map(|hostname| IngressTLS {
+                hosts: Some(vec![hostname.clone()]),
+                secret_name: Some(naming::certificate_secret(hostname)),
+            })
+            .collect()
+    });
+
+    let mut metadata = meta(env, naming::INGRESS);
+
+    // cert-manager's ingress-shim watches for this annotation and creates a
+    // Certificate for each `tls` entry itself. Asking it this way rather than writing
+    // Certificate objects directly means renewal, retry and backoff are its problem,
+    // and this controller never holds a private key.
+    //
+    // Only when there is something to issue. On every other environment the
+    // annotation would ask for a certificate covering a name the wildcard already
+    // serves, which is a certificate authority's rate limit spent on nothing.
+    if !env.custom_hostnames.is_empty() {
+        metadata.annotations = Some(BTreeMap::from([(
+            "cert-manager.io/cluster-issuer".to_owned(),
+            certificate_issuer.to_owned(),
+        )]));
+    }
+
     Ingress {
-        metadata: meta(env, naming::INGRESS),
+        metadata,
         spec: Some(IngressSpec {
             ingress_class_name: Some(ingress_class.to_owned()),
-            // No `tls` block, deliberately. The wildcard certificate is the ingress
-            // controller's default, so nothing has to copy a private key into a
-            // tenant namespace to serve HTTPS.
-            rules: Some(vec![IngressRule {
-                host: Some(host),
-                http: Some(HTTPIngressRuleValue {
-                    paths: vec![HTTPIngressPath {
-                        path: Some("/".to_owned()),
-                        path_type: "Prefix".to_owned(),
-                        // A sleeping application is reached through the interceptor,
-                        // which holds the request while the first replica starts.
-                        // Pointing straight at the Service would mean the first
-                        // visitor after an idle period got a 502, which is a bug
-                        // rather than a feature.
-                        backend: IngressBackend {
-                            service: Some(IngressServiceBackend {
-                                name: if env.web_sleeps() {
-                                    naming::INTERCEPTOR.to_owned()
-                                } else {
-                                    naming::SERVICE.to_owned()
-                                },
-                                port: Some(ServiceBackendPort {
-                                    number: Some(if env.web_sleeps() {
-                                        INTERCEPTOR_PORT
+            // The platform's own name has no `tls` entry on purpose: the wildcard
+            // certificate is the ingress controller's default, so nothing has to copy
+            // a private key into a tenant namespace to serve it.
+            tls,
+            rules: hosts
+                .into_iter()
+                .map(|host| IngressRule {
+                    host: Some(host),
+                    http: Some(HTTPIngressRuleValue {
+                        paths: vec![HTTPIngressPath {
+                            path: Some("/".to_owned()),
+                            path_type: "Prefix".to_owned(),
+                            // A sleeping application is reached through the interceptor,
+                            // which holds the request while the first replica starts.
+                            // Pointing straight at the Service would mean the first
+                            // visitor after an idle period got a 502, which is a bug
+                            // rather than a feature.
+                            backend: IngressBackend {
+                                service: Some(IngressServiceBackend {
+                                    name: if env.web_sleeps() {
+                                        naming::INTERCEPTOR.to_owned()
                                     } else {
-                                        80
+                                        naming::SERVICE.to_owned()
+                                    },
+                                    port: Some(ServiceBackendPort {
+                                        number: Some(if env.web_sleeps() {
+                                            INTERCEPTOR_PORT
+                                        } else {
+                                            80
+                                        }),
+                                        ..ServiceBackendPort::default()
                                     }),
-                                    ..ServiceBackendPort::default()
                                 }),
-                            }),
-                            ..IngressBackend::default()
-                        },
-                    }],
-                }),
-            }]),
+                                ..IngressBackend::default()
+                            },
+                        }],
+                    }),
+                })
+                .collect::<Vec<_>>()
+                .into(),
             ..IngressSpec::default()
         }),
         ..Ingress::default()
@@ -776,6 +833,7 @@ mod tests {
             revision_id: Uuid::parse_str("33333333-3333-4333-8333-333333333333").expect("uuid"),
             revision_version: 7,
             image_ref: "registry.ryokai.test/ama/checkout@sha256:".to_owned() + &"a".repeat(64),
+            custom_hostnames: Vec::new(),
             health_check_path: "/healthz".to_owned(),
             sleep_eligible: false,
             suspended: false,
@@ -1109,6 +1167,85 @@ mod tests {
     }
 
     #[test]
+    fn the_sleeper_answers_for_every_name_the_ingress_routes() {
+        let mut environment = env();
+        environment.custom_hostnames = vec!["shop.example.com".to_owned()];
+
+        let scaled = http_scaled_object(&environment, "ryokai.app");
+        let hosts = scaled["spec"]["hosts"].as_array().expect("hosts");
+
+        // Found by trying it: the interceptor routes by Host header and 404s anything
+        // it was not told about. A custom domain missing here passes Traefik, reaches
+        // the interceptor and gets a 404 instead of waking the application — with a
+        // correct certificate and a correct Ingress rule either side of it, which is
+        // a thoroughly confusing thing to debug.
+        assert_eq!(hosts.len(), 2);
+        assert!(hosts.iter().any(|host| host == "shop.example.com"));
+    }
+
+    #[test]
+    fn an_ingress_serves_the_platform_name_and_every_verified_one() {
+        let mut environment = env();
+        environment.custom_hostnames =
+            vec!["shop.example.com".to_owned(), "www.example.com".to_owned()];
+
+        let rules = ingress(&environment, "ryokai.app", "traefik", "ryokai-ca")
+            .spec
+            .expect("spec")
+            .rules
+            .expect("rules");
+
+        let hosts: Vec<String> = rules.iter().filter_map(|rule| rule.host.clone()).collect();
+
+        // The platform's own name stays. A customer who adds a domain has not given
+        // up the URL their deploy pipeline and their colleagues already use.
+        assert_eq!(hosts.len(), 3);
+        assert!(hosts.iter().any(|host| host.ends_with(".ryokai.app")));
+        assert!(hosts.contains(&"shop.example.com".to_owned()));
+        assert!(hosts.contains(&"www.example.com".to_owned()));
+    }
+
+    #[test]
+    fn every_custom_name_gets_its_own_certificate() {
+        let mut environment = env();
+        environment.custom_hostnames =
+            vec!["shop.example.com".to_owned(), "www.example.com".to_owned()];
+
+        let tls = ingress(&environment, "ryokai.app", "traefik", "ryokai-ca")
+            .spec
+            .expect("spec")
+            .tls
+            .expect("tls");
+
+        // One entry each rather than one covering both. They are issued
+        // independently, each waiting on its own DNS reaching the authority, and
+        // sharing a Secret would make one slow name hold up the other.
+        assert_eq!(tls.len(), 2);
+
+        for entry in &tls {
+            assert_eq!(entry.hosts.as_ref().expect("hosts").len(), 1);
+        }
+
+        let secrets: Vec<String> = tls
+            .iter()
+            .filter_map(|entry| entry.secret_name.clone())
+            .collect();
+
+        assert_eq!(secrets.len(), 2);
+        assert_ne!(secrets[0], secrets[1]);
+    }
+
+    #[test]
+    fn an_environment_with_no_custom_name_asks_for_no_certificate() {
+        // The wildcard the ingress controller already serves covers the platform's
+        // own name, so an empty `tls` block would be asking cert-manager for a
+        // certificate nobody needs on every environment in the cluster.
+        let ingress = ingress(&env(), "ryokai.app", "traefik", "ryokai-ca");
+
+        assert!(ingress.spec.expect("spec").tls.is_none());
+    }
+
+    #[test]
     fn ingress_is_only_allowed_from_the_ingress_controller() {
         let policies = network_policies(&env());
         let allow = policies
@@ -1161,7 +1298,7 @@ mod tests {
 
     #[test]
     fn ingress_names_no_tls_secret() {
-        let ingress = ingress(&env(), "ryokai.test", "traefik");
+        let ingress = ingress(&env(), "ryokai.test", "traefik", "ryokai-ca");
         let spec = ingress.spec.expect("spec");
 
         // The wildcard is the ingress controller's default certificate, so nothing
