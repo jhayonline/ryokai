@@ -16,6 +16,7 @@ pub struct Metrics {
     pub lag_seconds: Gauge,
 
     pub compute_ticks: Counter,
+    pub reserved_ticks: Counter,
     pub build_ticks: Counter,
 }
 
@@ -42,6 +43,13 @@ impl Metrics {
                 self.compute_ticks.value() as f64,
             )
             .labelled("resource", "process_compute"),
+            Sample::new(
+                "ryokai_meter_ticks_total",
+                "Usage ticks written, by resource.",
+                Kind::Counter,
+                self.reserved_ticks.value() as f64,
+            )
+            .labelled("resource", "reserved_capacity"),
             Sample::new(
                 "ryokai_meter_ticks_total",
                 "Usage ticks written, by resource.",

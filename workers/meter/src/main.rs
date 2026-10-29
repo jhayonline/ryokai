@@ -113,18 +113,26 @@ async fn pass(
     let now = Utc::now();
     let through = last_closed_minute(now);
 
-    // One watermark for both resources: the earlier of the two, so neither is skipped
-    // when one has been quiet. Builds are intermittent, so the build watermark is
-    // routinely much older than the compute one, and taking the compute watermark
-    // would silently stop accruing the builds in between.
+    // Compute and reserved capacity are written by one statement over one range, so
+    // either one's newest minute proves the pass reached that minute. The later of
+    // the two it is: taking the earlier would re-scan from the beginning of the
+    // lookback for anyone who runs only always-warm processes, or only sleeping ones.
     let compute_mark = store.watermark(BillableResource::ProcessCompute).await?;
+    let reserved_mark = store.watermark(BillableResource::ReservedCapacity).await?;
+    let replica_mark = compute_mark.max(reserved_mark);
+
+    // Across statements the opposite rule holds: the earlier of the two, so neither is
+    // skipped when one has been quiet. Builds are intermittent, so the build watermark
+    // is routinely much older than the replica one, and taking the replica watermark
+    // would silently stop accruing the builds in between.
     let build_mark = store.watermark(BillableResource::BuildMinutes).await?;
 
-    let from = window_start(compute_mark.min(build_mark), now, overlap, max_lookback);
+    let from = window_start(replica_mark.min(build_mark), now, overlap, max_lookback);
 
     let accrued = store.accrue(from, through).await?;
 
     gauges.compute_ticks.add(accrued.compute_ticks);
+    gauges.reserved_ticks.add(accrued.reserved_ticks);
     gauges.build_ticks.add(accrued.build_ticks);
     gauges.last_pass.touch();
 
@@ -137,9 +145,10 @@ async fn pass(
     );
     gauges.lag_seconds.set(u64::try_from(lag).unwrap_or(0));
 
-    if accrued.compute_ticks > 0 || accrued.build_ticks > 0 {
+    if accrued.compute_ticks > 0 || accrued.reserved_ticks > 0 || accrued.build_ticks > 0 {
         tracing::info!(
             compute_ticks = accrued.compute_ticks,
+            reserved_ticks = accrued.reserved_ticks,
             build_ticks = accrued.build_ticks,
             from = %from,
             through = %through,

@@ -17,10 +17,14 @@ use tokio_postgres::{Client, NoTls};
 /// Built from the generated price list rather than written out here, so a reprice is
 /// one edit to the contract and cannot leave the meter accruing at an old rate while
 /// the dashboard projects at a new one.
-fn compute_rate_values() -> String {
+///
+/// Per resource rather than once, because reserved capacity and process compute are
+/// priced identically today and that is a decision rather than a law. Reading both
+/// from the contract means a day when they differ needs no change here.
+fn rate_values(resource: BillableResource) -> String {
     let rows: Vec<String> = RATES
         .iter()
-        .filter(|rate| rate.resource == BillableResource::ProcessCompute && rate.metered)
+        .filter(|rate| rate.resource == resource && rate.metered)
         .filter_map(|rate| {
             rate.shape
                 .map(|shape| format!("('{shape}', {}::bigint)", rate.micropesewas))
@@ -41,6 +45,7 @@ fn build_rate() -> Option<i64> {
 pub struct Store {
     client: Client,
     compute_rates: String,
+    reserved_rates: String,
     build_rate: i64,
 }
 
@@ -48,6 +53,12 @@ pub struct Store {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Accrued {
     pub compute_ticks: u64,
+    /// Minutes charged to an always-warm floor.
+    ///
+    /// Counted apart from compute even though the rate is the same, because the
+    /// question a customer asks about reserved capacity is how much of the bill it
+    /// accounts for. A number folded into compute cannot answer that.
+    pub reserved_ticks: u64,
     pub build_ticks: u64,
 }
 
@@ -63,10 +74,16 @@ impl Store {
             }
         });
 
-        let compute_rates = compute_rate_values();
+        let compute_rates = rate_values(BillableResource::ProcessCompute);
         anyhow::ensure!(
             !compute_rates.is_empty(),
             "the price list has no metered process_compute rates, so nothing would accrue"
+        );
+
+        let reserved_rates = rate_values(BillableResource::ReservedCapacity);
+        anyhow::ensure!(
+            !reserved_rates.is_empty(),
+            "the price list has no metered reserved_capacity rates, so always-warm would be free"
         );
 
         let build_rate = build_rate()
@@ -75,6 +92,7 @@ impl Store {
         Ok(Self {
             client,
             compute_rates,
+            reserved_rates,
             build_rate,
         })
     }
@@ -112,7 +130,23 @@ impl Store {
     /// `pending` is excluded. It is scheduled but has no container running, so no
     /// compute has been consumed — unlike a crash-looping pod, which is holding the
     /// capacity it was given and is charged for it.
-    pub async fn accrue_compute(&self, from: DateTime<Utc>, through: DateTime<Utc>) -> Result<u64> {
+    ///
+    /// Called twice a pass, once for ordinary processes and once for the always-warm
+    /// ones. Same minutes, same per-shape money, different line on the bill: a
+    /// customer who pays to never be cold should be able to see what that cost
+    /// without subtracting one number from another.
+    pub async fn accrue_replicas(
+        &self,
+        from: DateTime<Utc>,
+        through: DateTime<Utc>,
+        reserved: bool,
+    ) -> Result<u64> {
+        let (resource, rates) = if reserved {
+            ("reserved_capacity", &self.reserved_rates)
+        } else {
+            ("process_compute", &self.compute_rates)
+        };
+
         let statement = format!(
             "INSERT INTO usage_ticks (
                  workspace_id, subject_kind, subject_id, environment_id, resource,
@@ -122,7 +156,7 @@ impl Store {
                     'replica'::usage_subject,
                     r.id,
                     r.environment_id,
-                    'process_compute'::billable_resource,
+                    '{resource}'::billable_resource,
                     m.minute,
                     1,
                     'minute',
@@ -144,16 +178,16 @@ impl Store {
                  interval '1 minute'
              ) AS m(minute)
              WHERE r.phase <> 'pending'
+               AND ps.reserved = $3
                AND coalesce(r.stopped_at, r.last_seen_at) >= $1::timestamptz
                AND r.started_at <= $2::timestamptz + interval '1 minute'
              ON CONFLICT DO NOTHING",
-            rates = self.compute_rates,
         );
 
         self.client
-            .execute(statement.as_str(), &[&from, &through])
+            .execute(statement.as_str(), &[&from, &through, &reserved])
             .await
-            .context("accruing process compute")
+            .with_context(|| format!("accruing {resource}"))
     }
 
     /// Accrues one minute per build minute.
@@ -203,7 +237,8 @@ impl Store {
     /// One pass over both resources.
     pub async fn accrue(&self, from: DateTime<Utc>, through: DateTime<Utc>) -> Result<Accrued> {
         Ok(Accrued {
-            compute_ticks: self.accrue_compute(from, through).await?,
+            compute_ticks: self.accrue_replicas(from, through, false).await?,
+            reserved_ticks: self.accrue_replicas(from, through, true).await?,
             build_ticks: self.accrue_builds(from, through).await?,
         })
     }
@@ -267,7 +302,7 @@ mod tests {
 
     #[test]
     fn the_price_list_reaches_the_query() {
-        let values = compute_rate_values();
+        let values = rate_values(BillableResource::ProcessCompute);
 
         // Every size, and the rate from the contract rather than a number typed here.
         for size in ["nano", "micro", "small", "medium", "large"] {
@@ -283,7 +318,7 @@ mod tests {
     fn unmetered_rates_are_left_out() {
         // persistent_volume and the rest are published but not accrued. Including
         // them here would bill for something the meter cannot measure.
-        let values = compute_rate_values();
+        let values = rate_values(BillableResource::ProcessCompute);
         assert!(!values.contains("3472"));
         assert!(build_rate().is_some());
     }
