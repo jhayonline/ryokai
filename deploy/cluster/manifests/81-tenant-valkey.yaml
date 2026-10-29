@@ -1,0 +1,122 @@
+# The shared Valkey customers' caches live on.
+#
+# One instance, many tenants, separated by ACL. Valkey has nothing like a PostgreSQL
+# database to put a wall between two customers, so the wall is built out of two
+# things: a user per datastore, and a key prefix that user is confined to. A command
+# touching a key outside its prefix is refused by the server, not by convention.
+#
+# The consequence is a real constraint on the customer, and it is stated rather than
+# hidden: an application gets a prefix alongside its connection string and must use
+# it. Most cache libraries take a prefix as configuration, and the alternative — one
+# Valkey pod per environment — costs more in memory than the cache is worth at this
+# scale.
+#
+# Not persisted, and that is not a shortcut. A cache that cannot be rebuilt from its
+# source is not a cache, and a customer who treats one as a database should be told
+# so by its behaviour rather than discovering it during an incident. There is
+# deliberately no point-in-time recovery for this engine, and the contract says so.
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: tenant-cache
+  namespace: ryokai-data
+  labels:
+    app.kubernetes.io/name: tenant-cache
+spec:
+  selector:
+    app.kubernetes.io/name: tenant-cache
+  ports:
+    - name: valkey
+      port: 6379
+      targetPort: 6379
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tenant-cache-admin
+  namespace: ryokai-data
+type: Opaque
+stringData:
+  # The administrative user the steward creates tenant users with. Development
+  # credentials, committed on the same terms as every other one here: this instance is
+  # reachable only from inside the cluster and only by namespaces a policy admits.
+  password: ryokai-cache-admin
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tenant-cache
+  namespace: ryokai-data
+  labels:
+    app.kubernetes.io/name: tenant-cache
+    app.kubernetes.io/part-of: ryokai
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tenant-cache
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tenant-cache
+    spec:
+      nodeSelector:
+        ryokai.dev/pool: tenant
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: valkey
+          image: valkey/valkey:8-alpine
+          args:
+            - "--save"
+            - ""
+            - "--appendonly"
+            - "no"
+            # The default user is switched off entirely. Left on, it is an
+            # unauthenticated account with access to every key on a box holding every
+            # customer's cache — the single worst default to inherit here.
+            - "--user"
+            - "default"
+            - "off"
+            # The administrator the steward connects as. Its own user rather than the
+            # default one, so "the account that can create accounts" is a thing with a
+            # name that can be revoked.
+            - "--user"
+            - "ryokai-admin"
+            - "on"
+            - ">ryokai-cache-admin"
+            - "~*"
+            - "&*"
+            - "+@all"
+            # Memory is the whole resource here. Evicting the least recently used key
+            # is what a cache should do when full; the default refuses writes instead,
+            # which turns a full cache into an application outage.
+            - "--maxmemory"
+            - "768mb"
+            - "--maxmemory-policy"
+            - "allkeys-lru"
+          ports:
+            - name: valkey
+              containerPort: 6379
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "valkey-cli -u redis://ryokai-admin:ryokai-cache-admin@127.0.0.1:6379 ping | grep -q PONG"]
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi

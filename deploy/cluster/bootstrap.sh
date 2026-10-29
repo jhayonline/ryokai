@@ -122,6 +122,10 @@ tenancy() {
   # that cannot be done — discovered, otherwise, on the worst day somebody has had.
   echo "==> WAL is actually reaching the bucket"
   $K -n ryokai-data wait --for=condition=ContinuousArchiving cluster/tenant-shared --timeout=5m
+
+  echo "==> the shared tenant cache"
+  $K apply -f "$ROOT/deploy/cluster/manifests/81-tenant-valkey.yaml"
+  $K -n ryokai-data rollout status deployment/tenant-cache --timeout=5m
 }
 
 metrics() {
