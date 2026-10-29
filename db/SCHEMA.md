@@ -735,14 +735,14 @@ Published in the contract rather than a table, because a tick carries the rate a
 | `process_compute` | `large` | `minute` | `month` | 1,111,111 | yes | Derived from GHS 480.00 per 30-day month, to the nearest micropesewa per minute. |
 | `build_minutes` | — | `minute` | `minute` | 3,000,000 | yes | GHS 0.03 per build minute. Builds run on larger capacity than they deploy to, which is why a build minute costs more than a large process minute. |
 | `persistent_volume` | — | `gb_minute` | `gb_month` | 3,472 | not yet | GHS 1.50 per GB-month. Published because the pre-deploy disclosure has to say what keeps charging while an environment sleeps; nothing accrues it until volumes exist. |
-| `managed_database` | `nano` | `minute` | `month` | 69,444 | not yet | GHS 30.00 per 30-day month, as the equivalent process size. Nothing accrues it until a datastore is provisioned. |
-| `managed_database` | `micro` | `minute` | `month` | 138,889 | not yet | GHS 60.00 per 30-day month, as the equivalent process size. Nothing accrues it yet. |
-| `managed_database` | `small` | `minute` | `month` | 277,778 | not yet | GHS 120.00 per 30-day month, as the equivalent process size. Nothing accrues it yet. |
-| `managed_database` | `medium` | `minute` | `month` | 555,556 | not yet | GHS 240.00 per 30-day month, as the equivalent process size. Nothing accrues it yet. |
-| `managed_database` | `large` | `minute` | `month` | 1,111,111 | not yet | GHS 480.00 per 30-day month, as the equivalent process size. Nothing accrues it yet. |
-| `managed_cache` | `nano` | `minute` | `month` | 69,444 | not yet | GHS 30.00 per 30-day month. The same capacity as the equivalent process, and priced as it. |
-| `managed_cache` | `micro` | `minute` | `month` | 138,889 | not yet | GHS 60.00 per 30-day month. The same capacity as the equivalent process, and priced as it. |
-| `managed_cache` | `small` | `minute` | `month` | 277,778 | not yet | GHS 120.00 per 30-day month. The same capacity as the equivalent process, and priced as it. |
+| `managed_database` | `nano` | `minute` | `month` | 69,444 | yes | GHS 30.00 per 30-day month, as the equivalent process size. Charged from the moment the database can be connected to, and while the application in front of it sleeps. |
+| `managed_database` | `micro` | `minute` | `month` | 138,889 | yes | GHS 60.00 per 30-day month, as the equivalent process size. Charged while asleep: it is still holding the data. |
+| `managed_database` | `small` | `minute` | `month` | 277,778 | yes | GHS 120.00 per 30-day month, as the equivalent process size. Charged while asleep: it is still holding the data. |
+| `managed_database` | `medium` | `minute` | `month` | 555,556 | yes | GHS 240.00 per 30-day month, as the equivalent process size. Charged while asleep: it is still holding the data. |
+| `managed_database` | `large` | `minute` | `month` | 1,111,111 | yes | GHS 480.00 per 30-day month, as the equivalent process size. Charged while asleep: it is still holding the data. |
+| `managed_cache` | `nano` | `minute` | `month` | 69,444 | yes | GHS 30.00 per 30-day month. The same capacity as the equivalent process, and priced as it. |
+| `managed_cache` | `micro` | `minute` | `month` | 138,889 | yes | GHS 60.00 per 30-day month. The same capacity as the equivalent process, and priced as it. |
+| `managed_cache` | `small` | `minute` | `month` | 277,778 | yes | GHS 120.00 per 30-day month. The same capacity as the equivalent process, and priced as it. |
 | `egress_bandwidth` | — | `gb` | `gb` | 60,000,000 | not yet | GHS 0.60 per GB. Counted at the edge, so it is attributed to an environment rather than a pod; nothing accrues it yet. |
 | `reserved_capacity` | `nano` | `minute` | `month` | 69,444 | yes | GHS 30.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase. |
 | `reserved_capacity` | `micro` | `minute` | `month` | 138,889 | yes | GHS 60.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase. |

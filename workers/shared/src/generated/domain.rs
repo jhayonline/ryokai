@@ -1609,7 +1609,7 @@ pub const RATES: [Rate; 21] = [
         unit: "minute",
         quoted_per: "month",
         micropesewas: 69444,
-        metered: false,
+        metered: true,
     },
     Rate {
         resource: BillableResource::ManagedDatabase,
@@ -1617,7 +1617,7 @@ pub const RATES: [Rate; 21] = [
         unit: "minute",
         quoted_per: "month",
         micropesewas: 138889,
-        metered: false,
+        metered: true,
     },
     Rate {
         resource: BillableResource::ManagedDatabase,
@@ -1625,7 +1625,7 @@ pub const RATES: [Rate; 21] = [
         unit: "minute",
         quoted_per: "month",
         micropesewas: 277778,
-        metered: false,
+        metered: true,
     },
     Rate {
         resource: BillableResource::ManagedDatabase,
@@ -1633,7 +1633,7 @@ pub const RATES: [Rate; 21] = [
         unit: "minute",
         quoted_per: "month",
         micropesewas: 555556,
-        metered: false,
+        metered: true,
     },
     Rate {
         resource: BillableResource::ManagedDatabase,
@@ -1641,7 +1641,7 @@ pub const RATES: [Rate; 21] = [
         unit: "minute",
         quoted_per: "month",
         micropesewas: 1111111,
-        metered: false,
+        metered: true,
     },
     Rate {
         resource: BillableResource::ManagedCache,
@@ -1649,7 +1649,7 @@ pub const RATES: [Rate; 21] = [
         unit: "minute",
         quoted_per: "month",
         micropesewas: 69444,
-        metered: false,
+        metered: true,
     },
     Rate {
         resource: BillableResource::ManagedCache,
@@ -1657,7 +1657,7 @@ pub const RATES: [Rate; 21] = [
         unit: "minute",
         quoted_per: "month",
         micropesewas: 138889,
-        metered: false,
+        metered: true,
     },
     Rate {
         resource: BillableResource::ManagedCache,
@@ -1665,7 +1665,7 @@ pub const RATES: [Rate; 21] = [
         unit: "minute",
         quoted_per: "month",
         micropesewas: 277778,
-        metered: false,
+        metered: true,
     },
     Rate {
         resource: BillableResource::EgressBandwidth,

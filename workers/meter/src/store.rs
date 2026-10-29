@@ -46,6 +46,8 @@ pub struct Store {
     client: Client,
     compute_rates: String,
     reserved_rates: String,
+    database_rates: String,
+    cache_rates: String,
     build_rate: i64,
 }
 
@@ -53,6 +55,11 @@ pub struct Store {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Accrued {
     pub compute_ticks: u64,
+    /// Minutes charged to managed databases and caches, counted together.
+    ///
+    /// One number because the question an operator asks is whether datastores are
+    /// accruing at all; the invoice keeps them apart, which is where it matters.
+    pub datastore_ticks: u64,
     /// Minutes charged to an always-warm floor.
     ///
     /// Counted apart from compute even though the rate is the same, because the
@@ -86,6 +93,18 @@ impl Store {
             "the price list has no metered reserved_capacity rates, so always-warm would be free"
         );
 
+        let database_rates = rate_values(BillableResource::ManagedDatabase);
+        anyhow::ensure!(
+            !database_rates.is_empty(),
+            "the price list has no metered managed_database rates, so databases would be free"
+        );
+
+        let cache_rates = rate_values(BillableResource::ManagedCache);
+        anyhow::ensure!(
+            !cache_rates.is_empty(),
+            "the price list has no metered managed_cache rates, so caches would be free"
+        );
+
         let build_rate = build_rate()
             .context("the price list has no metered build_minutes rate, so builds would be free")?;
 
@@ -93,6 +112,8 @@ impl Store {
             client,
             compute_rates,
             reserved_rates,
+            database_rates,
+            cache_rates,
             build_rate,
         })
     }
@@ -190,6 +211,71 @@ impl Store {
             .with_context(|| format!("accruing {resource}"))
     }
 
+    /// Accrues one minute per managed datastore, per minute it was reachable.
+    ///
+    /// Billed from `available_at` rather than from when it was asked for: a database
+    /// nobody can connect to yet is not one a customer has. And billed while the
+    /// application in front of it sleeps, which is the uncomfortable half of
+    /// scale-to-zero and is said plainly on the pricing page — a sleeping database is
+    /// still holding the data.
+    ///
+    /// The end of the window is the moment it stopped being available. That is
+    /// `updated_at` on a row no longer `available`, because the steward writes both
+    /// in the same statement when it tears a datastore down.
+    pub async fn accrue_datastores(
+        &self,
+        from: DateTime<Utc>,
+        through: DateTime<Utc>,
+        engine: &str,
+    ) -> Result<u64> {
+        let (resource, rates) = if engine == "valkey" {
+            ("managed_cache", &self.cache_rates)
+        } else {
+            ("managed_database", &self.database_rates)
+        };
+
+        let statement = format!(
+            "INSERT INTO usage_ticks (
+                 workspace_id, subject_kind, subject_id, environment_id, resource,
+                 minute_start, quantity, unit, rate_micropesewas, amount_micropesewas, shape
+             )
+             SELECT d.workspace_id,
+                    'datastore'::usage_subject,
+                    d.id,
+                    d.environment_id,
+                    '{resource}'::billable_resource,
+                    m.minute,
+                    1,
+                    'minute',
+                    rate.micropesewas,
+                    rate.micropesewas,
+                    d.size::text
+             FROM datastores d
+             JOIN (VALUES {rates}) AS rate(size, micropesewas) ON rate.size = d.size::text
+             CROSS JOIN LATERAL generate_series(
+                 greatest(date_trunc('minute', d.available_at), $1::timestamptz),
+                 least(
+                     CASE
+                       WHEN d.status = 'available' AND d.deleted_at IS NULL
+                         THEN $2::timestamptz
+                       ELSE date_trunc('minute', coalesce(d.deleted_at, d.updated_at))
+                     END,
+                     $2::timestamptz
+                 ),
+                 interval '1 minute'
+             ) AS m(minute)
+             WHERE d.available_at IS NOT NULL
+               AND d.engine::text = $3
+               AND d.available_at <= $2::timestamptz + interval '1 minute'
+             ON CONFLICT DO NOTHING",
+        );
+
+        self.client
+            .execute(statement.as_str(), &[&from, &through, &engine])
+            .await
+            .with_context(|| format!("accruing {resource}"))
+    }
+
     /// Accrues one minute per build minute.
     ///
     /// Metered on the build Job's own window rather than the deployment's, so the
@@ -239,6 +325,8 @@ impl Store {
         Ok(Accrued {
             compute_ticks: self.accrue_replicas(from, through, false).await?,
             reserved_ticks: self.accrue_replicas(from, through, true).await?,
+            datastore_ticks: self.accrue_datastores(from, through, "postgres").await?
+                + self.accrue_datastores(from, through, "valkey").await?,
             build_ticks: self.accrue_builds(from, through).await?,
         })
     }

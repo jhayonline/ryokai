@@ -92,7 +92,11 @@ async fn main() -> Result<()> {
                     // Logged and retried. A pass that failed accrued nothing, and the
                     // next pass reads the same window again — which is the point of
                     // deriving the window from the ticks rather than from a cursor.
-                    tracing::error!(%error, "a metering pass failed");
+                    // The whole chain, not just its outermost context. "reading the
+                    // accrual watermark" without the database error underneath sends
+                    // somebody looking at the query instead of at the enum value the
+                    // contract had and the schema did not.
+                    tracing::error!(error = format!("{error:#}"), "a metering pass failed");
                 }
             }
             _ = terminate.recv() => break,
@@ -121,18 +125,35 @@ async fn pass(
     let reserved_mark = store.watermark(BillableResource::ReservedCapacity).await?;
     let replica_mark = compute_mark.max(reserved_mark);
 
+    // Datastores are written by their own statements over the same range, so the same
+    // rule applies to the pair: the later of the two proves the pass reached it.
+    let database_mark = store.watermark(BillableResource::ManagedDatabase).await?;
+    let cache_mark = store.watermark(BillableResource::ManagedCache).await?;
+    let datastore_mark = database_mark.max(cache_mark);
+
     // Across statements the opposite rule holds: the earlier of the two, so neither is
     // skipped when one has been quiet. Builds are intermittent, so the build watermark
     // is routinely much older than the replica one, and taking the replica watermark
     // would silently stop accruing the builds in between.
     let build_mark = store.watermark(BillableResource::BuildMinutes).await?;
 
-    let from = window_start(replica_mark.min(build_mark), now, overlap, max_lookback);
+    // Across statements, the earliest: a quiet week for one resource must not stop the
+    // others being accrued. A workspace with no database at all leaves that watermark
+    // null, which is `None` and therefore already the earliest — so the window is
+    // pinned to the lookback until the first datastore exists, which is a short-lived
+    // inefficiency and never a missed minute.
+    let from = window_start(
+        replica_mark.min(datastore_mark).min(build_mark),
+        now,
+        overlap,
+        max_lookback,
+    );
 
     let accrued = store.accrue(from, through).await?;
 
     gauges.compute_ticks.add(accrued.compute_ticks);
     gauges.reserved_ticks.add(accrued.reserved_ticks);
+    gauges.datastore_ticks.add(accrued.datastore_ticks);
     gauges.build_ticks.add(accrued.build_ticks);
     gauges.last_pass.touch();
 
@@ -145,10 +166,15 @@ async fn pass(
     );
     gauges.lag_seconds.set(u64::try_from(lag).unwrap_or(0));
 
-    if accrued.compute_ticks > 0 || accrued.reserved_ticks > 0 || accrued.build_ticks > 0 {
+    if accrued.compute_ticks > 0
+        || accrued.reserved_ticks > 0
+        || accrued.datastore_ticks > 0
+        || accrued.build_ticks > 0
+    {
         tracing::info!(
             compute_ticks = accrued.compute_ticks,
             reserved_ticks = accrued.reserved_ticks,
+            datastore_ticks = accrued.datastore_ticks,
             build_ticks = accrued.build_ticks,
             from = %from,
             through = %through,

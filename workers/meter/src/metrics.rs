@@ -17,6 +17,7 @@ pub struct Metrics {
 
     pub compute_ticks: Counter,
     pub reserved_ticks: Counter,
+    pub datastore_ticks: Counter,
     pub build_ticks: Counter,
 }
 
@@ -50,6 +51,13 @@ impl Metrics {
                 self.reserved_ticks.value() as f64,
             )
             .labelled("resource", "reserved_capacity"),
+            Sample::new(
+                "ryokai_meter_ticks_total",
+                "Usage ticks written, by resource.",
+                Kind::Counter,
+                self.datastore_ticks.value() as f64,
+            )
+            .labelled("resource", "managed_datastore"),
             Sample::new(
                 "ryokai_meter_ticks_total",
                 "Usage ticks written, by resource.",
