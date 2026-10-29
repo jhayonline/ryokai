@@ -7,11 +7,13 @@ import { EnvironmentMetrics } from "@/components/environment-metrics.tsx";
 import { RevisionList } from "@/components/revision-list.tsx";
 import { RuntimeLog } from "@/components/runtime-log.tsx";
 import { SecretsEditor } from "@/components/secrets-editor.tsx";
+import { DatastorePanel } from "@/components/datastore-panel.tsx";
 import { SleepPanel } from "@/components/sleep-panel.tsx";
 import { listDeployments, listRevisions, projectDetail } from "@/server/deployments.ts";
 import { listKeys } from "@/server/secrets.ts";
 import { allows, requireWorkspace } from "@/server/page-auth.ts";
 import { environmentSleep, publishedWakeLatency } from "@/server/sleep.ts";
+import { listDatastores, listRestores } from "@/server/datastores.ts";
 
 export default async function ProjectPage({
   params,
@@ -24,7 +26,8 @@ export default async function ProjectPage({
   const project = await projectDetail(workspace.id, user.userId, projectSlug);
   if (project === null) notFound();
 
-  const [revisions, deployments, secrets, sleep, published] = await Promise.all([
+  const [revisions, deployments, secrets, sleep, published, datastores, restores] =
+    await Promise.all([
     listRevisions(workspace.id, user.userId, project.environmentId),
     listDeployments(workspace.id, user.userId, {
       environmentId: project.environmentId,
@@ -35,6 +38,8 @@ export default async function ProjectPage({
       : Promise.resolve({ version: 0, keys: [], updatedAt: null }),
     environmentSleep(workspace.id, user.userId, project.environmentId),
     publishedWakeLatency(),
+    listDatastores(workspace.id, user.userId, project.environmentId),
+    listRestores(workspace.id, user.userId, project.environmentId),
   ]);
 
   // The platform-wide figure for this environment's framework, so the panel can put
@@ -126,6 +131,37 @@ export default async function ProjectPage({
           </div>
         </section>
       )}
+
+      <section className="mt-10">
+        <DatastorePanel
+          workspace={slug}
+          environmentId={project.environmentId}
+          canManage={allows(workspace, "billing.manage")}
+          // Dates are serialised here rather than passed through: this crosses into a
+          // client component, and "two hours ago" is computed where the reader is.
+          datastores={datastores.map((datastore) => ({
+            id: datastore.id,
+            name: datastore.name,
+            engine: datastore.engine,
+            status: datastore.status,
+            explanation: datastore.explanation,
+            size: datastore.size,
+            variable: datastore.variable,
+            failureReason: datastore.failureReason,
+            earliestRestore: datastore.earliestRestore?.toISOString() ?? null,
+            backupCount: datastore.backupCount,
+          }))}
+          restores={restores.map((restore) => ({
+            id: restore.id,
+            sourceName: restore.sourceName,
+            targetName: restore.targetName,
+            recoveryTarget: restore.recoveryTarget.toISOString(),
+            startedAt: restore.startedAt.toISOString(),
+            completedAt: restore.completedAt?.toISOString() ?? null,
+            failureReason: restore.failureReason,
+          }))}
+        />
+      </section>
 
       <section className="mt-10">
         <h2 className="text-2xl">How it is doing</h2>
