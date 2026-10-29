@@ -233,16 +233,33 @@ pub fn network_policies(env: &Environment) -> Vec<NetworkPolicy> {
             pod_selector: Some(all_pods.clone()),
             policy_types: Some(vec!["Ingress".to_owned()]),
             ingress: Some(vec![NetworkPolicyIngressRule {
-                from: Some(vec![NetworkPolicyPeer {
-                    namespace_selector: Some(LabelSelector {
-                        match_labels: Some(BTreeMap::from([(
-                            "kubernetes.io/metadata.name".to_owned(),
-                            INGRESS_NAMESPACE.to_owned(),
-                        )])),
-                        ..LabelSelector::default()
-                    }),
-                    ..NetworkPolicyPeer::default()
-                }]),
+                from: Some(vec![
+                    NetworkPolicyPeer {
+                        namespace_selector: Some(LabelSelector {
+                            match_labels: Some(BTreeMap::from([(
+                                "kubernetes.io/metadata.name".to_owned(),
+                                INGRESS_NAMESPACE.to_owned(),
+                            )])),
+                            ..LabelSelector::default()
+                        }),
+                        ..NetworkPolicyPeer::default()
+                    },
+                    // A sleeping application is reached through the sleeper's
+                    // interceptor, so the request arrives from its namespace rather
+                    // than from the ingress controller's. Without this the first
+                    // visitor after an idle period is held, woken, and then refused
+                    // by the policy — which looks exactly like a broken wake.
+                    NetworkPolicyPeer {
+                        namespace_selector: Some(LabelSelector {
+                            match_labels: Some(BTreeMap::from([(
+                                "ryokai.dev/role".to_owned(),
+                                "sleeper".to_owned(),
+                            )])),
+                            ..LabelSelector::default()
+                        }),
+                        ..NetworkPolicyPeer::default()
+                    },
+                ]),
                 ports: Some(vec![NetworkPolicyPort {
                     port: Some(IntOrString::Int(CONTAINER_PORT)),
                     protocol: Some("TCP".to_owned()),
@@ -451,7 +468,9 @@ pub fn deployment(env: &Environment, process: &Process) -> Deployment {
     Deployment {
         metadata: meta(env, &naming::deployment(&process.process_type)),
         spec: Some(DeploymentSpec {
-            replicas: Some(env.initial_replicas(process)),
+            // Absent when the sleeper owns it, so server-side apply does not claim the
+            // field and then fight KEDA's autoscaler for it every pass.
+            replicas: env.replicas_for(process),
             selector: LabelSelector {
                 match_labels: Some(process_selector(env, process)),
                 ..LabelSelector::default()
@@ -517,6 +536,80 @@ pub fn service(env: &Environment, web: &Process) -> Service {
     }
 }
 
+/// Where the sleeper's interceptor lives, as a name a tenant namespace can resolve.
+const INTERCEPTOR_HOST: &str = "keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local";
+const INTERCEPTOR_PORT: i32 = 8080;
+
+/// An ExternalName standing in for the interceptor.
+///
+/// An Ingress may only name a Service in its own namespace, and the interceptor runs
+/// in the platform's. Rather than copy an interceptor into every tenant namespace —
+/// one more pod per customer, for a component that is already shared — this is a DNS
+/// alias the Ingress can legally point at.
+#[must_use]
+pub fn interceptor_service(env: &Environment) -> Service {
+    Service {
+        metadata: meta(env, naming::INTERCEPTOR),
+        spec: Some(ServiceSpec {
+            type_: Some("ExternalName".to_owned()),
+            external_name: Some(INTERCEPTOR_HOST.to_owned()),
+            ports: Some(vec![ServicePort {
+                name: Some("http".to_owned()),
+                port: INTERCEPTOR_PORT,
+                ..ServicePort::default()
+            }]),
+            ..ServiceSpec::default()
+        }),
+        ..Service::default()
+    }
+}
+
+/// Tells the sleeper which Deployment a hostname belongs to.
+///
+/// Built as plain JSON rather than a generated type: it is one custom resource from
+/// one add-on, and deriving a Rust type for it would bind this code to a schema that
+/// belongs to somebody else's release cycle.
+///
+/// `min: 0` is the whole feature. `scaledownPeriod` is the environment's own idle
+/// threshold, which is why the number a customer sets in their profile is the number
+/// that decides when their application goes quiet.
+#[must_use]
+pub fn http_scaled_object(env: &Environment, base_domain: &str) -> serde_json::Value {
+    let host = naming::hostname(
+        &env.environment_name,
+        &env.project_slug,
+        &env.workspace_slug,
+        env.environment_id,
+        base_domain,
+    );
+
+    let ceiling = env
+        .web()
+        .map_or(1, |process| process.replica_ceiling.max(1));
+
+    serde_json::json!({
+        "apiVersion": "http.keda.sh/v1alpha1",
+        "kind": "HTTPScaledObject",
+        "metadata": {
+            "name": naming::SCALED_OBJECT,
+            "namespace": naming::namespace(env.environment_id),
+            "labels": environment_labels(env),
+        },
+        "spec": {
+            "hosts": [host],
+            "scaleTargetRef": {
+                "name": naming::deployment("web"),
+                "kind": "Deployment",
+                "apiVersion": "apps/v1",
+                "service": naming::SERVICE,
+                "port": 80,
+            },
+            "replicas": { "min": 0, "max": ceiling },
+            "scaledownPeriod": env.idle_threshold_seconds,
+        }
+    })
+}
+
 #[must_use]
 pub fn ingress(env: &Environment, base_domain: &str, ingress_class: &str) -> Ingress {
     let host = naming::hostname(
@@ -540,11 +633,24 @@ pub fn ingress(env: &Environment, base_domain: &str, ingress_class: &str) -> Ing
                     paths: vec![HTTPIngressPath {
                         path: Some("/".to_owned()),
                         path_type: "Prefix".to_owned(),
+                        // A sleeping application is reached through the interceptor,
+                        // which holds the request while the first replica starts.
+                        // Pointing straight at the Service would mean the first
+                        // visitor after an idle period got a 502, which is a bug
+                        // rather than a feature.
                         backend: IngressBackend {
                             service: Some(IngressServiceBackend {
-                                name: naming::SERVICE.to_owned(),
+                                name: if env.web_sleeps() {
+                                    naming::INTERCEPTOR.to_owned()
+                                } else {
+                                    naming::SERVICE.to_owned()
+                                },
                                 port: Some(ServiceBackendPort {
-                                    number: Some(80),
+                                    number: Some(if env.web_sleeps() {
+                                        INTERCEPTOR_PORT
+                                    } else {
+                                        80
+                                    }),
                                     ..ServiceBackendPort::default()
                                 }),
                             }),
@@ -578,6 +684,7 @@ mod tests {
             image_ref: "registry.ryokai.test/ama/checkout@sha256:".to_owned() + &"a".repeat(64),
             health_check_path: "/healthz".to_owned(),
             sleep_eligible: false,
+            suspended: false,
             idle_threshold_seconds: 600,
             processes: vec![
                 Process {
@@ -920,7 +1027,9 @@ mod tests {
             .clone()
             .expect("peers");
 
-        assert_eq!(from.len(), 1);
+        // Two peers: the ingress controller, and the sleeper's interceptor — which
+        // is where a request for a sleeping application actually comes from.
+        assert_eq!(from.len(), 2);
         let namespaces = from[0]
             .namespace_selector
             .clone()
@@ -998,14 +1107,54 @@ mod tests {
     }
 
     #[test]
-    fn a_sleep_eligible_process_still_starts_once() {
+    fn a_sleeping_process_has_no_replica_count_of_its_own() {
         let mut sleeping = env();
         sleeping.sleep_eligible = true;
         sleeping.processes[0].replica_floor = 0;
 
-        // Until the sleeper exists to own the decision, a floor of zero must not mean
-        // "deploy into permanent silence".
-        let replicas = sleeping.initial_replicas(&sleeping.processes[0]);
-        assert_eq!(replicas, 1);
+        // KEDA's autoscaler owns the number. A controller that wrote one here would
+        // take ownership of the field under server-side apply and then spend every
+        // pass undoing the scale to zero.
+        assert_eq!(sleeping.replicas_for(&sleeping.processes[0]), None);
+        assert!(sleeping.web_sleeps());
+
+        let built = deployment(&sleeping, &sleeping.processes[0].clone());
+        assert_eq!(
+            built.spec.as_ref().expect("spec").replicas,
+            None,
+            "the field must be absent, not zero"
+        );
+    }
+
+    #[test]
+    fn a_worker_keeps_its_replicas_whatever_the_profile_says() {
+        let mut sleeping = env();
+        sleeping.sleep_eligible = true;
+        sleeping.processes[0].process_type = "worker".to_owned();
+        sleeping.processes[0].replica_floor = 0;
+
+        // No request can wake a worker, so leaving its count to a request-driven
+        // autoscaler would be deploying it into permanent silence.
+        assert_eq!(sleeping.replicas_for(&sleeping.processes[0]), Some(1));
+        assert!(!sleeping.web_sleeps());
+    }
+
+    #[test]
+    fn a_suspended_environment_runs_nothing_and_keeps_everything() {
+        let mut suspended = env();
+        suspended.sleep_eligible = true;
+        suspended.processes[0].replica_floor = 0;
+        suspended.suspended = true;
+
+        // Zero, explicitly, rather than left to an autoscaler: a suspended
+        // application must not be woken by traffic, because being woken is precisely
+        // what an unpaid wallet should not pay for.
+        assert_eq!(suspended.replicas_for(&suspended.processes[0]), Some(0));
+        assert!(!suspended.web_sleeps());
+
+        // And the namespace and its secrets are still described, because a
+        // suspension must cost a customer nothing but their running pods.
+        assert!(namespace(&suspended).metadata.name.is_some());
+        assert!(secret(&suspended).is_some());
     }
 }

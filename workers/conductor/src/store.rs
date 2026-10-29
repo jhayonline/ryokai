@@ -82,6 +82,7 @@ impl Store {
                         rp.health_check_path,
                         rp.sleep_eligible,
                         rp.idle_threshold_seconds,
+                        e.status::text AS status,
                         sb.encrypted_values
                  FROM environments e
                  JOIN projects   p  ON p.id  = e.project_id
@@ -127,6 +128,11 @@ impl Store {
                 image_ref: row.get("image_ref"),
                 health_check_path: row.get("health_check_path"),
                 sleep_eligible: row.get("sleep_eligible"),
+                // Read here rather than filtered out of the query: a suspended
+                // environment still has to be reconciled, because its namespace,
+                // volumes and secrets must stay exactly where they are. Only its
+                // replica count changes.
+                suspended: row.get::<_, String>("status") == "suspended",
                 idle_threshold_seconds: row.get("idle_threshold_seconds"),
                 processes: self.processes_for(profile_id).await?,
                 env_vars,

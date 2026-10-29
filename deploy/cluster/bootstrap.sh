@@ -129,6 +129,56 @@ metrics() {
   $K -n ryokai-system rollout status deployment/vmalert --timeout=5m
 }
 
+sleeping() {
+  echo "==> KEDA ${KEDA_VERSION}"
+
+  # KEDA core first: the HTTP add-on is a scaler on top of it and its CRDs will not
+  # install without KEDA's own.
+  $H repo add kedacore https://kedacore.github.io/charts >/dev/null
+  $H repo update kedacore >/dev/null
+
+  $H upgrade --install keda kedacore/keda \
+    --namespace keda --create-namespace \
+    --version "$KEDA_VERSION" \
+    --set nodeSelector."ryokai\.dev/pool"=control-plane \
+    --set-string tolerations[0].key=ryokai.dev/control-plane \
+    --set-string tolerations[0].operator=Equal \
+    --set-string tolerations[0].value=true \
+    --set-string tolerations[0].effect=NoSchedule \
+    --wait --timeout 5m
+
+  echo "==> KEDA HTTP add-on ${KEDA_HTTP_VERSION}"
+
+  # The interceptor is what makes scale-to-zero a feature rather than a 502: it
+  # accepts the request for a sleeping application, holds the connection, triggers the
+  # scale to one, waits for readiness and forwards. Without it the first visitor after
+  # an idle period is the one who finds out.
+  $H upgrade --install http-add-on kedacore/keda-add-ons-http \
+    --namespace keda \
+    --version "$KEDA_HTTP_VERSION" \
+    --set interceptor.replicas.min=1 \
+    --set interceptor.nodeSelector."ryokai\.dev/pool"=control-plane \
+    --set-string interceptor.tolerations[0].key=ryokai.dev/control-plane \
+    --set-string interceptor.tolerations[0].operator=Equal \
+    --set-string interceptor.tolerations[0].value=true \
+    --set-string interceptor.tolerations[0].effect=NoSchedule \
+    --set scaler.nodeSelector."ryokai\.dev/pool"=control-plane \
+    --set-string scaler.tolerations[0].key=ryokai.dev/control-plane \
+    --set-string scaler.tolerations[0].operator=Equal \
+    --set-string scaler.tolerations[0].value=true \
+    --set-string scaler.tolerations[0].effect=NoSchedule \
+    --set operator.nodeSelector."ryokai\.dev/pool"=control-plane \
+    --set-string operator.tolerations[0].key=ryokai.dev/control-plane \
+    --set-string operator.tolerations[0].operator=Equal \
+    --set-string operator.tolerations[0].value=true \
+    --set-string operator.tolerations[0].effect=NoSchedule \
+    --wait --timeout 5m
+
+  # The interceptor sits between Traefik and a tenant pod, so the namespace it lives
+  # in has to be nameable by a tenant's network policy.
+  $K label namespace keda ryokai.dev/role=sleeper --overwrite
+}
+
 logs() {
   echo "==> object storage"
 
@@ -163,16 +213,18 @@ case "${1:-all}" in
   certs) certs ;;
   datastores) datastores ;;
   metrics) metrics ;;
+  sleeping) sleeping ;;
   logs) logs ;;
   all)
     cilium
     certs
     datastores
     metrics
+    sleeping
     logs
     ;;
   *)
-    echo "usage: bootstrap.sh [all|cilium|certs|datastores|metrics|logs]" >&2
+    echo "usage: bootstrap.sh [all|cilium|certs|datastores|metrics|sleeping|logs]" >&2
     exit 1
     ;;
 esac

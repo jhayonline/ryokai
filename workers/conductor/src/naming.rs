@@ -119,6 +119,16 @@ pub const SECRET: &str = "env-vars";
 /// The Ingress routing the environment's hostname.
 pub const INGRESS: &str = "web";
 
+/// The stand-in for the sleeper's interceptor, inside the tenant namespace.
+///
+/// An Ingress can only name a Service in its own namespace, and the interceptor lives
+/// in the platform's. This is an ExternalName pointing at it, which is the smallest
+/// thing that bridges the two without copying the interceptor into every tenant.
+pub const INTERCEPTOR: &str = "web-sleeper";
+
+/// The object that tells the sleeper which Deployment a host belongs to.
+pub const SCALED_OBJECT: &str = "web";
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]

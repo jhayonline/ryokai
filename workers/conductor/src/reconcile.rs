@@ -17,6 +17,7 @@ use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::core::v1::{LimitRange, Namespace, Pod, ResourceQuota, Secret, Service};
 use k8s_openapi::api::networking::v1::{Ingress, NetworkPolicy};
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams};
+use kube::core::{ApiResource, DynamicObject, GroupVersionKind};
 use kube::{Client, ResourceExt};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -168,6 +169,20 @@ impl Reconciler {
                 .await
                 .context("applying the service")?;
 
+            // Before the Ingress, because the Ingress will point at it. An Ingress
+            // naming a Service that does not exist yet is a few seconds of 503 for a
+            // deploy that was otherwise fine.
+            if env.web_sleeps() {
+                Api::<Service>::namespaced(self.client.clone(), &namespace)
+                    .patch(
+                        naming::INTERCEPTOR,
+                        &apply,
+                        &Patch::Apply(objects::interceptor_service(env)),
+                    )
+                    .await
+                    .context("applying the interceptor alias")?;
+            }
+
             Api::<Ingress>::namespaced(self.client.clone(), &namespace)
                 .patch(
                     naming::INGRESS,
@@ -180,9 +195,55 @@ impl Reconciler {
                 )
                 .await
                 .context("applying the ingress")?;
+
+            self.reconcile_sleeping(env, &namespace).await?;
         }
 
         self.observe(store, env, &namespace).await
+    }
+
+    /// Tells the sleeper which Deployment a hostname belongs to, or takes it back.
+    ///
+    /// Removed rather than left behind when an environment stops being eligible — a
+    /// stale scaled object would keep an autoscaler pointed at a Deployment whose
+    /// replica count the controller has taken back, and the two would fight.
+    async fn reconcile_sleeping(&self, env: &Environment, namespace: &str) -> Result<()> {
+        let resource = ApiResource::from_gvk(&GroupVersionKind::gvk(
+            "http.keda.sh",
+            "v1alpha1",
+            "HTTPScaledObject",
+        ));
+
+        let api: Api<DynamicObject> =
+            Api::namespaced_with(self.client.clone(), namespace, &resource);
+
+        if !env.web_sleeps() {
+            match api
+                .delete(naming::SCALED_OBJECT, &DeleteParams::default())
+                .await
+            {
+                Ok(_) => {}
+                // Never created, or the add-on is not installed. Neither is a reason
+                // to fail a reconcile that has otherwise worked.
+                Err(kube::Error::Api(error)) if error.code == 404 => {}
+                Err(error) => {
+                    return Err(error).context("removing a scaled object");
+                }
+            }
+            return Ok(());
+        }
+
+        let desired = objects::http_scaled_object(env, &self.config.base_domain);
+
+        api.patch(
+            naming::SCALED_OBJECT,
+            &PatchParams::apply(FIELD_MANAGER).force(),
+            &Patch::Apply(&desired),
+        )
+        .await
+        .context("applying a scaled object")?;
+
+        Ok(())
     }
 
     /// Reads the pods back and records them.
