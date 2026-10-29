@@ -1055,6 +1055,8 @@ pub struct ProcessSpec {
     /// Overrides the image's own command. Empty string keeps it.
     pub command: String,
     pub size: ProcessSize,
+    /// Whether the customer has bought an always-warm floor for this process. Held whether or not a request arrives, and billed as reserved capacity rather than as process compute, so the bill says what the warmth cost.
+    pub reserved: bool,
     /// Lowest replica count. Zero means the process may sleep.
     pub replica_floor: i32,
     /// Highest replica count autoscaling may reach.
@@ -1349,7 +1351,7 @@ pub struct Rate {
 ///
 /// The same table the dashboard projects a cedi figure from, so the amount
 /// recorded on a tick and the amount shown to a customer cannot disagree.
-pub const RATES: [Rate; 10] = [
+pub const RATES: [Rate; 14] = [
     Rate {
         resource: BillableResource::ProcessCompute,
         shape: Some("nano"),
@@ -1424,10 +1426,42 @@ pub const RATES: [Rate; 10] = [
     },
     Rate {
         resource: BillableResource::ReservedCapacity,
+        shape: Some("nano"),
+        unit: "minute",
+        quoted_per: "month",
+        micropesewas: 69444,
+        metered: true,
+    },
+    Rate {
+        resource: BillableResource::ReservedCapacity,
+        shape: Some("micro"),
+        unit: "minute",
+        quoted_per: "month",
+        micropesewas: 138889,
+        metered: true,
+    },
+    Rate {
+        resource: BillableResource::ReservedCapacity,
         shape: Some("small"),
         unit: "minute",
         quoted_per: "month",
         micropesewas: 277778,
-        metered: false,
+        metered: true,
+    },
+    Rate {
+        resource: BillableResource::ReservedCapacity,
+        shape: Some("medium"),
+        unit: "minute",
+        quoted_per: "month",
+        micropesewas: 555556,
+        metered: true,
+    },
+    Rate {
+        resource: BillableResource::ReservedCapacity,
+        shape: Some("large"),
+        unit: "minute",
+        quoted_per: "month",
+        micropesewas: 1111111,
+        metered: true,
     },
 ];

@@ -459,6 +459,7 @@ One process within a runtime profile. A separate table rather than JSON because 
 | `process_type` | `process_type` | no | — |
 | `command` | `text` | no | Overrides the image's own command. Empty string keeps it. |
 | `size` | `process_size` | no | — |
+| `reserved` | `boolean` | no | Whether the customer has bought an always-warm floor for this process. Held whether or not a request arrives, and billed as reserved capacity rather than as process compute, so the bill says what the warmth cost. |
 | `replica_floor` | `integer` | no | Lowest replica count. Zero means the process may sleep. |
 | `replica_ceiling` | `integer` | no | Highest replica count autoscaling may reach. |
 | `created_at` | `timestamptz` | no | — |
@@ -643,4 +644,8 @@ Published in the contract rather than a table, because a tick carries the rate a
 | `persistent_volume` | — | `gb_minute` | `gb_month` | 3,472 | not yet | GHS 1.50 per GB-month. Published because the pre-deploy disclosure has to say what keeps charging while an environment sleeps; nothing accrues it until volumes exist. |
 | `managed_database` | `small` | `minute` | `month` | 277,778 | not yet | Priced as the equivalent process size. Nothing accrues it until managed datastores exist. |
 | `egress_bandwidth` | — | `gb` | `gb` | 60,000,000 | not yet | GHS 0.60 per GB. Counted at the edge, so it is attributed to an environment rather than a pod; nothing accrues it yet. |
-| `reserved_capacity` | `small` | `minute` | `month` | 277,778 | not yet | An always-warm floor costs the same as the process it keeps warm; the difference is that it is charged whether or not a request arrives. Nothing accrues it until sleep exists. |
+| `reserved_capacity` | `nano` | `minute` | `month` | 69,444 | yes | GHS 30.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase. |
+| `reserved_capacity` | `micro` | `minute` | `month` | 138,889 | yes | GHS 60.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase. |
+| `reserved_capacity` | `small` | `minute` | `month` | 277,778 | yes | GHS 120.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase. |
+| `reserved_capacity` | `medium` | `minute` | `month` | 555,556 | yes | GHS 240.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase. |
+| `reserved_capacity` | `large` | `minute` | `month` | 1,111,111 | yes | GHS 480.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase. |

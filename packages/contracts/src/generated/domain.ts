@@ -486,6 +486,8 @@ export interface ProcessSpec {
   /** Overrides the image's own command. Empty string keeps it. */
   command: string;
   size: ProcessSize;
+  /** Whether the customer has bought an always-warm floor for this process. Held whether or not a request arrives, and billed as reserved capacity rather than as process compute, so the bill says what the warmth cost. */
+  reserved: boolean;
   /** Lowest replica count. Zero means the process may sleep. */
   replicaFloor: number;
   /** Highest replica count autoscaling may reach. */
@@ -756,5 +758,9 @@ export const RATES: readonly Rate[] = [
   { resource: "persistent_volume", shape: null, unit: "gb_minute", quotedPer: "gb_month", micropesewas: 3472, metered: false, note: "GHS 1.50 per GB-month. Published because the pre-deploy disclosure has to say what keeps charging while an environment sleeps; nothing accrues it until volumes exist." },
   { resource: "managed_database", shape: "small", unit: "minute", quotedPer: "month", micropesewas: 277778, metered: false, note: "Priced as the equivalent process size. Nothing accrues it until managed datastores exist." },
   { resource: "egress_bandwidth", shape: null, unit: "gb", quotedPer: "gb", micropesewas: 60000000, metered: false, note: "GHS 0.60 per GB. Counted at the edge, so it is attributed to an environment rather than a pod; nothing accrues it yet." },
-  { resource: "reserved_capacity", shape: "small", unit: "minute", quotedPer: "month", micropesewas: 277778, metered: false, note: "An always-warm floor costs the same as the process it keeps warm; the difference is that it is charged whether or not a request arrives. Nothing accrues it until sleep exists." },
+  { resource: "reserved_capacity", shape: "nano", unit: "minute", quotedPer: "month", micropesewas: 69444, metered: true, note: "GHS 30.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase." },
+  { resource: "reserved_capacity", shape: "micro", unit: "minute", quotedPer: "month", micropesewas: 138889, metered: true, note: "GHS 60.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase." },
+  { resource: "reserved_capacity", shape: "small", unit: "minute", quotedPer: "month", micropesewas: 277778, metered: true, note: "GHS 120.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase." },
+  { resource: "reserved_capacity", shape: "medium", unit: "minute", quotedPer: "month", micropesewas: 555556, metered: true, note: "GHS 240.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase." },
+  { resource: "reserved_capacity", shape: "large", unit: "minute", quotedPer: "month", micropesewas: 1111111, metered: true, note: "GHS 480.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase." },
 ];
