@@ -248,7 +248,7 @@ describe("a revision inserted into Postgres", () => {
     expect(labels.stdout).toContain('"pod-security.kubernetes.io/enforce":"restricted"');
   }, 180_000);
 
-  test("gets a quota, container limits and four network policies", async () => {
+  test("gets a quota, container limits and five network policies", async () => {
     if (!ready) return;
 
     const quota = await kubectl(["-n", namespace, "get", "resourcequota", "environment"]);
@@ -270,6 +270,10 @@ describe("a revision inserted into Postgres", () => {
       "default-deny",
       "allow-ingress-controller",
       "allow-dns",
+      // Written for every environment, with or without a database. It opens a
+      // socket, not a door: the data namespace denies all ingress until the steward
+      // admits one environment for one datastore.
+      "allow-datastores",
       "allow-internet",
     ]) {
       expect(policies.stdout).toContain(name);

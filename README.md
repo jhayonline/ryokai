@@ -47,7 +47,7 @@ What works today:
 | Isolation | Row-level security on every tenant table, asserted through the application's own database role |
 | Audit | Every privileged action recorded, append-only at the database level |
 | Cluster | k3s with Cilium, cert-manager, a wildcard certificate, and separate control-plane and tenant node pools |
-| Runtime | A revision in Postgres becomes a namespace, quota, limits, four network policies, a Deployment, a Service and an Ingress — reachable over verified HTTPS |
+| Runtime | A revision in Postgres becomes a namespace, quota, limits, five network policies, a Deployment, a Service and an Ingress — reachable over verified HTTPS |
 | Builds | Framework detection, Cloud Native Buildpacks in a sandboxed Job, a layer cache, a digest-pinned artifact, and the build log with secrets redacted before storage |
 | GitHub | App authentication, repository and branch listing, signed webhook receipt, push-to-deploy |
 | Release | Artifact → revision → serving, readiness-gated, with an automatic rollback when a revision will not start and a one-click one that runs no build |
