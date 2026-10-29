@@ -154,6 +154,29 @@ Observed state of one pod, as the controller last saw it. Named for the platform
 | `unhealthy` | Running and failing its probe. |
 | `stopped` | Gone. Kept for the usage it accrued. |
 
+### `wake_trigger`
+
+What ended a sleep. Recorded because the answer to "why did it take four seconds" depends on it: a request wake is a cold start a customer felt, and a deploy wake is one nobody was waiting on.
+
+| Value | Meaning |
+| --- | --- |
+| `request` | Somebody asked for the application. The only wake whose latency a customer experienced. |
+| `deploy` | A new revision went out. The environment would have started anyway. |
+| `manual` | Woken from the dashboard, usually to look at something. |
+| `resumed` | A top-up or a raised limit un-suspended the workspace. |
+
+### `sleep_blocker`
+
+Why an environment will not sleep. Named rather than left as a false boolean, because the dashboard has to tell a customer which rule applies before they deploy — "not eligible" on its own invites a support ticket.
+
+| Value | Meaning |
+| --- | --- |
+| `eligible` | Nothing is stopping it. It will sleep when idle. |
+| `not_web` | A worker or a scheduler. No request exists that could wake it. |
+| `replica_floor` | The process is configured to keep at least one replica running. |
+| `always_warm` | Reserved capacity, bought deliberately. Charged whether or not a request arrives, which is the point. |
+| `profile_disabled` | Sleeping is switched off for this runtime profile. |
+
 ### `ledger_kind`
 
 What moved money in a wallet. The ledger is append-only and the balance is its sum, so correcting a mistake means adding an entry rather than editing one — which is why there is a kind for reversing and none for deleting.
@@ -391,6 +414,7 @@ A running copy of a project, and the unit that has a URL, secrets, a database an
 | `root_directory` | `text` | no | Subdirectory to build from; empty string for the repository root. |
 | `region` | `text` | no | Where this environment runs. Set at creation, immutable. |
 | `hostname` | `text` | no | The hostname this environment is served on. Written by the controller, which derives it, so the dashboard and the Ingress can never disagree about the URL. Empty until first reconciled. |
+| `sleep_blocker` | `sleep_blocker` | no | Whether this environment may sleep, and why not when it may not. The warden decides and writes it; everything else reads it, so the rule lives in one place rather than in two that drift apart. |
 | `active_revision_id` | `uuid` | yes | The revision currently meant to be serving. Null before the first deploy. Set by a deploy or a rollback; the controller makes the cluster match it. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
@@ -487,7 +511,23 @@ A pod that exists, as the controller observed it. Observed state, not desired: t
 | `detail` | `text` | yes | Why the pod is in this phase, when Kubernetes says: a container's waiting reason and message. The one thing a developer needs when a deploy will not go ready. |
 | `started_at` | `timestamptz` | no | — |
 | `last_seen_at` | `timestamptz` | no | Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed. |
+| `ready_at` | `timestamptz` | yes | When this pod first passed its readiness probe. The far end of a wake measurement; set once and never moved, so a later restart does not rewrite how long the wake took. |
 | `stopped_at` | `timestamptz` | yes | — |
+
+### `sleep_windows`
+
+One stretch of time an environment spent asleep, and what it cost to bring it back. Recorded for every sleep rather than sampled, because when a customer says it was slow once, the answer has to be a record and not a shrug.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `environment_id` | `uuid` | no | — |
+| `slept_at` | `timestamptz` | no | When the last replica went away. |
+| `woke_at` | `timestamptz` | yes | When the first replica of the wake was observed. Null while still asleep. |
+| `wake_trigger` | `wake_trigger` | yes | — |
+| `wake_latency_ms` | `integer` | yes | From the wake starting to the first replica passing its readiness probe. The number this feature is judged on, measured rather than estimated — and null when the pod never became ready, because a failed wake is not a fast one. |
+| `created_at` | `timestamptz` | no | — |
 
 ### `github_installations`
 

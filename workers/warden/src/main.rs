@@ -1,0 +1,158 @@
+//! The warden.
+//!
+//! Decides what may sleep, records every sleep, and measures what each wake cost.
+//!
+//! KEDA holds the request and takes the Deployment from zero to one; this owns the
+//! policy and the evidence. Keeping policy out of KEDA means replacing it later is a
+//! component swap rather than an architecture change.
+//!
+//! It observes and records. The controller remains the only thing that writes to the
+//! cluster, because two writers would be two opinions about what should be running.
+//!
+//! Compute accounting needs nothing from here. The meter bills replica minutes and
+//! the controller stamps a replica stopped when its pod goes away, so an environment
+//! that sleeps stops accruing by construction — and the meter arriving at that
+//! independently is the check on this process rather than a duplicate of it.
+
+mod eligibility;
+mod metrics;
+mod store;
+
+use anyhow::{Context, Result};
+use std::time::Duration as StdDuration;
+use store::Store;
+use tokio::signal::unix::{SignalKind, signal};
+
+/// How many days of wakes the published numbers are computed over.
+const LATENCY_WINDOW_DAYS: i32 = 7;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "ryokai_warden=info,warn".into()),
+        )
+        .init();
+
+    let database_url = std::env::var("RYOKAI_WARDEN_DATABASE_URL")
+        .context("RYOKAI_WARDEN_DATABASE_URL is not set")?;
+    let region = std::env::var("RYOKAI_REGION").unwrap_or_else(|_| "accra-1".to_owned());
+
+    let interval: u64 = std::env::var("RYOKAI_POLL_SECONDS")
+        .unwrap_or_else(|_| "10".to_owned())
+        .parse()
+        .context("RYOKAI_POLL_SECONDS must be a whole number of seconds")?;
+
+    let mut store = Store::connect(&database_url).await?;
+
+    let gauges = std::sync::Arc::new(metrics::Metrics::default());
+    metrics::serve(
+        std::sync::Arc::clone(&gauges),
+        std::env::var("RYOKAI_METRICS_LISTEN").unwrap_or_else(|_| "0.0.0.0:9106".to_owned()),
+    );
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut ticker = tokio::time::interval(StdDuration::from_secs(interval));
+
+    tracing::info!(interval, region = %region, "warden started");
+
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                if let Err(error) = pass(&mut store, &gauges, &region).await {
+                    tracing::error!(%error, "a warden pass failed");
+                }
+            }
+            _ = terminate.recv() => break,
+            _ = interrupt.recv() => break,
+        }
+    }
+
+    tracing::info!("warden stopped");
+    Ok(())
+}
+
+async fn pass(store: &mut Store, gauges: &metrics::Metrics, region: &str) -> Result<()> {
+    let mut sleeping = 0_u64;
+
+    for watched in store.watched(region).await? {
+        // Recorded first, so the dashboard can explain itself whether or not anything
+        // sleeps this pass.
+        store.record_blocker(&watched).await?;
+
+        let asleep = watched.live_replicas == 0;
+
+        match (asleep, watched.open_window) {
+            // Gone to zero with nothing recorded: a sleep has just begun.
+            (true, None) => {
+                // Only for something allowed to sleep. An eligible-looking
+                // environment at zero replicas for any other reason — a failed
+                // rollout, a deploy in flight — is not asleep, it is broken or busy,
+                // and recording it as a sleep would put a wake latency on a failure.
+                if watched.blocker.sleeps() && !watched.deploying {
+                    store.record_sleep(&watched).await?;
+                    gauges.sleeps.add(1);
+                    sleeping += 1;
+
+                    tracing::info!(
+                        environment = %watched.environment_id,
+                        idle_threshold = watched.idle_threshold_seconds,
+                        "asleep; compute accrual has stopped"
+                    );
+                }
+            }
+
+            // Still at zero with a window open: nothing to do.
+            (true, Some(_)) => sleeping += 1,
+
+            // A replica is back and a window is open: the wake is over.
+            (false, Some(window)) => {
+                let trigger = if watched.deploying {
+                    "deploy"
+                } else {
+                    "request"
+                };
+
+                let latency = store.record_wake(&watched, window, trigger).await?;
+                gauges.wakes.add(1);
+
+                match latency {
+                    Some(ms) => tracing::info!(
+                        environment = %watched.environment_id,
+                        trigger,
+                        latency_ms = ms,
+                        "awake"
+                    ),
+                    None => {
+                        // The pod came back but never answered its probe. Counted
+                        // rather than recorded as a fast wake, because a wake nobody
+                        // could use is the opposite of a good number.
+                        gauges.unmeasured_wakes.add(1);
+                        tracing::warn!(
+                            environment = %watched.environment_id,
+                            trigger,
+                            "woke but never became ready; latency not measured"
+                        );
+                    }
+                }
+            }
+
+            // Running, nothing recorded. The ordinary case.
+            (false, None) => {}
+        }
+    }
+
+    gauges.sleeping_environments.set(sleeping);
+
+    // Published rather than estimated. Request wakes only — a deploy wake is one
+    // nobody waited on, and counting it would improve the figure without improving
+    // anything a customer felt.
+    let latencies = store.wake_latencies(LATENCY_WINDOW_DAYS).await?;
+    gauges.wake_p50_ms.set(metrics::quantile(&latencies, 0.5));
+    gauges.wake_p95_ms.set(metrics::quantile(&latencies, 0.95));
+
+    gauges.last_pass.touch();
+    Ok(())
+}

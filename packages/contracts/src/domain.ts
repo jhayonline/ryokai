@@ -180,6 +180,29 @@ export const contract: Contract = {
       ],
     },
     {
+      name: "WakeTrigger",
+      pgName: "wake_trigger",
+      doc: "What ended a sleep. Recorded because the answer to \"why did it take four seconds\" depends on it: a request wake is a cold start a customer felt, and a deploy wake is one nobody was waiting on.",
+      values: [
+        { value: "request", doc: "Somebody asked for the application. The only wake whose latency a customer experienced." },
+        { value: "deploy", doc: "A new revision went out. The environment would have started anyway." },
+        { value: "manual", doc: "Woken from the dashboard, usually to look at something." },
+        { value: "resumed", doc: "A top-up or a raised limit un-suspended the workspace." },
+      ],
+    },
+    {
+      name: "SleepBlocker",
+      pgName: "sleep_blocker",
+      doc: "Why an environment will not sleep. Named rather than left as a false boolean, because the dashboard has to tell a customer which rule applies before they deploy — \"not eligible\" on its own invites a support ticket.",
+      values: [
+        { value: "eligible", doc: "Nothing is stopping it. It will sleep when idle." },
+        { value: "not_web", doc: "A worker or a scheduler. No request exists that could wake it." },
+        { value: "replica_floor", doc: "The process is configured to keep at least one replica running." },
+        { value: "always_warm", doc: "Reserved capacity, bought deliberately. Charged whether or not a request arrives, which is the point." },
+        { value: "profile_disabled", doc: "Sleeping is switched off for this runtime profile." },
+      ],
+    },
+    {
       name: "LedgerKind",
       pgName: "ledger_kind",
       doc: "What moved money in a wallet. The ledger is append-only and the balance is its sum, so correcting a mistake means adding an entry rather than editing one — which is why there is a kind for reversing and none for deleting.",
@@ -412,6 +435,11 @@ export const contract: Contract = {
           "hostname",
           "The hostname this environment is served on. Written by the controller, which derives it, so the dashboard and the Ingress can never disagree about the URL. Empty until first reconciled.",
         ),
+        enumRef(
+          "sleep_blocker",
+          "SleepBlocker",
+          "Whether this environment may sleep, and why not when it may not. The warden decides and writes it; everything else reads it, so the rule lives in one place rather than in two that drift apart.",
+        ),
         nullable(
           uuid(
             "active_revision_id",
@@ -517,7 +545,28 @@ export const contract: Contract = {
         ),
         timestamp("started_at"),
         timestamp("last_seen_at", "Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed."),
+        nullable(timestamp("ready_at", "When this pod first passed its readiness probe. The far end of a wake measurement; set once and never moved, so a later restart does not rewrite how long the wake took.")),
         nullable(timestamp("stopped_at")),
+      ],
+    },
+    {
+      name: "SleepWindow",
+      table: "sleep_windows",
+      doc: "One stretch of time an environment spent asleep, and what it cost to bring it back. Recorded for every sleep rather than sampled, because when a customer says it was slow once, the answer has to be a record and not a shrug.",
+      fields: [
+        uuid("id"),
+        uuid("workspace_id"),
+        uuid("environment_id"),
+        timestamp("slept_at", "When the last replica went away."),
+        nullable(timestamp("woke_at", "When the first replica of the wake was observed. Null while still asleep.")),
+        nullable(enumRef("wake_trigger", "WakeTrigger")),
+        nullable(
+          int(
+            "wake_latency_ms",
+            "From the wake starting to the first replica passing its readiness probe. The number this feature is judged on, measured rather than estimated — and null when the pod never became ready, because a failed wake is not a fast one.",
+          ),
+        ),
+        timestamp("created_at"),
       ],
     },
     {

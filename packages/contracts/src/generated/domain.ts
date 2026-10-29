@@ -131,6 +131,29 @@ export type ReplicaPhase = (typeof REPLICA_PHASE)[number];
  */
 export const REPLICA_PHASE_DOC = REPLICA_PHASE;
 
+// What ended a sleep. Recorded because the answer to "why did it take four seconds" depends on it: a request wake is a cold start a customer felt, and a deploy wake is one nobody was waiting on.
+export const WAKE_TRIGGER = ["request", "deploy", "manual", "resumed"] as const;
+export type WakeTrigger = (typeof WAKE_TRIGGER)[number];
+/**
+ * - `request` — Somebody asked for the application. The only wake whose latency a customer experienced.
+ * - `deploy` — A new revision went out. The environment would have started anyway.
+ * - `manual` — Woken from the dashboard, usually to look at something.
+ * - `resumed` — A top-up or a raised limit un-suspended the workspace.
+ */
+export const WAKE_TRIGGER_DOC = WAKE_TRIGGER;
+
+// Why an environment will not sleep. Named rather than left as a false boolean, because the dashboard has to tell a customer which rule applies before they deploy — "not eligible" on its own invites a support ticket.
+export const SLEEP_BLOCKER = ["eligible", "not_web", "replica_floor", "always_warm", "profile_disabled"] as const;
+export type SleepBlocker = (typeof SLEEP_BLOCKER)[number];
+/**
+ * - `eligible` — Nothing is stopping it. It will sleep when idle.
+ * - `not_web` — A worker or a scheduler. No request exists that could wake it.
+ * - `replica_floor` — The process is configured to keep at least one replica running.
+ * - `always_warm` — Reserved capacity, bought deliberately. Charged whether or not a request arrives, which is the point.
+ * - `profile_disabled` — Sleeping is switched off for this runtime profile.
+ */
+export const SLEEP_BLOCKER_DOC = SLEEP_BLOCKER;
+
 // What moved money in a wallet. The ledger is append-only and the balance is its sum, so correcting a mistake means adding an entry rather than editing one — which is why there is a kind for reversing and none for deleting.
 export const LEDGER_KIND = ["topup", "usage_debit", "adjustment", "refund", "reversal"] as const;
 export type LedgerKind = (typeof LEDGER_KIND)[number];
@@ -408,6 +431,8 @@ export interface Environment {
   region: string;
   /** The hostname this environment is served on. Written by the controller, which derives it, so the dashboard and the Ingress can never disagree about the URL. Empty until first reconciled. */
   hostname: string;
+  /** Whether this environment may sleep, and why not when it may not. The warden decides and writes it; everything else reads it, so the rule lives in one place rather than in two that drift apart. */
+  sleepBlocker: SleepBlocker;
   /** The revision currently meant to be serving. Null before the first deploy. Set by a deploy or a rollback; the controller makes the cluster match it. */
   activeRevisionId: string | null;
   createdAt: string;
@@ -523,7 +548,27 @@ export interface Replica {
   startedAt: string;
   /** Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed. */
   lastSeenAt: string;
+  /** When this pod first passed its readiness probe. The far end of a wake measurement; set once and never moved, so a later restart does not rewrite how long the wake took. */
+  readyAt: string | null;
   stoppedAt: string | null;
+}
+
+/**
+ * One stretch of time an environment spent asleep, and what it cost to bring it back. Recorded for every sleep rather than sampled, because when a customer says it was slow once, the answer has to be a record and not a shrug.
+ * @table sleep_windows
+ */
+export interface SleepWindow {
+  id: string;
+  workspaceId: string;
+  environmentId: string;
+  /** When the last replica went away. */
+  sleptAt: string;
+  /** When the first replica of the wake was observed. Null while still asleep. */
+  wokeAt: string | null;
+  wakeTrigger: WakeTrigger | null;
+  /** From the wake starting to the first replica passing its readiness probe. The number this feature is judged on, measured rather than estimated — and null when the pod never became ready, because a failed wake is not a fast one. */
+  wakeLatencyMs: number | null;
+  createdAt: string;
 }
 
 /**
@@ -674,6 +719,7 @@ export const TABLES = {
   SecretBundle: "secret_bundles",
   Revision: "revisions",
   Replica: "replicas",
+  SleepWindow: "sleep_windows",
   GithubInstallation: "github_installations",
   Deployment: "deployments",
   DeploymentLogLine: "deployment_log_lines",

@@ -435,6 +435,75 @@ impl std::fmt::Display for ReplicaPhase {
     }
 }
 
+/// What ended a sleep. Recorded because the answer to "why did it take four seconds" depends on it: a request wake is a cold start a customer felt, and a deploy wake is one nobody was waiting on.
+/// - `request`: Somebody asked for the application. The only wake whose latency a customer experienced.
+/// - `deploy`: A new revision went out. The environment would have started anyway.
+/// - `manual`: Woken from the dashboard, usually to look at something.
+/// - `resumed`: A top-up or a raised limit un-suspended the workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeTrigger {
+    Request,
+    Deploy,
+    Manual,
+    Resumed,
+}
+
+impl WakeTrigger {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Request => "request",
+            Self::Deploy => "deploy",
+            Self::Manual => "manual",
+            Self::Resumed => "resumed",
+        }
+    }
+}
+
+impl std::fmt::Display for WakeTrigger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Why an environment will not sleep. Named rather than left as a false boolean, because the dashboard has to tell a customer which rule applies before they deploy — "not eligible" on its own invites a support ticket.
+/// - `eligible`: Nothing is stopping it. It will sleep when idle.
+/// - `not_web`: A worker or a scheduler. No request exists that could wake it.
+/// - `replica_floor`: The process is configured to keep at least one replica running.
+/// - `always_warm`: Reserved capacity, bought deliberately. Charged whether or not a request arrives, which is the point.
+/// - `profile_disabled`: Sleeping is switched off for this runtime profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SleepBlocker {
+    Eligible,
+    NotWeb,
+    ReplicaFloor,
+    AlwaysWarm,
+    ProfileDisabled,
+}
+
+impl SleepBlocker {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Eligible => "eligible",
+            Self::NotWeb => "not_web",
+            Self::ReplicaFloor => "replica_floor",
+            Self::AlwaysWarm => "always_warm",
+            Self::ProfileDisabled => "profile_disabled",
+        }
+    }
+}
+
+impl std::fmt::Display for SleepBlocker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// What moved money in a wallet. The ledger is append-only and the balance is its sum, so correcting a mistake means adding an entry rather than editing one — which is why there is a kind for reversing and none for deleting.
 /// - `topup`: Money in, against a settled payment. Carries the provider reference it was credited for.
 /// - `usage_debit`: Money out, settling a window of accrued usage ticks. Carries the window it covers.
@@ -913,6 +982,8 @@ pub struct Environment {
     pub region: String,
     /// The hostname this environment is served on. Written by the controller, which derives it, so the dashboard and the Ingress can never disagree about the URL. Empty until first reconciled.
     pub hostname: String,
+    /// Whether this environment may sleep, and why not when it may not. The warden decides and writes it; everything else reads it, so the rule lives in one place rather than in two that drift apart.
+    pub sleep_blocker: SleepBlocker,
     /// The revision currently meant to be serving. Null before the first deploy. Set by a deploy or a rollback; the controller makes the cluster match it.
     pub active_revision_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
@@ -1064,12 +1135,38 @@ pub struct Replica {
     pub started_at: DateTime<Utc>,
     /// Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed.
     pub last_seen_at: DateTime<Utc>,
+    /// When this pod first passed its readiness probe. The far end of a wake measurement; set once and never moved, so a later restart does not rewrite how long the wake took.
+    pub ready_at: Option<DateTime<Utc>>,
     pub stopped_at: Option<DateTime<Utc>>,
 }
 
 impl Replica {
     /// The Postgres table backing this entity.
     pub const TABLE: &'static str = "replicas";
+}
+
+/// One stretch of time an environment spent asleep, and what it cost to bring it back. Recorded for every sleep rather than sampled, because when a customer says it was slow once, the answer has to be a record and not a shrug.
+///
+/// Table: `sleep_windows`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SleepWindow {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub environment_id: Uuid,
+    /// When the last replica went away.
+    pub slept_at: DateTime<Utc>,
+    /// When the first replica of the wake was observed. Null while still asleep.
+    pub woke_at: Option<DateTime<Utc>>,
+    pub wake_trigger: Option<WakeTrigger>,
+    /// From the wake starting to the first replica passing its readiness probe. The number this feature is judged on, measured rather than estimated — and null when the pod never became ready, because a failed wake is not a fast one.
+    pub wake_latency_ms: Option<i32>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl SleepWindow {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "sleep_windows";
 }
 
 /// A GitHub App installation a workspace has connected. A GitHub App rather than an OAuth token on purpose: access is per-repository and controlled by the customer, it survives the connecting person leaving the workspace, and the tokens it mints are short-lived.
