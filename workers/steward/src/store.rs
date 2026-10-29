@@ -5,7 +5,7 @@
 //! and this file could not exceed them if it tried.
 
 use anyhow::{Context, Result};
-
+use chrono::{DateTime, Utc};
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
@@ -22,6 +22,22 @@ pub struct Pending {
     /// policy admits and where the connection Secret goes. Derived rather than read:
     /// one definition of that name, shared with the controller that creates it.
     pub namespace: String,
+}
+
+/// A restore the customer has asked for and nobody has finished.
+#[derive(Debug, Clone)]
+pub struct PendingRestore {
+    pub id: Uuid,
+    /// The database to take data out of, as it was named on the source cluster.
+    pub source_database: String,
+    pub source_cluster: String,
+    pub recovery_target: DateTime<Utc>,
+
+    pub target_datastore_id: Uuid,
+    pub target_status: String,
+    pub target_cluster: String,
+    pub target_database: String,
+    pub target_role: String,
 }
 
 #[derive(Debug)]
@@ -107,6 +123,86 @@ impl Store {
                 namespace: ryokai_shared::naming::environment_namespace(row.get("environment_id")),
             })
             .collect())
+    }
+
+    /// Restores still running, in this region.
+    ///
+    /// Joined to both datastores because a restore is only meaningful as the pair:
+    /// the database to read out of, and the one to write into. The target's status
+    /// matters too — the copy cannot start until the ordinary provisioning path has
+    /// made somewhere for it to land.
+    pub async fn pending_restores(&self, region: &str) -> Result<Vec<PendingRestore>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT r.id,
+                        r.recovery_target,
+                        source.database_name AS source_database,
+                        source.cluster_name  AS source_cluster,
+                        r.target_datastore_id,
+                        target.status::text  AS target_status,
+                        target.cluster_name  AS target_cluster,
+                        target.database_name AS target_database,
+                        target.role_name     AS target_role
+                 FROM datastore_restores r
+                 JOIN datastores source ON source.id = r.source_datastore_id
+                 JOIN datastores target ON target.id = r.target_datastore_id
+                 JOIN environments e    ON e.id = target.environment_id
+                 WHERE r.completed_at IS NULL
+                   AND r.failure_reason IS NULL
+                   AND e.region = $1
+                 ORDER BY r.started_at",
+                &[&region],
+            )
+            .await
+            .context("reading restores in progress")?;
+
+        Ok(rows
+            .iter()
+            .map(|row| PendingRestore {
+                id: row.get("id"),
+                source_database: row.get("source_database"),
+                source_cluster: row.get("source_cluster"),
+                recovery_target: row.get("recovery_target"),
+                target_datastore_id: row.get("target_datastore_id"),
+                target_status: row.get("target_status"),
+                target_cluster: row.get("target_cluster"),
+                target_database: row.get("target_database"),
+                target_role: row.get("target_role"),
+            })
+            .collect())
+    }
+
+    /// Records a restore as finished.
+    pub async fn finish_restore(&self, id: Uuid) -> Result<()> {
+        self.client
+            .execute(
+                "UPDATE datastore_restores SET completed_at = now() WHERE id = $1",
+                &[&id],
+            )
+            .await
+            .context("recording a finished restore")?;
+
+        Ok(())
+    }
+
+    /// Records a restore that did not finish, and why.
+    ///
+    /// The target datastore is left exactly as it is. It may hold a partial copy, and
+    /// deleting it would be this process destroying data during the one operation a
+    /// customer performs because they have already lost some.
+    pub async fn fail_restore(&self, id: Uuid, reason: &str) -> Result<()> {
+        let reason: String = reason.chars().take(500).collect();
+
+        self.client
+            .execute(
+                "UPDATE datastore_restores SET failure_reason = $2 WHERE id = $1",
+                &[&id, &reason],
+            )
+            .await
+            .context("recording a failed restore")?;
+
+        Ok(())
     }
 
     /// Claims a datastore before doing anything slow to it.

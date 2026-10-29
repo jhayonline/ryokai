@@ -19,12 +19,13 @@ mod cluster;
 mod metrics;
 mod naming;
 mod provision;
+mod restore;
 mod secrets;
 mod store;
 
 use anyhow::{Context, Result};
 use std::time::Duration as StdDuration;
-use store::{Pending, Store};
+use store::{Pending, PendingRestore, Store};
 use tokio::signal::unix::{SignalKind, signal};
 
 #[tokio::main]
@@ -81,6 +82,8 @@ async fn main() -> Result<()> {
         region,
         data_namespace,
         shared_cluster,
+        recovery_storage: std::env::var("RYOKAI_RECOVERY_STORAGE")
+            .unwrap_or_else(|_| "4Gi".to_owned()),
     };
 
     let mut terminate = signal(SignalKind::terminate())?;
@@ -120,6 +123,11 @@ struct Settings {
     region: String,
     data_namespace: String,
     shared_cluster: String,
+    /// How much disk a recovered copy of the shared cluster is given.
+    ///
+    /// It holds every customer's data as of the recovery target, so it needs what the
+    /// shared cluster needs rather than what one customer's database needs.
+    recovery_storage: String,
 }
 
 async fn pass(
@@ -160,8 +168,102 @@ async fn pass(
         }
     }
 
+    // Restores after provisioning, because a restore's target is an ordinary
+    // datastore and has to exist before anything can be copied into it.
+    let restores = store.pending_restores(&settings.region).await?;
+    gauges.restoring.set(restores.len() as u64);
+
+    for restore in restores {
+        if let Err(error) = advance(store, kube, settings, &restore, gauges).await {
+            gauges.restore_failures.add(1);
+
+            tracing::error!(
+                restore = %restore.id,
+                %error,
+                "a restore could not be advanced"
+            );
+
+            store
+                .fail_restore(restore.id, &format!("{error:#}"))
+                .await?;
+        }
+    }
+
     gauges.last_pass.touch();
     Ok(())
+}
+
+/// Moves one restore one step further, and no further.
+///
+/// Each pass does whatever the next thing is and returns. Recovering a cluster takes
+/// minutes, and a steward sitting inside one is a steward not provisioning anybody
+/// else's database — so the state lives in the cluster and in the row, and this reads
+/// it afresh every time.
+async fn advance(
+    store: &Store,
+    kube: &kube::Client,
+    settings: &Settings,
+    restore: &PendingRestore,
+    gauges: &metrics::Metrics,
+) -> Result<()> {
+    // Nowhere to put it yet. The target is an ordinary datastore and the ordinary
+    // path above is making it; this waits rather than racing it.
+    if restore.target_status != "available" {
+        return Ok(());
+    }
+
+    restore::ensure_recovery_cluster(
+        kube,
+        &settings.data_namespace,
+        restore.id,
+        &restore.source_cluster,
+        restore.recovery_target,
+        &settings.recovery_storage,
+    )
+    .await?;
+
+    if !restore::recovery_ready(kube, &settings.data_namespace, restore.id).await? {
+        tracing::debug!(restore = %restore.id, "waiting for the recovered cluster");
+        return Ok(());
+    }
+
+    restore::ensure_copy_job(
+        kube,
+        &settings.data_namespace,
+        restore.id,
+        &restore.source_database,
+        &restore.target_cluster,
+        &restore.target_database,
+        &restore.target_role,
+    )
+    .await?;
+
+    match restore::copy_progress(kube, &settings.data_namespace, restore.id).await? {
+        restore::Progress::Working => Ok(()),
+
+        restore::Progress::Done => {
+            // The copy is out, so the second copy of every customer's data can go.
+            // Leaving one standing after a restore is both a bill and a thing to
+            // steal.
+            restore::discard_recovery(kube, &settings.data_namespace, restore.id).await?;
+            store.finish_restore(restore.id).await?;
+            gauges.restores.add(1);
+
+            tracing::info!(
+                restore = %restore.id,
+                target = %restore.target_datastore_id,
+                recovered_to = %restore.recovery_target,
+                "restore complete"
+            );
+
+            Ok(())
+        }
+
+        restore::Progress::Failed(reason) => {
+            restore::discard_recovery(kube, &settings.data_namespace, restore.id).await?;
+            anyhow::bail!("{reason}")
+        }
+    }
 }
 
 /// Brings one datastore into being.

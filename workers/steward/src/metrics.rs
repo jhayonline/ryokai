@@ -20,6 +20,12 @@ pub struct Metrics {
     /// and then succeeds leaves no trace in the row — and a datastore that takes four
     /// attempts to create is worth knowing about even when it works in the end.
     pub failures: Counter,
+
+    /// Restores in flight. Each one is a whole second copy of the shared cluster
+    /// standing up, so this is a capacity number as much as a progress one.
+    pub restoring: Gauge,
+    pub restores: Counter,
+    pub restore_failures: Counter,
 }
 
 impl Metrics {
@@ -43,6 +49,24 @@ impl Metrics {
                 "Provisioning attempts that failed.",
                 Kind::Counter,
                 self.failures.value() as f64,
+            ),
+            Sample::new(
+                "ryokai_steward_restoring",
+                "Restores in progress, each holding a recovered copy of a cluster.",
+                Kind::Gauge,
+                self.restoring.value() as f64,
+            ),
+            Sample::new(
+                "ryokai_steward_restores_total",
+                "Restores that completed.",
+                Kind::Counter,
+                self.restores.value() as f64,
+            ),
+            Sample::new(
+                "ryokai_steward_restore_failures_total",
+                "Restores that did not complete.",
+                Kind::Counter,
+                self.restore_failures.value() as f64,
             ),
         ])
     }
