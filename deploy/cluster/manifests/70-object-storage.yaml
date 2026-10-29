@@ -170,7 +170,15 @@ spec:
             - -s3
             - -s3.config=/etc/seaweedfs/s3.json
             - -master.volumeSizeLimitMB=256
-            - -volume.max=8
+            # Raised from 8 when database backups moved into this store. SeaweedFS
+            # allocates volumes per collection, and a bucket with no volume to write
+            # into fails every PutObject with an InternalError — which surfaced as the
+            # log archive silently retrying forever while WAL archiving, which had
+            # taken the last slot, carried on fine.
+            #
+            # Costs nothing until used: a volume is a file that grows to the size
+            # limit above, so this is a ceiling rather than an allocation.
+            - -volume.max=32
           ports:
             - name: s3
               containerPort: 8333
