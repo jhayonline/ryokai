@@ -338,14 +338,22 @@ pub fn network_policies(env: &Environment) -> Vec<NetworkPolicy> {
                     }),
                     ..NetworkPolicyPeer::default()
                 }]),
-                // PostgreSQL only. A tenant has no business reaching anything else in
-                // that namespace, and naming the port keeps a future service there
-                // from becoming reachable by every customer the day it is added.
-                ports: Some(vec![NetworkPolicyPort {
-                    port: Some(IntOrString::Int(5432)),
-                    protocol: Some("TCP".to_owned()),
-                    ..NetworkPolicyPort::default()
-                }]),
+                // The two ports a managed datastore answers on, and no others. A
+                // tenant has no business reaching anything else in that namespace,
+                // and naming them keeps a future service there from becoming
+                // reachable by every customer the day it is added.
+                ports: Some(vec![
+                    NetworkPolicyPort {
+                        port: Some(IntOrString::Int(5432)),
+                        protocol: Some("TCP".to_owned()),
+                        ..NetworkPolicyPort::default()
+                    },
+                    NetworkPolicyPort {
+                        port: Some(IntOrString::Int(6379)),
+                        protocol: Some("TCP".to_owned()),
+                        ..NetworkPolicyPort::default()
+                    },
+                ]),
             }]),
             ..NetworkPolicySpec::default()
         }),
