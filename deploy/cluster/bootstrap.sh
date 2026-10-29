@@ -181,14 +181,7 @@ sleeping() {
 
 logs() {
   echo "==> object storage"
-
-  # A Job's pod template is immutable, so re-applying a changed one is rejected
-  # outright. Deleted first, which is what makes this target re-runnable.
-  $K -n ryokai-system delete job object-storage-bucket --ignore-not-found --wait
-
-  $K apply -f "$ROOT/deploy/cluster/manifests/70-object-storage.yaml"
-  $K -n ryokai-system rollout status deployment/object-storage --timeout=5m
-  $K -n ryokai-system wait --for=condition=complete job/object-storage-bucket --timeout=5m
+  object_storage
 
   echo "==> log collector"
 
@@ -203,6 +196,32 @@ logs() {
     "$ROOT/deploy/cluster/manifests/71-logs.yaml" | $K apply -f -
 
   # The config is a ConfigMap, and a running collector does not re-read it. Restarted
+# Object storage, and the buckets in it.
+#
+# The order here is the whole function. SeaweedFS reads its identities once, at
+# startup, so a changed credential needs a restart to take effect — and in development
+# the store is an emptyDir, so that restart destroys every bucket. The bucket Job
+# therefore has to run *after* the restart, not alongside it. Applied twice for that
+# reason: once to put the Deployment and the Secret in place, then again to recreate
+# the Job against a store that has just come up empty.
+#
+# Getting this wrong is quiet. The buckets vanish, the S3 API answers 404 for every
+# identity including the admin one, and the error that surfaces is a permission denial
+# on whichever client noticed first — which sends you looking at the IAM policy for a
+# problem that is nothing to do with it.
+object_storage() {
+  $K apply -f "$ROOT/deploy/cluster/manifests/70-object-storage.yaml"
+
+  $K -n ryokai-system rollout restart deployment/object-storage
+  $K -n ryokai-system rollout status deployment/object-storage --timeout=5m
+
+  # A Job's pod template is immutable, so a changed one is rejected outright. Deleted
+  # first, which is what makes this re-runnable.
+  $K -n ryokai-system delete job object-storage-bucket --ignore-not-found --wait
+  $K apply -f "$ROOT/deploy/cluster/manifests/70-object-storage.yaml"
+  $K -n ryokai-system wait --for=condition=complete job/object-storage-bucket --timeout=5m
+}
+
   # unconditionally so re-running this target actually applies what was just changed.
   $K -n ryokai-logs rollout restart daemonset/log-collector
   $K -n ryokai-logs rollout status daemonset/log-collector --timeout=5m
