@@ -639,7 +639,8 @@ impl std::fmt::Display for BudgetAction {
 /// Something usage is counted against. Every rate in the price list prices exactly one of these, and every usage tick accrues exactly one. Values exist here before anything accrues them, because the price list is published to a customer before a deploy and must be complete.
 /// - `process_compute`: A replica running, per minute, priced by its size. Not charged while an environment is asleep, which is the whole point of the sleep.
 /// - `persistent_volume`: Attached storage, per GB-minute. Charged while an environment sleeps — the disclosure before deploy says so, because it is the surprise a prepaid customer would otherwise find on their own.
-/// - `managed_database`: A provisioned database, per minute by size. Charged while asleep: it is still holding the data.
+/// - `managed_database`: A provisioned relational database, per minute by size. Charged while asleep: it is still holding the data.
+/// - `managed_cache`: A provisioned cache, per minute by size. Separate from a database because an invoice that calls a cache a database is an invoice nobody can check.
 /// - `egress_bandwidth`: Bytes served to the internet, per GB.
 /// - `build_minutes`: A build Job running, per minute. Not attributable to a sleeping environment because a build is not an environment.
 /// - `reserved_capacity`: An always-warm replica floor, held whether or not a request arrives. Charged always, which is what the customer is buying.
@@ -649,6 +650,7 @@ pub enum BillableResource {
     ProcessCompute,
     PersistentVolume,
     ManagedDatabase,
+    ManagedCache,
     EgressBandwidth,
     BuildMinutes,
     ReservedCapacity,
@@ -662,6 +664,7 @@ impl BillableResource {
             Self::ProcessCompute => "process_compute",
             Self::PersistentVolume => "persistent_volume",
             Self::ManagedDatabase => "managed_database",
+            Self::ManagedCache => "managed_cache",
             Self::EgressBandwidth => "egress_bandwidth",
             Self::BuildMinutes => "build_minutes",
             Self::ReservedCapacity => "reserved_capacity",
@@ -670,6 +673,102 @@ impl BillableResource {
 }
 
 impl std::fmt::Display for BillableResource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What a managed datastore actually runs. Two, deliberately: one relational store and one cache covers what a web application needs, and every engine added is an operator to patch, a backup path to test and a restore drill to run.
+/// - `postgres`: PostgreSQL, provisioned by CloudNativePG as a database and role on a shared hardened cluster.
+/// - `valkey`: Valkey, for cache and queues. No point-in-time recovery: a cache that cannot be rebuilt from its source is not a cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DatastoreEngine {
+    Postgres,
+    Valkey,
+}
+
+impl DatastoreEngine {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Postgres => "postgres",
+            Self::Valkey => "valkey",
+        }
+    }
+}
+
+impl std::fmt::Display for DatastoreEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Where a datastore is in its life. Distinct from an environment's status because a database outlives the application in front of it: deleting the environment must never be what deletes the data.
+/// - `requested`: Written by the dashboard; nothing provisioned yet.
+/// - `provisioning`: The steward is creating the database and its role.
+/// - `available`: Connectable, and its connection string is in the environment's secret.
+/// - `restoring`: Being rebuilt from a backup. Connectable only when it finishes, because a half-restored database that accepts writes is worse than one that refuses them.
+/// - `failed`: Provisioning or restoring did not complete. The reason is recorded; nothing is cleaned up automatically, because a half-made database may still hold the only copy of something.
+/// - `deleting`: Being torn down after the customer asked. Backups outlive this by their retention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DatastoreStatus {
+    Requested,
+    Provisioning,
+    Available,
+    Restoring,
+    Failed,
+    Deleting,
+}
+
+impl DatastoreStatus {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Requested => "requested",
+            Self::Provisioning => "provisioning",
+            Self::Available => "available",
+            Self::Restoring => "restoring",
+            Self::Failed => "failed",
+            Self::Deleting => "deleting",
+        }
+    }
+}
+
+impl std::fmt::Display for DatastoreStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How a backup came to exist. Recorded because a restore drill that only ever exercises manual backups has not tested the nightly ones, which are the only kind that exists at three in the morning.
+/// - `scheduled`: The nightly base backup.
+/// - `manual`: Asked for by a customer, usually before doing something frightening.
+/// - `pre_restore`: Taken automatically of a datastore about to be overwritten by a restore. A restore to the wrong point is recoverable; a restore over the only copy is not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupKind {
+    Scheduled,
+    Manual,
+    PreRestore,
+}
+
+impl BackupKind {
+    /// The value as Postgres and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scheduled => "scheduled",
+            Self::Manual => "manual",
+            Self::PreRestore => "pre_restore",
+        }
+    }
+}
+
+impl std::fmt::Display for BackupKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
@@ -1069,6 +1168,102 @@ impl ProcessSpec {
     pub const TABLE: &'static str = "process_specs";
 }
 
+/// A managed database or cache belonging to an environment. The customer never sees a host: the connection string is injected as a secret, and network policy only lets the owning environment reach it. A separate table from the environment because the data outlives the application — deleting an environment must not be what deletes a database.
+///
+/// Table: `datastores`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Datastore {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub environment_id: Uuid,
+    pub engine: DatastoreEngine,
+    pub status: DatastoreStatus,
+    /// Priced as the equivalent process size, because it is the same capacity on the same nodes.
+    pub size: ProcessSize,
+    /// What the customer calls it. Also the name of the variable its connection string arrives as.
+    pub name: String,
+    /// The shared cluster this lives on, or its own when dedicated. Written by the steward: which cluster a database sits on is an operational fact, and a customer who could choose it could choose somebody else's.
+    pub cluster_name: String,
+    /// The database inside that cluster. Generated, never chosen: a name a customer picks is a name they can collide with.
+    pub database_name: String,
+    /// The role the environment connects as. Owns its own database and nothing else on the cluster.
+    pub role_name: String,
+    /// Whether this has a cluster to itself. A paid upgrade, handled by the same operator, so moving is a migration rather than a rebuild.
+    pub dedicated: bool,
+    /// How long its backups are kept. Seven on entry tiers, thirty on paid.
+    pub retention_days: i32,
+    /// Why provisioning or restoring stopped, in words a customer can act on.
+    pub failure_reason: Option<String>,
+    /// First time it accepted a connection. Billing starts here rather than at request, because a database nobody can reach is not one they have.
+    pub available_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    /// Set when soft-deleted; excluded from every default query.
+    pub deleted_at: Option<DateTime<Utc>>,
+}
+
+impl Datastore {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "datastores";
+}
+
+/// One recorded backup. A row here is a claim that something restorable exists in object storage; the restore is what proves it, which is why the platform's own drills are scheduled rather than intended.
+///
+/// Table: `datastore_backups`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatastoreBackup {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub datastore_id: Uuid,
+    pub kind: BackupKind,
+    /// Where it is in object storage. Prefixed by datastore so one customer's backups are a listing rather than a scan.
+    pub object_key: String,
+    #[serde(with = "crate::wire::bigint")]
+    pub size_bytes: i64,
+    pub started_at: DateTime<Utc>,
+    /// Null while it is still running, and for one that never finished. An incomplete backup is not a backup and must never be offered as a restore point.
+    pub completed_at: Option<DateTime<Utc>>,
+    pub failure_reason: Option<String>,
+    /// When retention removes it. Stored rather than computed, so a tier change does not silently shorten the life of a backup already taken.
+    pub expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl DatastoreBackup {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "datastore_backups";
+}
+
+/// A restore, as its own record rather than a field on the datastore. Restores are the one operation customers perform while frightened, and the history of who restored what to which point is the thing they will ask for afterwards.
+///
+/// Table: `datastore_restores`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatastoreRestore {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    /// What was restored from. Kept even after that datastore is gone.
+    pub source_datastore_id: Uuid,
+    /// What was restored into. Always a different datastore: a restore that overwrites the only copy is not recoverable, so the platform restores into a new one and lets the customer switch.
+    pub target_datastore_id: Uuid,
+    /// The base backup used. Null for a recovery to a point in time reached through WAL alone.
+    pub backup_id: Option<Uuid>,
+    /// The moment in the past being restored to.
+    pub recovery_target: DateTime<Utc>,
+    pub requested_by_user_id: Option<Uuid>,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub failure_reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl DatastoreRestore {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "datastore_restores";
+}
+
 /// A versioned, encrypted set of environment variables. Decrypted exactly once, by the controller, when it writes the Kubernetes Secret — never returned in bulk by the API and never logged.
 ///
 /// Table: `secret_bundles`
@@ -1351,7 +1546,7 @@ pub struct Rate {
 ///
 /// The same table the dashboard projects a cedi figure from, so the amount
 /// recorded on a tick and the amount shown to a customer cannot disagree.
-pub const RATES: [Rate; 14] = [
+pub const RATES: [Rate; 21] = [
     Rate {
         resource: BillableResource::ProcessCompute,
         shape: Some("nano"),
@@ -1410,6 +1605,62 @@ pub const RATES: [Rate; 14] = [
     },
     Rate {
         resource: BillableResource::ManagedDatabase,
+        shape: Some("nano"),
+        unit: "minute",
+        quoted_per: "month",
+        micropesewas: 69444,
+        metered: false,
+    },
+    Rate {
+        resource: BillableResource::ManagedDatabase,
+        shape: Some("micro"),
+        unit: "minute",
+        quoted_per: "month",
+        micropesewas: 138889,
+        metered: false,
+    },
+    Rate {
+        resource: BillableResource::ManagedDatabase,
+        shape: Some("small"),
+        unit: "minute",
+        quoted_per: "month",
+        micropesewas: 277778,
+        metered: false,
+    },
+    Rate {
+        resource: BillableResource::ManagedDatabase,
+        shape: Some("medium"),
+        unit: "minute",
+        quoted_per: "month",
+        micropesewas: 555556,
+        metered: false,
+    },
+    Rate {
+        resource: BillableResource::ManagedDatabase,
+        shape: Some("large"),
+        unit: "minute",
+        quoted_per: "month",
+        micropesewas: 1111111,
+        metered: false,
+    },
+    Rate {
+        resource: BillableResource::ManagedCache,
+        shape: Some("nano"),
+        unit: "minute",
+        quoted_per: "month",
+        micropesewas: 69444,
+        metered: false,
+    },
+    Rate {
+        resource: BillableResource::ManagedCache,
+        shape: Some("micro"),
+        unit: "minute",
+        quoted_per: "month",
+        micropesewas: 138889,
+        metered: false,
+    },
+    Rate {
+        resource: BillableResource::ManagedCache,
         shape: Some("small"),
         unit: "minute",
         quoted_per: "month",

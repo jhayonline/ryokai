@@ -199,17 +199,50 @@ export type BudgetAction = (typeof BUDGET_ACTION)[number];
 export const BUDGET_ACTION_DOC = BUDGET_ACTION;
 
 // Something usage is counted against. Every rate in the price list prices exactly one of these, and every usage tick accrues exactly one. Values exist here before anything accrues them, because the price list is published to a customer before a deploy and must be complete.
-export const BILLABLE_RESOURCE = ["process_compute", "persistent_volume", "managed_database", "egress_bandwidth", "build_minutes", "reserved_capacity"] as const;
+export const BILLABLE_RESOURCE = ["process_compute", "persistent_volume", "managed_database", "managed_cache", "egress_bandwidth", "build_minutes", "reserved_capacity"] as const;
 export type BillableResource = (typeof BILLABLE_RESOURCE)[number];
 /**
  * - `process_compute` — A replica running, per minute, priced by its size. Not charged while an environment is asleep, which is the whole point of the sleep.
  * - `persistent_volume` — Attached storage, per GB-minute. Charged while an environment sleeps — the disclosure before deploy says so, because it is the surprise a prepaid customer would otherwise find on their own.
- * - `managed_database` — A provisioned database, per minute by size. Charged while asleep: it is still holding the data.
+ * - `managed_database` — A provisioned relational database, per minute by size. Charged while asleep: it is still holding the data.
+ * - `managed_cache` — A provisioned cache, per minute by size. Separate from a database because an invoice that calls a cache a database is an invoice nobody can check.
  * - `egress_bandwidth` — Bytes served to the internet, per GB.
  * - `build_minutes` — A build Job running, per minute. Not attributable to a sleeping environment because a build is not an environment.
  * - `reserved_capacity` — An always-warm replica floor, held whether or not a request arrives. Charged always, which is what the customer is buying.
  */
 export const BILLABLE_RESOURCE_DOC = BILLABLE_RESOURCE;
+
+// What a managed datastore actually runs. Two, deliberately: one relational store and one cache covers what a web application needs, and every engine added is an operator to patch, a backup path to test and a restore drill to run.
+export const DATASTORE_ENGINE = ["postgres", "valkey"] as const;
+export type DatastoreEngine = (typeof DATASTORE_ENGINE)[number];
+/**
+ * - `postgres` — PostgreSQL, provisioned by CloudNativePG as a database and role on a shared hardened cluster.
+ * - `valkey` — Valkey, for cache and queues. No point-in-time recovery: a cache that cannot be rebuilt from its source is not a cache.
+ */
+export const DATASTORE_ENGINE_DOC = DATASTORE_ENGINE;
+
+// Where a datastore is in its life. Distinct from an environment's status because a database outlives the application in front of it: deleting the environment must never be what deletes the data.
+export const DATASTORE_STATUS = ["requested", "provisioning", "available", "restoring", "failed", "deleting"] as const;
+export type DatastoreStatus = (typeof DATASTORE_STATUS)[number];
+/**
+ * - `requested` — Written by the dashboard; nothing provisioned yet.
+ * - `provisioning` — The steward is creating the database and its role.
+ * - `available` — Connectable, and its connection string is in the environment's secret.
+ * - `restoring` — Being rebuilt from a backup. Connectable only when it finishes, because a half-restored database that accepts writes is worse than one that refuses them.
+ * - `failed` — Provisioning or restoring did not complete. The reason is recorded; nothing is cleaned up automatically, because a half-made database may still hold the only copy of something.
+ * - `deleting` — Being torn down after the customer asked. Backups outlive this by their retention.
+ */
+export const DATASTORE_STATUS_DOC = DATASTORE_STATUS;
+
+// How a backup came to exist. Recorded because a restore drill that only ever exercises manual backups has not tested the nightly ones, which are the only kind that exists at three in the morning.
+export const BACKUP_KIND = ["scheduled", "manual", "pre_restore"] as const;
+export type BackupKind = (typeof BACKUP_KIND)[number];
+/**
+ * - `scheduled` — The nightly base backup.
+ * - `manual` — Asked for by a customer, usually before doing something frightening.
+ * - `pre_restore` — Taken automatically of a datastore about to be overwritten by a restore. A restore to the wrong point is recoverable; a restore over the only copy is not.
+ */
+export const BACKUP_KIND_DOC = BACKUP_KIND;
 
 // What kind of thing a usage tick's subject is. Needed because the uniqueness that makes accrual idempotent is on the subject, and the subject is not always an environment: two replicas of different sizes running in the same minute are two ticks, so the subject of compute is the replica.
 export const USAGE_SUBJECT = ["replica", "deployment", "volume", "datastore", "environment"] as const;
@@ -496,6 +529,83 @@ export interface ProcessSpec {
 }
 
 /**
+ * A managed database or cache belonging to an environment. The customer never sees a host: the connection string is injected as a secret, and network policy only lets the owning environment reach it. A separate table from the environment because the data outlives the application — deleting an environment must not be what deletes a database.
+ * @table datastores
+ */
+export interface Datastore {
+  id: string;
+  workspaceId: string;
+  environmentId: string;
+  engine: DatastoreEngine;
+  status: DatastoreStatus;
+  /** Priced as the equivalent process size, because it is the same capacity on the same nodes. */
+  size: ProcessSize;
+  /** What the customer calls it. Also the name of the variable its connection string arrives as. */
+  name: string;
+  /** The shared cluster this lives on, or its own when dedicated. Written by the steward: which cluster a database sits on is an operational fact, and a customer who could choose it could choose somebody else's. */
+  clusterName: string;
+  /** The database inside that cluster. Generated, never chosen: a name a customer picks is a name they can collide with. */
+  databaseName: string;
+  /** The role the environment connects as. Owns its own database and nothing else on the cluster. */
+  roleName: string;
+  /** Whether this has a cluster to itself. A paid upgrade, handled by the same operator, so moving is a migration rather than a rebuild. */
+  dedicated: boolean;
+  /** How long its backups are kept. Seven on entry tiers, thirty on paid. */
+  retentionDays: number;
+  /** Why provisioning or restoring stopped, in words a customer can act on. */
+  failureReason: string | null;
+  /** First time it accepted a connection. Billing starts here rather than at request, because a database nobody can reach is not one they have. */
+  availableAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** Set when soft-deleted; excluded from every default query. */
+  deletedAt: string | null;
+}
+
+/**
+ * One recorded backup. A row here is a claim that something restorable exists in object storage; the restore is what proves it, which is why the platform's own drills are scheduled rather than intended.
+ * @table datastore_backups
+ */
+export interface DatastoreBackup {
+  id: string;
+  workspaceId: string;
+  datastoreId: string;
+  kind: BackupKind;
+  /** Where it is in object storage. Prefixed by datastore so one customer's backups are a listing rather than a scan. */
+  objectKey: string;
+  sizeBytes: string;
+  startedAt: string;
+  /** Null while it is still running, and for one that never finished. An incomplete backup is not a backup and must never be offered as a restore point. */
+  completedAt: string | null;
+  failureReason: string | null;
+  /** When retention removes it. Stored rather than computed, so a tier change does not silently shorten the life of a backup already taken. */
+  expiresAt: string;
+  createdAt: string;
+}
+
+/**
+ * A restore, as its own record rather than a field on the datastore. Restores are the one operation customers perform while frightened, and the history of who restored what to which point is the thing they will ask for afterwards.
+ * @table datastore_restores
+ */
+export interface DatastoreRestore {
+  id: string;
+  workspaceId: string;
+  /** What was restored from. Kept even after that datastore is gone. */
+  sourceDatastoreId: string;
+  /** What was restored into. Always a different datastore: a restore that overwrites the only copy is not recoverable, so the platform restores into a new one and lets the customer switch. */
+  targetDatastoreId: string;
+  /** The base backup used. Null for a recovery to a point in time reached through WAL alone. */
+  backupId: string | null;
+  /** The moment in the past being restored to. */
+  recoveryTarget: string;
+  requestedByUserId: string | null;
+  startedAt: string;
+  completedAt: string | null;
+  failureReason: string | null;
+  createdAt: string;
+}
+
+/**
  * A versioned, encrypted set of environment variables. Decrypted exactly once, by the controller, when it writes the Kubernetes Secret — never returned in bulk by the API and never logged.
  * @table secret_bundles
  */
@@ -718,6 +828,9 @@ export const TABLES = {
   Artifact: "artifacts",
   RuntimeProfile: "runtime_profiles",
   ProcessSpec: "process_specs",
+  Datastore: "datastores",
+  DatastoreBackup: "datastore_backups",
+  DatastoreRestore: "datastore_restores",
   SecretBundle: "secret_bundles",
   Revision: "revisions",
   Replica: "replicas",
@@ -756,7 +869,14 @@ export const RATES: readonly Rate[] = [
   { resource: "process_compute", shape: "large", unit: "minute", quotedPer: "month", micropesewas: 1111111, metered: true, note: "Derived from GHS 480.00 per 30-day month, to the nearest micropesewa per minute." },
   { resource: "build_minutes", shape: null, unit: "minute", quotedPer: "minute", micropesewas: 3000000, metered: true, note: "GHS 0.03 per build minute. Builds run on larger capacity than they deploy to, which is why a build minute costs more than a large process minute." },
   { resource: "persistent_volume", shape: null, unit: "gb_minute", quotedPer: "gb_month", micropesewas: 3472, metered: false, note: "GHS 1.50 per GB-month. Published because the pre-deploy disclosure has to say what keeps charging while an environment sleeps; nothing accrues it until volumes exist." },
-  { resource: "managed_database", shape: "small", unit: "minute", quotedPer: "month", micropesewas: 277778, metered: false, note: "Priced as the equivalent process size. Nothing accrues it until managed datastores exist." },
+  { resource: "managed_database", shape: "nano", unit: "minute", quotedPer: "month", micropesewas: 69444, metered: false, note: "GHS 30.00 per 30-day month, as the equivalent process size. Nothing accrues it until a datastore is provisioned." },
+  { resource: "managed_database", shape: "micro", unit: "minute", quotedPer: "month", micropesewas: 138889, metered: false, note: "GHS 60.00 per 30-day month, as the equivalent process size. Nothing accrues it yet." },
+  { resource: "managed_database", shape: "small", unit: "minute", quotedPer: "month", micropesewas: 277778, metered: false, note: "GHS 120.00 per 30-day month, as the equivalent process size. Nothing accrues it yet." },
+  { resource: "managed_database", shape: "medium", unit: "minute", quotedPer: "month", micropesewas: 555556, metered: false, note: "GHS 240.00 per 30-day month, as the equivalent process size. Nothing accrues it yet." },
+  { resource: "managed_database", shape: "large", unit: "minute", quotedPer: "month", micropesewas: 1111111, metered: false, note: "GHS 480.00 per 30-day month, as the equivalent process size. Nothing accrues it yet." },
+  { resource: "managed_cache", shape: "nano", unit: "minute", quotedPer: "month", micropesewas: 69444, metered: false, note: "GHS 30.00 per 30-day month. The same capacity as the equivalent process, and priced as it." },
+  { resource: "managed_cache", shape: "micro", unit: "minute", quotedPer: "month", micropesewas: 138889, metered: false, note: "GHS 60.00 per 30-day month. The same capacity as the equivalent process, and priced as it." },
+  { resource: "managed_cache", shape: "small", unit: "minute", quotedPer: "month", micropesewas: 277778, metered: false, note: "GHS 120.00 per 30-day month. The same capacity as the equivalent process, and priced as it." },
   { resource: "egress_bandwidth", shape: null, unit: "gb", quotedPer: "gb", micropesewas: 60000000, metered: false, note: "GHS 0.60 per GB. Counted at the edge, so it is attributed to an environment rather than a pod; nothing accrues it yet." },
   { resource: "reserved_capacity", shape: "nano", unit: "minute", quotedPer: "month", micropesewas: 69444, metered: true, note: "GHS 30.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase." },
   { resource: "reserved_capacity", shape: "micro", unit: "minute", quotedPer: "month", micropesewas: 138889, metered: true, note: "GHS 60.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase." },

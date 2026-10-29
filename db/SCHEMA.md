@@ -229,10 +229,43 @@ Something usage is counted against. Every rate in the price list prices exactly 
 | --- | --- |
 | `process_compute` | A replica running, per minute, priced by its size. Not charged while an environment is asleep, which is the whole point of the sleep. |
 | `persistent_volume` | Attached storage, per GB-minute. Charged while an environment sleeps — the disclosure before deploy says so, because it is the surprise a prepaid customer would otherwise find on their own. |
-| `managed_database` | A provisioned database, per minute by size. Charged while asleep: it is still holding the data. |
+| `managed_database` | A provisioned relational database, per minute by size. Charged while asleep: it is still holding the data. |
+| `managed_cache` | A provisioned cache, per minute by size. Separate from a database because an invoice that calls a cache a database is an invoice nobody can check. |
 | `egress_bandwidth` | Bytes served to the internet, per GB. |
 | `build_minutes` | A build Job running, per minute. Not attributable to a sleeping environment because a build is not an environment. |
 | `reserved_capacity` | An always-warm replica floor, held whether or not a request arrives. Charged always, which is what the customer is buying. |
+
+### `datastore_engine`
+
+What a managed datastore actually runs. Two, deliberately: one relational store and one cache covers what a web application needs, and every engine added is an operator to patch, a backup path to test and a restore drill to run.
+
+| Value | Meaning |
+| --- | --- |
+| `postgres` | PostgreSQL, provisioned by CloudNativePG as a database and role on a shared hardened cluster. |
+| `valkey` | Valkey, for cache and queues. No point-in-time recovery: a cache that cannot be rebuilt from its source is not a cache. |
+
+### `datastore_status`
+
+Where a datastore is in its life. Distinct from an environment's status because a database outlives the application in front of it: deleting the environment must never be what deletes the data.
+
+| Value | Meaning |
+| --- | --- |
+| `requested` | Written by the dashboard; nothing provisioned yet. |
+| `provisioning` | The steward is creating the database and its role. |
+| `available` | Connectable, and its connection string is in the environment's secret. |
+| `restoring` | Being rebuilt from a backup. Connectable only when it finishes, because a half-restored database that accepts writes is worse than one that refuses them. |
+| `failed` | Provisioning or restoring did not complete. The reason is recorded; nothing is cleaned up automatically, because a half-made database may still hold the only copy of something. |
+| `deleting` | Being torn down after the customer asked. Backups outlive this by their retention. |
+
+### `backup_kind`
+
+How a backup came to exist. Recorded because a restore drill that only ever exercises manual backups has not tested the nightly ones, which are the only kind that exists at three in the morning.
+
+| Value | Meaning |
+| --- | --- |
+| `scheduled` | The nightly base backup. |
+| `manual` | Asked for by a customer, usually before doing something frightening. |
+| `pre_restore` | Taken automatically of a datastore about to be overwritten by a restore. A restore to the wrong point is recoverable; a restore over the only copy is not. |
 
 ### `usage_subject`
 
@@ -464,6 +497,66 @@ One process within a runtime profile. A separate table rather than JSON because 
 | `replica_ceiling` | `integer` | no | Highest replica count autoscaling may reach. |
 | `created_at` | `timestamptz` | no | — |
 
+### `datastores`
+
+A managed database or cache belonging to an environment. The customer never sees a host: the connection string is injected as a secret, and network policy only lets the owning environment reach it. A separate table from the environment because the data outlives the application — deleting an environment must not be what deletes a database.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `environment_id` | `uuid` | no | — |
+| `engine` | `datastore_engine` | no | — |
+| `status` | `datastore_status` | no | — |
+| `size` | `process_size` | no | Priced as the equivalent process size, because it is the same capacity on the same nodes. |
+| `name` | `text` | no | What the customer calls it. Also the name of the variable its connection string arrives as. |
+| `cluster_name` | `text` | no | The shared cluster this lives on, or its own when dedicated. Written by the steward: which cluster a database sits on is an operational fact, and a customer who could choose it could choose somebody else's. |
+| `database_name` | `text` | no | The database inside that cluster. Generated, never chosen: a name a customer picks is a name they can collide with. |
+| `role_name` | `text` | no | The role the environment connects as. Owns its own database and nothing else on the cluster. |
+| `dedicated` | `boolean` | no | Whether this has a cluster to itself. A paid upgrade, handled by the same operator, so moving is a migration rather than a rebuild. |
+| `retention_days` | `integer` | no | How long its backups are kept. Seven on entry tiers, thirty on paid. |
+| `failure_reason` | `text` | yes | Why provisioning or restoring stopped, in words a customer can act on. |
+| `available_at` | `timestamptz` | yes | First time it accepted a connection. Billing starts here rather than at request, because a database nobody can reach is not one they have. |
+| `created_at` | `timestamptz` | no | — |
+| `updated_at` | `timestamptz` | no | — |
+| `deleted_at` | `timestamptz` | yes | Set when soft-deleted; excluded from every default query. |
+
+### `datastore_backups`
+
+One recorded backup. A row here is a claim that something restorable exists in object storage; the restore is what proves it, which is why the platform's own drills are scheduled rather than intended.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `datastore_id` | `uuid` | no | — |
+| `kind` | `backup_kind` | no | — |
+| `object_key` | `text` | no | Where it is in object storage. Prefixed by datastore so one customer's backups are a listing rather than a scan. |
+| `size_bytes` | `bigint` | no | — |
+| `started_at` | `timestamptz` | no | — |
+| `completed_at` | `timestamptz` | yes | Null while it is still running, and for one that never finished. An incomplete backup is not a backup and must never be offered as a restore point. |
+| `failure_reason` | `text` | yes | — |
+| `expires_at` | `timestamptz` | no | When retention removes it. Stored rather than computed, so a tier change does not silently shorten the life of a backup already taken. |
+| `created_at` | `timestamptz` | no | — |
+
+### `datastore_restores`
+
+A restore, as its own record rather than a field on the datastore. Restores are the one operation customers perform while frightened, and the history of who restored what to which point is the thing they will ask for afterwards.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `source_datastore_id` | `uuid` | no | What was restored from. Kept even after that datastore is gone. |
+| `target_datastore_id` | `uuid` | no | What was restored into. Always a different datastore: a restore that overwrites the only copy is not recoverable, so the platform restores into a new one and lets the customer switch. |
+| `backup_id` | `uuid` | yes | The base backup used. Null for a recovery to a point in time reached through WAL alone. |
+| `recovery_target` | `timestamptz` | no | The moment in the past being restored to. |
+| `requested_by_user_id` | `uuid` | yes | — |
+| `started_at` | `timestamptz` | no | — |
+| `completed_at` | `timestamptz` | yes | — |
+| `failure_reason` | `text` | yes | — |
+| `created_at` | `timestamptz` | no | — |
+
 ### `secret_bundles`
 
 A versioned, encrypted set of environment variables. Decrypted exactly once, by the controller, when it writes the Kubernetes Secret — never returned in bulk by the API and never logged.
@@ -642,7 +735,14 @@ Published in the contract rather than a table, because a tick carries the rate a
 | `process_compute` | `large` | `minute` | `month` | 1,111,111 | yes | Derived from GHS 480.00 per 30-day month, to the nearest micropesewa per minute. |
 | `build_minutes` | — | `minute` | `minute` | 3,000,000 | yes | GHS 0.03 per build minute. Builds run on larger capacity than they deploy to, which is why a build minute costs more than a large process minute. |
 | `persistent_volume` | — | `gb_minute` | `gb_month` | 3,472 | not yet | GHS 1.50 per GB-month. Published because the pre-deploy disclosure has to say what keeps charging while an environment sleeps; nothing accrues it until volumes exist. |
-| `managed_database` | `small` | `minute` | `month` | 277,778 | not yet | Priced as the equivalent process size. Nothing accrues it until managed datastores exist. |
+| `managed_database` | `nano` | `minute` | `month` | 69,444 | not yet | GHS 30.00 per 30-day month, as the equivalent process size. Nothing accrues it until a datastore is provisioned. |
+| `managed_database` | `micro` | `minute` | `month` | 138,889 | not yet | GHS 60.00 per 30-day month, as the equivalent process size. Nothing accrues it yet. |
+| `managed_database` | `small` | `minute` | `month` | 277,778 | not yet | GHS 120.00 per 30-day month, as the equivalent process size. Nothing accrues it yet. |
+| `managed_database` | `medium` | `minute` | `month` | 555,556 | not yet | GHS 240.00 per 30-day month, as the equivalent process size. Nothing accrues it yet. |
+| `managed_database` | `large` | `minute` | `month` | 1,111,111 | not yet | GHS 480.00 per 30-day month, as the equivalent process size. Nothing accrues it yet. |
+| `managed_cache` | `nano` | `minute` | `month` | 69,444 | not yet | GHS 30.00 per 30-day month. The same capacity as the equivalent process, and priced as it. |
+| `managed_cache` | `micro` | `minute` | `month` | 138,889 | not yet | GHS 60.00 per 30-day month. The same capacity as the equivalent process, and priced as it. |
+| `managed_cache` | `small` | `minute` | `month` | 277,778 | not yet | GHS 120.00 per 30-day month. The same capacity as the equivalent process, and priced as it. |
 | `egress_bandwidth` | — | `gb` | `gb` | 60,000,000 | not yet | GHS 0.60 per GB. Counted at the edge, so it is attributed to an environment rather than a pod; nothing accrues it yet. |
 | `reserved_capacity` | `nano` | `minute` | `month` | 69,444 | yes | GHS 30.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase. |
 | `reserved_capacity` | `micro` | `minute` | `month` | 138,889 | yes | GHS 60.00 per 30-day month, as the equivalent process size. Charged while idle, which is the whole purchase. |

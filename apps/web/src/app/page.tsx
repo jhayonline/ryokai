@@ -15,6 +15,7 @@ const RESOURCE_LABELS: Record<string, string> = {
   build_minutes: "Builds",
   persistent_volume: "Storage",
   managed_database: "Database",
+  managed_cache: "Cache",
   egress_bandwidth: "Bandwidth",
   reserved_capacity: "Always-warm",
 };
