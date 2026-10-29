@@ -129,3 +129,77 @@ describe("unrecognised events", () => {
     expect(parse("push", "not an object").kind).toBe("ignored");
   });
 });
+
+describe("pull request events", () => {
+  function payload(overrides: Record<string, unknown> = {}) {
+    return {
+      action: "opened",
+      installation: { id: 42 },
+      repository: { id: 100, full_name: "ama-studio/checkout" },
+      pull_request: {
+        number: 7,
+        title: "Add checkout receipts",
+        head: { ref: "receipts", sha: "abc123", repo: { id: 100 } },
+      },
+      ...overrides,
+    };
+  }
+
+  test("carries what a preview environment needs", () => {
+    const event = parse("pull_request", payload());
+
+    expect(event).toMatchObject({
+      kind: "pull_request",
+      action: "opened",
+      number: 7,
+      branch: "receipts",
+      commit: "abc123",
+      fromFork: false,
+      closed: false,
+    });
+  });
+
+  test("notices a fork by repository id, not by name", () => {
+    // A fork can be renamed to match the original. Its id cannot, which is the whole
+    // reason this compares ids: a preview built from a fork would run somebody
+    // else's build script with this workspace's secrets.
+    const event = parse(
+      "pull_request",
+      payload({
+        repository: { id: 100, full_name: "ama-studio/checkout" },
+        pull_request: {
+          number: 7,
+          head: { ref: "receipts", sha: "abc", repo: { id: 999 } },
+        },
+      }),
+    );
+
+    expect(event).toMatchObject({ fromFork: true });
+  });
+
+  test("treats a missing head repository as a fork", () => {
+    // GitHub omits it when the fork has been deleted. Unknown provenance is treated
+    // as untrusted, which is the safe direction to be wrong in.
+    const event = parse(
+      "pull_request",
+      payload({
+        pull_request: { number: 7, head: { ref: "receipts", sha: "abc" } },
+      }),
+    );
+
+    expect(event).toMatchObject({ fromFork: true });
+  });
+
+  test("a close is a close whether or not it merged", () => {
+    // The preview goes either way. A merged pull request's code is on the main
+    // branch now; an abandoned one's was never wanted.
+    for (const merged of [true, false]) {
+      const event = parse(
+        "pull_request",
+        payload({ action: "closed", pull_request: { number: 7, merged, head: { ref: "r", sha: "a", repo: { id: 100 } } } }),
+      );
+
+      expect(event).toMatchObject({ kind: "pull_request", closed: true });
+    }
+  });
+});

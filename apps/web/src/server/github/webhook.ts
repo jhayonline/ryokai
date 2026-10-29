@@ -58,7 +58,36 @@ export interface InstallationEvent {
   readonly accountType: string;
 }
 
-export type Event = PushEvent | InstallationEvent | { readonly kind: "ignored" };
+export interface PullRequestEvent {
+  readonly kind: "pull_request";
+  /** `opened`, `synchronize`, `reopened`, `closed` — the four that matter. */
+  readonly action: string;
+  readonly installationId: string;
+  readonly repositoryId: string;
+  readonly fullName: string;
+  readonly number: number;
+  readonly title: string;
+  /** The branch the pull request is from, which is what gets deployed. */
+  readonly branch: string;
+  readonly commit: string;
+  /**
+   * Whether the pull request comes from a fork.
+   *
+   * It decides whether a preview is built at all. A fork's branch is code somebody
+   * outside the workspace wrote, and building it would run their build script with
+   * this workspace's secrets — which is how preview environments become a way to
+   * read other people's credentials.
+   */
+  readonly fromFork: boolean;
+  /** True once the pull request is closed, merged or not. The preview goes either way. */
+  readonly closed: boolean;
+}
+
+export type Event =
+  | PushEvent
+  | PullRequestEvent
+  | InstallationEvent
+  | { readonly kind: "ignored" };
 
 /**
  * Turns a verified payload into something the platform acts on.
@@ -91,6 +120,40 @@ export function parse(eventName: string, payload: unknown): Event {
       commit: typeof body["after"] === "string" ? (body["after"] as string) : (head?.id ?? ""),
       message: (head?.message ?? "").split("\n")[0] ?? "",
       deleted: body["deleted"] === true,
+    };
+  }
+
+  if (eventName === "pull_request") {
+    const repository = body["repository"] as { id?: number; full_name?: string } | undefined;
+
+    const pull = body["pull_request"] as
+      | {
+          number?: number;
+          title?: string;
+          merged?: boolean;
+          head?: { ref?: string; sha?: string; repo?: { id?: number } };
+        }
+      | undefined;
+
+    // A fork's head repository is a different repository. Comparing ids rather than
+    // names because a fork can be renamed to match, and the id cannot.
+    const headRepositoryId = pull?.head?.repo?.id;
+
+    return {
+      kind: "pull_request",
+      action: typeof body["action"] === "string" ? (body["action"] as string) : "",
+      installationId,
+      repositoryId: repository?.id === undefined ? "" : String(repository.id),
+      fullName: repository?.full_name ?? "",
+      number: pull?.number ?? 0,
+      title: (pull?.title ?? "").split("\n")[0] ?? "",
+      branch: pull?.head?.ref ?? "",
+      commit: pull?.head?.sha ?? "",
+      fromFork:
+        headRepositoryId === undefined ||
+        repository?.id === undefined ||
+        headRepositoryId !== repository.id,
+      closed: body["action"] === "closed",
     };
   }
 

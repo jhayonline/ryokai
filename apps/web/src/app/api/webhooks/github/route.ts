@@ -46,10 +46,29 @@ export async function POST(request: Request): Promise<Response> {
 
     // Answered 204 rather than stored. GitHub sends everything the app subscribes to,
     // and a 500 on an event we do not handle teaches it to retry forever.
-    if (event.kind !== "push") return noContent();
-    if (event.deleted || event.branch === "" || isEmptyCommit(event.commit)) {
-      return noContent();
+    if (event.kind !== "push" && event.kind !== "pull_request") return noContent();
+
+    if (event.kind === "push") {
+      if (event.deleted || event.branch === "" || isEmptyCommit(event.commit)) {
+        return noContent();
+      }
+    } else {
+      // The four actions a preview environment responds to. GitHub sends a dozen
+      // more — labelled, assigned, review requested — and storing them would fill
+      // the table with rows the build worker only has to skip.
+      const acted = ["opened", "reopened", "synchronize", "closed"];
+
+      if (!acted.includes(event.action) || event.branch === "" || event.number === 0) {
+        return noContent();
+      }
     }
+
+    // Both shapes, flattened. A pull request carries its number, its action and
+    // whether it came from a fork; a push carries none of those and leaves them null.
+    const pullRequestNumber = event.kind === "pull_request" ? event.number : null;
+    const action = event.kind === "pull_request" ? event.action : "";
+    const fromFork = event.kind === "pull_request" ? event.fromFork : false;
+    const message = event.kind === "pull_request" ? event.title : event.message;
 
     // Unique on the delivery id, so GitHub's own retries — including retries of our
     // 500s — cannot queue a second build for one push.
@@ -61,10 +80,12 @@ export async function POST(request: Request): Promise<Response> {
       () => unscoped()`
         INSERT INTO git_events
           (provider, event_name, delivery_id, installation_id, repository_id,
-           full_name, branch, commit_sha, commit_message)
+           full_name, branch, commit_sha, commit_message,
+           pull_request_number, action, from_fork)
         VALUES ('github', ${eventName}, ${deliveryId}, ${event.installationId},
                 ${event.repositoryId}, ${event.fullName}, ${event.branch},
-                ${event.commit}, ${event.message})
+                ${event.commit}, ${message},
+                ${pullRequestNumber}, ${action}, ${fromFork})
       `,
     );
 
