@@ -29,6 +29,8 @@ export type AuditAction =
   | "secret.updated"
   | "secret.revealed"
   | "environment.rolled_back"
+  | "environment.reserved"
+  | "environment.unreserved"
   | "password.changed"
   | "password.reset"
   | "email.verified"
