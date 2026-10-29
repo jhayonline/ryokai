@@ -25,3 +25,18 @@ spec:
         addEntryPointsLabels: true
         addServicesLabels: true
         addRoutersLabels: true
+
+    providers:
+      kubernetesIngress:
+        # Needed for scale-to-zero. A sleeping application is reached through the
+        # sleeper's interceptor, which lives in the platform's namespace, and an
+        # Ingress may only name a Service in its own — so each tenant namespace holds
+        # an ExternalName alias pointing at it. Traefik refuses those by default.
+        #
+        # The default exists because an ExternalName lets an Ingress proxy to an
+        # arbitrary host, so anyone able to create one can make the ingress
+        # controller fetch things on their behalf. Here nobody can: customers have no
+        # Kubernetes credentials at all, and every Ingress and Service in a tenant
+        # namespace is written by the controller. The exposure is a bug in the
+        # controller rather than a tenant with an idea.
+        allowExternalNameServices: true
