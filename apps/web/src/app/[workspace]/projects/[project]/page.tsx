@@ -38,9 +38,12 @@ export default async function ProjectPage({
   ]);
 
   // The platform-wide figure for this environment's framework, so the panel can put
-  // one application's wakes next to everybody's. Nothing to show before anything has
-  // been measured, which the panel says rather than filling in a zero.
-  const platform = published.find((entry) => entry.framework === (sleep?.framework ?? "unknown"));
+  // one application's wakes next to everybody's. Undefined when nothing has been
+  // measured and when the figures could not be read at all — both of which the panel
+  // shows as an em dash rather than as a zero, because neither is a fast wake.
+  const platform = published?.find(
+    (entry) => entry.framework === (sleep?.framework ?? "unknown"),
+  );
 
   const url = project.hostname === "" ? null : `https://${project.hostname}`;
 
