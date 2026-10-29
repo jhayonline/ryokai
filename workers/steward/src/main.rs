@@ -1,0 +1,351 @@
+//! The steward.
+//!
+//! Provisions managed datastores, and takes them away when a customer is done with
+//! them. Backups and restores follow.
+//!
+//! A separate component from the controller rather than more work inside it, because
+//! the two hold different and unusually dangerous credentials. The controller holds
+//! the Kubernetes API; this additionally holds superuser on the cluster storing every
+//! customer's data. Merging them would put a bug in revision reconciliation behind
+//! the credential that can read every tenant database.
+//!
+//! What it writes into Kubernetes is two objects per datastore and nothing else: the
+//! connection Secret in the environment's namespace, and the policy in the data
+//! namespace that admits that environment. Ownership is split by object rather than
+//! by namespace, which is the only split that keeps two writers from overwriting one
+//! another.
+
+mod cluster;
+mod metrics;
+mod naming;
+mod provision;
+mod secrets;
+mod store;
+
+use anyhow::{Context, Result};
+use std::time::Duration as StdDuration;
+use store::{Pending, Store};
+use tokio::signal::unix::{SignalKind, signal};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    // rustls refuses to pick a cryptography backend for you when more than one could
+    // apply, and the failure is a panic on the first TLS handshake — which is the
+    // first call to the Kubernetes API, several seconds into a process that otherwise
+    // looked healthy. Chosen here, at startup, where a mistake is immediate.
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("a TLS backend was already installed"))?;
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "ryokai_steward=info,warn".into()),
+        )
+        .init();
+
+    let database_url = std::env::var("RYOKAI_STEWARD_DATABASE_URL")
+        .context("RYOKAI_STEWARD_DATABASE_URL is not set")?;
+
+    // Superuser on the shared tenant cluster. The one credential that makes this
+    // process worth isolating from everything else.
+    let admin_url =
+        std::env::var("RYOKAI_TENANT_ADMIN_URL").context("RYOKAI_TENANT_ADMIN_URL is not set")?;
+
+    let region = std::env::var("RYOKAI_REGION").unwrap_or_else(|_| "accra-1".to_owned());
+
+    let data_namespace =
+        std::env::var("RYOKAI_DATA_NAMESPACE").unwrap_or_else(|_| "ryokai-data".to_owned());
+
+    let shared_cluster =
+        std::env::var("RYOKAI_SHARED_CLUSTER").unwrap_or_else(|_| "tenant-shared".to_owned());
+
+    let interval: u64 = std::env::var("RYOKAI_POLL_SECONDS")
+        .unwrap_or_else(|_| "15".to_owned())
+        .parse()
+        .context("RYOKAI_POLL_SECONDS must be a whole number of seconds")?;
+
+    let store = Store::connect(&database_url).await?;
+    let kube = kube::Client::try_default()
+        .await
+        .context("building a Kubernetes client")?;
+
+    let gauges = std::sync::Arc::new(metrics::Metrics::default());
+    metrics::serve(
+        std::sync::Arc::clone(&gauges),
+        std::env::var("RYOKAI_METRICS_LISTEN").unwrap_or_else(|_| "0.0.0.0:9107".to_owned()),
+    );
+
+    let settings = Settings {
+        admin_url,
+        region,
+        data_namespace,
+        shared_cluster,
+    };
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut ticker = tokio::time::interval(StdDuration::from_secs(interval));
+
+    tracing::info!(
+        interval,
+        region = %settings.region,
+        cluster = %settings.shared_cluster,
+        "steward started"
+    );
+
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                if let Err(error) = pass(&store, &kube, &settings, &gauges).await {
+                    // Logged and retried. Nothing here is left half-applied by a
+                    // failed pass: every datastore is claimed before work starts and
+                    // either reaches `available` or is recorded as failed with the
+                    // reason, so the next pass sees a state rather than a guess.
+                    tracing::error!(%error, "a steward pass failed");
+                }
+            }
+            _ = terminate.recv() => break,
+            _ = interrupt.recv() => break,
+        }
+    }
+
+    tracing::info!("steward stopped");
+    Ok(())
+}
+
+#[derive(Debug)]
+struct Settings {
+    admin_url: String,
+    region: String,
+    data_namespace: String,
+    shared_cluster: String,
+}
+
+async fn pass(
+    store: &Store,
+    kube: &kube::Client,
+    settings: &Settings,
+    gauges: &metrics::Metrics,
+) -> Result<()> {
+    let pending = store.pending(&settings.region).await?;
+
+    gauges.pending.set(pending.len() as u64);
+
+    for datastore in pending {
+        let going = datastore.status == "deleting";
+
+        let outcome = if going {
+            remove(store, kube, settings, &datastore).await
+        } else {
+            create(store, kube, settings, &datastore).await
+        };
+
+        if let Err(error) = outcome {
+            // One datastore's failure is recorded against that datastore and the pass
+            // continues. A customer whose database could not be created should not
+            // also stop every other customer's from being created.
+            gauges.failures.add(1);
+
+            tracing::error!(
+                datastore = %datastore.id,
+                engine = %datastore.engine,
+                %error,
+                "could not provision a datastore"
+            );
+
+            store
+                .mark_failed(datastore.id, &format!("{error:#}"))
+                .await?;
+        }
+    }
+
+    gauges.last_pass.touch();
+    Ok(())
+}
+
+/// Brings one datastore into being.
+async fn create(
+    store: &Store,
+    kube: &kube::Client,
+    settings: &Settings,
+    datastore: &Pending,
+) -> Result<()> {
+    // Only one steward gets past here for a given datastore. A row already
+    // `provisioning` is one this process was interrupted part-way through, which is
+    // safe to redo because every step below is idempotent — so it needs no claim, and
+    // taking one would mean a crashed pass could never be picked up again.
+    if datastore.status != "provisioning" && !store.claim(datastore.id).await? {
+        return Ok(());
+    }
+
+    if datastore.engine != "postgres" {
+        // Valkey is in the contract and not yet provisioned. Recorded as a failure
+        // with a plain reason rather than left in `provisioning` forever: a customer
+        // watching a spinner that will never stop is worse than being told no.
+        anyhow::bail!("{} datastores are not provisioned yet", datastore.engine);
+    }
+
+    let database = naming::database_name(datastore.id);
+    let role = naming::role_name(datastore.id);
+    let password = secrets::password();
+
+    let (admin, connection) = tokio_postgres::connect(&settings.admin_url, tokio_postgres::NoTls)
+        .await
+        .context("connecting to the shared cluster as administrator")?;
+
+    let handle = tokio::spawn(async move {
+        if let Err(error) = connection.await {
+            tracing::debug!(%error, "administrative connection closed");
+        }
+    });
+
+    provision::create_postgres(&admin, &database, &role, &password).await?;
+    handle.abort();
+
+    // The public schema is closed from inside the database rather than from the
+    // cluster, because schema privileges live there. A second connection, to the
+    // database just created.
+    let inside_url = swap_database(&settings.admin_url, &database)?;
+
+    let (inside, connection) = tokio_postgres::connect(&inside_url, tokio_postgres::NoTls)
+        .await
+        .context("connecting to the new database as administrator")?;
+
+    let handle = tokio::spawn(async move {
+        if let Err(error) = connection.await {
+            tracing::debug!(%error, "administrative connection closed");
+        }
+    });
+
+    provision::harden_postgres(&inside, &role).await?;
+    handle.abort();
+
+    // The network policy before the connection string. An application that finds its
+    // variable and cannot open a socket looks broken; one that has no variable yet is
+    // simply not finished, which is what it is.
+    cluster::admit_environment(
+        kube,
+        &settings.data_namespace,
+        datastore.id,
+        &datastore.namespace,
+    )
+    .await?;
+
+    let host = format!(
+        "{}-rw.{}.svc.cluster.local",
+        settings.shared_cluster, settings.data_namespace
+    );
+
+    let url = secrets::postgres_url(&role, &password, &host, &database);
+    let variable = naming::variable_name(&datastore.name, &datastore.engine);
+
+    cluster::put_connection(kube, &datastore.namespace, &variable, &url).await?;
+
+    // Recorded last. Until this row says `available` the controller injects nothing,
+    // so a crash anywhere above leaves a database nobody is pointed at rather than an
+    // environment pointed at a database that is not ready.
+    store
+        .mark_available(datastore.id, &settings.shared_cluster, &database, &role)
+        .await?;
+
+    tracing::info!(
+        datastore = %datastore.id,
+        environment = %datastore.environment_id,
+        name = %datastore.name,
+        variable = %variable,
+        "datastore available"
+    );
+
+    Ok(())
+}
+
+/// Takes one away, in the order that leaves the least behind on a failure.
+async fn remove(
+    store: &Store,
+    kube: &kube::Client,
+    settings: &Settings,
+    datastore: &Pending,
+) -> Result<()> {
+    let variable = naming::variable_name(&datastore.name, &datastore.engine);
+
+    // The connection string first, then the path to the database, then the database.
+    // Reversed, an application could hold a working connection string to a database
+    // that had already been dropped, which fails in a way nobody can read.
+    cluster::remove_connection(kube, &datastore.namespace, &variable).await?;
+    cluster::withdraw_environment(kube, &settings.data_namespace, datastore.id).await?;
+
+    if !datastore.database_name.is_empty() {
+        let (admin, connection) =
+            tokio_postgres::connect(&settings.admin_url, tokio_postgres::NoTls)
+                .await
+                .context("connecting to the shared cluster as administrator")?;
+
+        let handle = tokio::spawn(async move {
+            if let Err(error) = connection.await {
+                tracing::debug!(%error, "administrative connection closed");
+            }
+        });
+
+        provision::drop_postgres(&admin, &datastore.database_name, &datastore.role_name).await?;
+        handle.abort();
+    }
+
+    store.mark_deleted(datastore.id).await?;
+
+    tracing::info!(
+        datastore = %datastore.id,
+        environment = %datastore.environment_id,
+        "datastore removed"
+    );
+
+    Ok(())
+}
+
+/// Points an administrative connection string at a different database.
+///
+/// The administrator's own URL names the cluster's maintenance database; closing the
+/// public schema has to happen inside the one just created. Rewriting the path is
+/// enough and avoids a second credential in the environment for the same account.
+fn swap_database(url: &str, database: &str) -> Result<String> {
+    let (base, rest) = url
+        .rsplit_once('/')
+        .context("the administrative URL has no database path")?;
+
+    // Query parameters live after the database name and have to survive the swap.
+    let query = rest.split_once('?').map(|(_, query)| query);
+
+    Ok(match query {
+        Some(query) => format!("{base}/{database}?{query}"),
+        None => format!("{base}/{database}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::swap_database;
+
+    #[test]
+    fn an_admin_url_can_be_pointed_at_another_database() {
+        let url = "postgresql://postgres:pw@tenant-shared-rw.ryokai-data:5432/postgres";
+
+        assert_eq!(
+            swap_database(url, "db_x").expect("a url"),
+            "postgresql://postgres:pw@tenant-shared-rw.ryokai-data:5432/db_x"
+        );
+    }
+
+    #[test]
+    fn the_parameters_survive_the_swap() {
+        // Losing `sslmode` here would mean the hardening step connecting in the clear
+        // while every other connection to the same cluster is encrypted.
+        let url = "postgresql://postgres:pw@host:5432/postgres?sslmode=require";
+
+        assert_eq!(
+            swap_database(url, "db_x").expect("a url"),
+            "postgresql://postgres:pw@host:5432/db_x?sslmode=require"
+        );
+    }
+}

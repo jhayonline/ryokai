@@ -1,0 +1,58 @@
+//! What the steward reports about itself.
+
+use ryokai_shared::metrics::{Counter, Gauge, Kind, Sample, render};
+use std::sync::Arc;
+
+#[derive(Debug, Default)]
+pub struct Metrics {
+    pub last_pass: Gauge,
+
+    /// Datastores waiting to be created or removed.
+    ///
+    /// The one worth alerting on. A steward that is running and connected but not
+    /// getting through its queue looks healthy by every other measure, and what a
+    /// customer sees is a database that never appears.
+    pub pending: Gauge,
+
+    /// Provisioning attempts that ended with a reason recorded against the datastore.
+    ///
+    /// Counted rather than inferred from the table, because a failure that is retried
+    /// and then succeeds leaves no trace in the row — and a datastore that takes four
+    /// attempts to create is worth knowing about even when it works in the end.
+    pub failures: Counter,
+}
+
+impl Metrics {
+    #[must_use]
+    pub fn body(&self) -> String {
+        render(&[
+            Sample::new(
+                "ryokai_steward_last_pass_timestamp_seconds",
+                "When the steward last completed a pass.",
+                Kind::Gauge,
+                self.last_pass.value() as f64,
+            ),
+            Sample::new(
+                "ryokai_steward_pending_datastores",
+                "Datastores waiting to be created or removed.",
+                Kind::Gauge,
+                self.pending.value() as f64,
+            ),
+            Sample::new(
+                "ryokai_steward_failures_total",
+                "Provisioning attempts that failed.",
+                Kind::Counter,
+                self.failures.value() as f64,
+            ),
+        ])
+    }
+}
+
+pub fn serve(metrics: Arc<Metrics>, listen: String) {
+    tokio::spawn(async move {
+        let render = Arc::new(move || metrics.body());
+        if let Err(error) = ryokai_shared::metrics::serve(&listen, render).await {
+            tracing::error!(%error, "metrics endpoint stopped");
+        }
+    });
+}

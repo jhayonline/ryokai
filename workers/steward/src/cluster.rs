@@ -1,0 +1,225 @@
+//! What the steward writes into Kubernetes.
+//!
+//! Two objects per datastore, and no others. The connection Secret in the
+//! environment's own namespace, and the NetworkPolicy in the data namespace that
+//! admits that environment.
+//!
+//! The controller remains the only writer of everything else in a tenant namespace.
+//! These two are the steward's because they are the two it alone knows the contents
+//! of: it generated the password, and it decided which cluster the database landed
+//! on. Ownership is split by object, not by namespace, which is the only split that
+//! keeps two writers from overwriting one another.
+
+use crate::naming;
+use anyhow::{Context, Result};
+use k8s_openapi::api::core::v1::Secret;
+use k8s_openapi::api::networking::v1::{
+    NetworkPolicy, NetworkPolicyIngressRule, NetworkPolicyPeer, NetworkPolicyPort,
+    NetworkPolicySpec,
+};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
+use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
+use kube::Client;
+use kube::api::{Api, Patch, PatchParams};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+/// Server-side apply, under one field manager, so repeated passes converge rather
+/// than conflict — the same discipline the controller uses.
+fn manager() -> PatchParams {
+    PatchParams::apply("ryokai-steward").force()
+}
+
+/// Adds or replaces one datastore's entry in the environment's connection Secret.
+///
+/// Read-modify-write rather than a plain apply, because the Secret holds every
+/// datastore an environment has and a full apply would delete the others. The read is
+/// why this is not idempotent in the strict sense: two stewards provisioning two
+/// datastores for the same environment at the same instant could lose one. One
+/// steward runs, and a lost entry is repaired on the next pass by the same code that
+/// would have written it.
+pub async fn put_connection(
+    client: &Client,
+    namespace: &str,
+    variable: &str,
+    url: &str,
+) -> Result<()> {
+    let api: Api<Secret> = Api::namespaced(client.clone(), namespace);
+
+    let mut entries: BTreeMap<String, String> = api
+        .get_opt(naming::CONNECTION_SECRET)
+        .await
+        .context("reading the environment's connection secret")?
+        .and_then(|secret| secret.data)
+        .map(|data| {
+            data.into_iter()
+                .filter_map(|(key, value)| {
+                    String::from_utf8(value.0).ok().map(|value| (key, value))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    entries.insert(variable.to_owned(), url.to_owned());
+
+    let secret = Secret {
+        metadata: kube::api::ObjectMeta {
+            name: Some(naming::CONNECTION_SECRET.to_owned()),
+            namespace: Some(namespace.to_owned()),
+            labels: Some(BTreeMap::from([(
+                "app.kubernetes.io/managed-by".to_owned(),
+                "ryokai-steward".to_owned(),
+            )])),
+            ..kube::api::ObjectMeta::default()
+        },
+        string_data: Some(entries),
+        ..Secret::default()
+    };
+
+    api.patch(
+        naming::CONNECTION_SECRET,
+        &manager(),
+        &Patch::Apply(&secret),
+    )
+    .await
+    .context("writing the environment's connection secret")?;
+
+    Ok(())
+}
+
+/// Removes one datastore's entry without disturbing the rest.
+pub async fn remove_connection(client: &Client, namespace: &str, variable: &str) -> Result<()> {
+    let api: Api<Secret> = Api::namespaced(client.clone(), namespace);
+
+    let Some(existing) = api
+        .get_opt(naming::CONNECTION_SECRET)
+        .await
+        .context("reading the environment's connection secret")?
+    else {
+        return Ok(());
+    };
+
+    let mut entries: BTreeMap<String, String> = existing
+        .data
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(key, value)| String::from_utf8(value.0).ok().map(|value| (key, value)))
+        .collect();
+
+    if entries.remove(variable).is_none() {
+        return Ok(());
+    }
+
+    let secret = Secret {
+        metadata: kube::api::ObjectMeta {
+            name: Some(naming::CONNECTION_SECRET.to_owned()),
+            namespace: Some(namespace.to_owned()),
+            ..kube::api::ObjectMeta::default()
+        },
+        // Apply with the remaining entries. Server-side apply removes the keys this
+        // manager owned and no longer lists, which is the behaviour wanted: the entry
+        // goes and anything another manager put there stays.
+        string_data: Some(entries),
+        ..Secret::default()
+    };
+
+    api.patch(
+        naming::CONNECTION_SECRET,
+        &manager(),
+        &Patch::Apply(&secret),
+    )
+    .await
+    .context("rewriting the environment's connection secret")?;
+
+    Ok(())
+}
+
+/// Admits one environment's namespace to the data namespace.
+///
+/// The data namespace denies all ingress, so this policy is the entire reason a
+/// customer's application can reach its database at all. It names the environment's
+/// namespace by label rather than by name, because the label is what the controller
+/// stamps and a namespace recreated under the same name keeps it.
+///
+/// Note what it does not do: it admits the namespace to the *cluster*, not to one
+/// database. Postgres roles are what separate one customer's database from another's,
+/// and this is the outer lock — the one that means a stolen connection string is
+/// useless from anywhere except the environment it was issued to.
+pub async fn admit_environment(
+    client: &Client,
+    data_namespace: &str,
+    datastore_id: Uuid,
+    environment_namespace: &str,
+) -> Result<()> {
+    let api: Api<NetworkPolicy> = Api::namespaced(client.clone(), data_namespace);
+    let name = naming::policy_name(datastore_id);
+
+    let policy = NetworkPolicy {
+        metadata: kube::api::ObjectMeta {
+            name: Some(name.clone()),
+            namespace: Some(data_namespace.to_owned()),
+            labels: Some(BTreeMap::from([
+                (
+                    "app.kubernetes.io/managed-by".to_owned(),
+                    "ryokai-steward".to_owned(),
+                ),
+                ("ryokai.dev/datastore".to_owned(), datastore_id.to_string()),
+            ])),
+            ..kube::api::ObjectMeta::default()
+        },
+        spec: Some(NetworkPolicySpec {
+            // Every pod in the data namespace. A shared cluster has one Service and
+            // the policy is about who may reach it, not about which instance answers.
+            pod_selector: Some(LabelSelector::default()),
+            policy_types: Some(vec!["Ingress".to_owned()]),
+            ingress: Some(vec![NetworkPolicyIngressRule {
+                from: Some(vec![NetworkPolicyPeer {
+                    namespace_selector: Some(LabelSelector {
+                        match_labels: Some(BTreeMap::from([(
+                            "kubernetes.io/metadata.name".to_owned(),
+                            environment_namespace.to_owned(),
+                        )])),
+                        ..LabelSelector::default()
+                    }),
+                    ..NetworkPolicyPeer::default()
+                }]),
+                ports: Some(vec![NetworkPolicyPort {
+                    port: Some(IntOrString::Int(5432)),
+                    protocol: Some("TCP".to_owned()),
+                    ..NetworkPolicyPort::default()
+                }]),
+            }]),
+            egress: None,
+        }),
+    };
+
+    api.patch(&name, &manager(), &Patch::Apply(&policy))
+        .await
+        .context("admitting an environment to the data namespace")?;
+
+    Ok(())
+}
+
+/// Withdraws the admission. Called when a datastore goes away.
+pub async fn withdraw_environment(
+    client: &Client,
+    data_namespace: &str,
+    datastore_id: Uuid,
+) -> Result<()> {
+    let api: Api<NetworkPolicy> = Api::namespaced(client.clone(), data_namespace);
+
+    api.delete(
+        &naming::policy_name(datastore_id),
+        &kube::api::DeleteParams::default(),
+    )
+    .await
+    .map(|_| ())
+    .or_else(|error| match error {
+        // Already gone is the outcome wanted.
+        kube::Error::Api(response) if response.code == 404 => Ok(()),
+        other => Err(other),
+    })
+    .context("withdrawing an environment's admission")?;
+
+    Ok(())
+}

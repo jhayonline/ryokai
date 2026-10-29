@@ -1,0 +1,208 @@
+//! What the steward reads and writes in the platform's database.
+//!
+//! Narrow on purpose. It learns which datastores need work and records what it did;
+//! it cannot create one, cannot delete one, and cannot rename one. The grants say so
+//! and this file could not exceed them if it tried.
+
+use anyhow::{Context, Result};
+
+use tokio_postgres::{Client, NoTls};
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub struct Pending {
+    pub id: Uuid,
+    pub environment_id: Uuid,
+    pub engine: String,
+    pub status: String,
+    pub name: String,
+    pub database_name: String,
+    pub role_name: String,
+    /// The namespace the owning environment's pods run in, which is what the network
+    /// policy admits and where the connection Secret goes. Derived rather than read:
+    /// one definition of that name, shared with the controller that creates it.
+    pub namespace: String,
+}
+
+#[derive(Debug)]
+pub struct Store {
+    client: Client,
+}
+
+impl Store {
+    pub async fn connect(database_url: &str) -> Result<Self> {
+        let (client, connection) = tokio_postgres::connect(database_url, NoTls)
+            .await
+            .context("connecting to the platform database")?;
+
+        tokio::spawn(async move {
+            if let Err(error) = connection.await {
+                tracing::error!(%error, "database connection closed");
+            }
+        });
+
+        Ok(Self { client })
+    }
+
+    /// Datastores waiting for the steward, in this region.
+    ///
+    /// Both ends of the life in one query: the ones to create and the ones to remove.
+    /// A separate query for each would mean two round trips to decide nothing is
+    /// happening, which is the usual case.
+    ///
+    pub async fn pending(&self, region: &str) -> Result<Vec<Pending>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT d.id,
+                        d.environment_id,
+                        d.engine::text AS engine,
+                        d.status::text AS status,
+                        d.name,
+                        d.database_name,
+                        d.role_name
+                 FROM datastores d
+                 JOIN environments e ON e.id = d.environment_id
+                 WHERE e.region = $1
+                   AND (
+                         (d.status IN ('requested', 'provisioning')
+                            AND d.deleted_at IS NULL)
+
+                         -- Retried, but only one kind of failure. A datastore that
+                         -- never reached `available` holds nothing, so another
+                         -- attempt can lose nothing — and the usual cause is the
+                         -- cluster being briefly unreachable, which should not need
+                         -- a person to notice and clear it.
+                         --
+                         -- One that was available and later failed is left alone.
+                         -- There is data behind it, and a retry would be this
+                         -- process guessing at what went wrong with a customer's
+                         -- database underneath it.
+                      OR (d.status = 'failed'
+                            AND d.available_at IS NULL
+                            AND d.deleted_at IS NULL)
+
+                      OR  d.status = 'deleting'
+                      OR  d.deleted_at IS NOT NULL
+                   )
+                 ORDER BY d.created_at",
+                &[&region],
+            )
+            .await
+            .context("reading datastores that need work")?;
+
+        Ok(rows
+            .iter()
+            .map(|row| Pending {
+                environment_id: row.get("environment_id"),
+                id: row.get("id"),
+                engine: row.get("engine"),
+                status: row.get("status"),
+                name: row.get("name"),
+                database_name: row.get("database_name"),
+                role_name: row.get("role_name"),
+                // Derived from the shared helper rather than read back, so a
+                // datastore can be provisioned for an environment the controller has
+                // not reconciled into a namespace yet.
+                namespace: ryokai_shared::naming::environment_namespace(row.get("environment_id")),
+            })
+            .collect())
+    }
+
+    /// Claims a datastore before doing anything slow to it.
+    ///
+    /// The status move is the claim. Only a row still `requested` is taken, so a
+    /// second steward — or this one, restarted mid-pass — finds nothing to do rather
+    /// than creating the same database twice.
+    pub async fn claim(&self, id: Uuid) -> Result<bool> {
+        let claimed = self
+            .client
+            .execute(
+                "UPDATE datastores
+                    SET status = 'provisioning', failure_reason = NULL, updated_at = now()
+                  WHERE id = $1 AND status IN ('requested', 'failed')",
+                &[&id],
+            )
+            .await
+            .context("claiming a datastore")?;
+
+        Ok(claimed == 1)
+    }
+
+    /// Records where a datastore landed and that it is ready to be connected to.
+    ///
+    /// Location and readiness in one statement, because the check constraint requires
+    /// them together: a datastore that says it is available must be able to say where
+    /// it is, or the controller would inject a connection string to nowhere.
+    pub async fn mark_available(
+        &self,
+        id: Uuid,
+        cluster: &str,
+        database: &str,
+        role: &str,
+    ) -> Result<()> {
+        self.client
+            .execute(
+                "UPDATE datastores
+                    SET status        = 'available',
+                        cluster_name  = $2,
+                        database_name = $3,
+                        role_name     = $4,
+                        -- Set once. A datastore that is restored, or that briefly
+                        -- fails and recovers, has not become available again: billing
+                        -- runs from the first time it could be reached.
+                        available_at  = coalesce(available_at, now()),
+                        failure_reason = NULL,
+                        updated_at    = now()
+                  WHERE id = $1",
+                &[&id, &cluster, &database, &role],
+            )
+            .await
+            .context("recording a datastore as available")?;
+
+        Ok(())
+    }
+
+    /// Records that provisioning stopped, and why.
+    ///
+    /// Nothing is cleaned up. A half-made database may hold the only copy of
+    /// something, and a steward that tidied up after itself would be a steward that
+    /// deletes data on a transient error.
+    pub async fn mark_failed(&self, id: Uuid, reason: &str) -> Result<()> {
+        // Truncated, because this is shown to a customer and a Postgres error with a
+        // full stack of context is not a sentence anybody acts on.
+        let reason: String = reason.chars().take(500).collect();
+
+        self.client
+            .execute(
+                "UPDATE datastores
+                    SET status = 'failed', failure_reason = $2, updated_at = now()
+                  WHERE id = $1",
+                &[&id, &reason],
+            )
+            .await
+            .context("recording a failed datastore")?;
+
+        Ok(())
+    }
+
+    /// Records a datastore as gone, once its database and role actually are.
+    ///
+    /// The steward cannot delete the row — it holds no DELETE on the table — and
+    /// that is deliberate: the row is the only record that whatever is still sitting
+    /// in object storage under this datastore's prefix belongs to somebody.
+    pub async fn mark_deleted(&self, id: Uuid) -> Result<()> {
+        self.client
+            .execute(
+                "UPDATE datastores
+                    SET status = 'deleting', updated_at = now(),
+                        cluster_name = '', database_name = '', role_name = ''
+                  WHERE id = $1",
+                &[&id],
+            )
+            .await
+            .context("recording a removed datastore")?;
+
+        Ok(())
+    }
+}
