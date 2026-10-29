@@ -106,9 +106,13 @@ jobs:
     env:
       DATABASE_URL_OWNER: postgresql://ryokai:ryokai@127.0.0.1:5432/ryokai
       DATABASE_URL: postgresql://ryokai_app:ryokai@127.0.0.1:5432/ryokai
+      RYOKAI_POSTMAN_DATABASE_URL: postgresql://ryokai_postman:ryokai@127.0.0.1:5432/ryokai
       REDIS_URL: redis://127.0.0.1:6379
       APP_ORIGIN: http://localhost:3000
       MAIL_TRANSPORT: log
+      # The sandbox payment provider. Signature verification is exercised with it, so
+      # the check that cannot be deferred is covered without an aggregator account.
+      PAYMENTS_SANDBOX_SECRET: ci-sandbox-secret
       TOKEN_SIGNING_KEY: dGVzdC1vbmx5LWtleS0zMi1ieXRlcy1sb25nLXh4eHg=
       # The GitHub routes are exercised without a real app: the webhook tests only
       # need a secret to sign with, and the key only needs to look like a PEM.

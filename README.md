@@ -17,18 +17,18 @@ Kubernetes for the runtime, on infrastructure operated locally.
 
 ## Where it is
 
-**Phases 1 to 6 of 11 are complete.** `GitHub → pick a repository → live URL` works
+**Phases 1 to 7 of 11 are complete.** `GitHub → pick a repository → live URL` works
 end to end: a commit becomes a digest-pinned image, the image becomes a revision, and
 the revision becomes a running container on a TLS URL — with a rollback that runs no
 build and an automatic one when a revision will not start. A developer can now watch
 that build live, tail the running application, and see why it is slow.
 
-Usage is now metered to the minute and priced in cedis, without charging anything —
-which is the point of doing it in that order: a pricing assumption corrected before
-the money moves costs an apology rather than a refund.
+Money moves. Usage is metered to the minute, settled into a prepaid wallet, and topped
+up from mobile money; a spending limit stops compute, a zero balance suspends without
+deleting anything, and the ledger is reconciled against every balance on a schedule.
 
-What is missing from here on is the money and the sleeping: the prepaid wallet, mobile
-money, spending limits, and scale-to-zero.
+What is missing from here on is the sleeping: scale-to-zero, managed datastores, and
+the operational work before a public launch.
 
 What works today:
 
@@ -50,10 +50,19 @@ What works today:
 | Alerts | A stalled worker, a backed-up build queue, releases not reaching readiness, and logs not reaching storage — evaluated by vmalert, each one verified by causing the failure it watches for |
 | Metering | One append-only row per minute per billable resource, from observed replica and build lifetimes. A restarted meter cannot double-count: the unique minute key is a constraint, and the database checks that amount equals quantity times rate |
 | Pricing | A generated price list in cedis, so the amount recorded on a tick and the figure shown to a customer come from one source. Amounts in micropesewas, because a nano minute costs 0.069 pesewas and integer pesewas would round every tick to zero |
-| Usage | Month to date, a projection from the current burn, and breakdowns by resource and by environment. No wallet, no charge — numbers only |
+| Usage | Month to date, a projection from the current burn, and breakdowns by resource and by environment |
+| Wallet | A prepaid balance whose authority is an append-only ledger, reconciled against it every pass and alerted on if the two ever disagree. Integer pesewas throughout, with sub-pesewa usage carried rather than rounded |
+| Payments | MTN MoMo, Telecel Cash, AT Money and card as channels of one aggregator. Signature-verified webhooks, idempotent on the provider's reference, with a designed pending state rather than optimistic credit |
+| Limits | A spending limit with the action the customer chose, a low-balance warning with a projection, and a zero-balance suspension that retains every byte |
+| Disclosure | What a deploy will cost before it runs, including the part that keeps charging while the application is asleep |
 
-Not there yet: the wallet and mobile money, spending limits, scale-to-zero, and
-managed databases. Four of the ten published rates — storage, managed databases,
+Not there yet: scale-to-zero, managed databases, and SMS delivery — the notification
+outbox records an SMS as unsent with a plain reason until a provider is configured,
+rather than quietly dropping it.
+
+A real top-up needs Paystack credentials. Without them the platform runs the sandbox
+provider, which signs and verifies exactly as the real one does, so the whole money
+path is exercised locally and in CI with no account. Four of the ten published rates — storage, managed databases,
 egress and always-warm — are priced but not yet counted, and the price list says so
 per line rather than leaving it to be inferred. There is also no internal dashboard — the operator-facing side
 of phase 5 is the alerts plus the metrics store's own query API, and a console for it
@@ -111,14 +120,15 @@ deploy/            Local compose file, and the cluster: k3d config, bootstrap, m
 docs/              Architecture and roadmap
 ```
 
-`workers/` holds five processes. `forge` turns a repository into an image, `releaser`
+`workers/` holds six processes. `forge` turns a repository into an image, `releaser`
 binds an image to an environment as a revision, and `conductor` reconciles the cluster
-towards the database; `relay` streams logs, and `meter` counts minutes. None is
-reachable from the web tier.
+towards the database; `relay` streams logs, `meter` counts minutes, and `treasury`
+moves money. None is reachable from the web tier.
 
 The split is deliberate rather than tidy. No single one of them can both build an
-image and put it into production, `relay` can write nothing at all, and `meter` cannot
-rewrite a usage record it has already written — each holds a database role narrow
+image and put it into production, `relay` can write nothing at all, `meter` cannot
+rewrite a usage record it has already written, and `treasury` can append to the ledger
+but never edit it — each holds a database role narrow
 enough to read in one sitting, and `db/tests` asserts the grants rather than trusting
 the migration that wrote them.
 

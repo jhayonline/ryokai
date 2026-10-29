@@ -310,6 +310,10 @@ The invariant: **balance equals the sum of the ledger.** A scheduled reconciliat
 
 `treasury` rolls accrued ticks into debits on a short cycle. The dashboard's live figure is **balance − accrued-not-yet-debited**, which is both honest and cheap to compute.
 
+Usage accrues in micropesewas and the ledger is in whole pesewas, so every settlement leaves a remainder. It is **carried on the wallet, not rounded**: a nano minute costs 0.069 pesewas, and rounding each settlement would move money on every pass in the same direction every time. Carrying means settling every minute and settling ten hours at once reach the same total. The carry and the settlement cursor are only ever read under the wallet's row lock — a stale carry is a wrong bill.
+
+Reconciliation **reports drift and does not correct it**. Rewriting a balance to match its ledger, or the reverse, destroys the evidence of which one was wrong. The alert on it is the one that should never fire.
+
 Before the wallet exists, the usage page shows month-to-date, a projection and a burn rate. The projection is the **current burn applied to the minutes left in the month**, not a straight-line extrapolation of the month so far: an environment created yesterday would otherwise project as though it had run since the first. The burn rate is reported as *unknown* rather than zero when no ticks exist in the recent window, because an account with nothing running and an account whose meter has stopped produce the same figure and are completely different situations.
 
 ### Limits and the zero-balance path
@@ -347,6 +351,16 @@ Non-negotiables:
 - **Idempotency on the provider reference**, with a unique index. Providers retry; a retried top-up must not credit twice.
 - **Webhooks are the source of truth, not the browser redirect.** Users close tabs.
 - **Decide the pending-top-up experience deliberately.** Mobile money confirmation can take tens of seconds, and the customer is often standing there because their environment is suspended. Either credit optimistically with a reversal path, or show a genuine pending state with progress. Pick one; do not let it emerge from timing.
+
+*Chosen: a genuine pending state.* Optimistic credit on a prepaid product is a hole — anyone willing to abandon a charge can spend money that never arrived, and the reversal path is exactly the code least likely to be exercised before it matters. The attempt is recorded before the provider is called, because a delivery can arrive before that call returns, and a confirmation for a payment nobody had written down would be filed as a payment for nothing.
+
+### As built
+
+The web tier verifies the signature and appends the delivery to `payment_events`; the treasury matches it to a top-up and credits. This is the same handoff `git_events` uses, for the same reason: the endpoint is public, and the role behind it cannot move money or read another workspace's rows. A free-money endpoint needs both a missing signature check **and** a role that can credit, and this design removes the second one independently of the first.
+
+Two guards stop a retried delivery crediting twice — the treasury checks the status, and a unique index on `top_up_id` makes a second credit impossible even under a race.
+
+`ON CONFLICT DO NOTHING` is deliberately **not** used on either webhook table. The clause reads the arbiter index, so Postgres requires SELECT, and granting that would let a bug in a request handler enumerate every customer's deliveries on the two endpoints most exposed to the internet. The insert is attempted and the unique violation is treated as the success it is.
 
 ---
 
