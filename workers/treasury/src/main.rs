@@ -137,7 +137,10 @@ async fn pass(store: &mut Store, gauges: &metrics::Metrics) -> Result<()> {
         // Warned before it stops, not after. The threshold is the customer's, and the
         // projection is what makes the warning actionable: "two days left" is a thing
         // somebody can act on, "low balance" is not.
-        if !exhausted {
+        //
+        // A workspace that has never spent anything is not running low — it has not
+        // started yet, and a low-balance warning as a welcome message is not a warning.
+        if !exhausted && spent > 0 {
             let burn = store.daily_burn(current.workspace_id).await?;
             let days = money::days_remaining(current.balance_pesewas, burn);
 
@@ -187,18 +190,15 @@ async fn pass(store: &mut Store, gauges: &metrics::Metrics) -> Result<()> {
             };
 
             let stopped = store.suspend(current.workspace_id, reason).await?;
+
+            // Only when something was actually stopped. A workspace that has just been
+            // created sits at a zero balance with nothing deployed, which is simply
+            // where everyone starts — telling them their compute has stopped before
+            // they have ever run any would be alarming and untrue, and it would be the
+            // first thing the platform ever said to them.
             if stopped > 0 {
                 worked.suspended += 1;
                 gauges.suspensions.add(1);
-                tracing::warn!(
-                    workspace = %current.workspace_id,
-                    reason,
-                    balance = current.balance_pesewas,
-                    "compute stopped; data retained"
-                );
-            }
-
-            if current.suspended_at.is_none() {
                 store.mark_suspended(current.id, true).await?;
                 store
                     .notify(
@@ -217,12 +217,19 @@ async fn pass(store: &mut Store, gauges: &metrics::Metrics) -> Result<()> {
                         }),
                     )
                     .await?;
-            }
 
-            if let Some(rule) = rule.as_ref().filter(|_| over_limit) {
-                if rule.triggered_at.is_none() {
-                    store.mark_limit_triggered(rule.id).await?;
-                    worked.limits_applied += 1;
+                tracing::warn!(
+                    workspace = %current.workspace_id,
+                    reason,
+                    balance = current.balance_pesewas,
+                    "compute stopped; data retained"
+                );
+
+                if let Some(rule) = rule.as_ref().filter(|_| over_limit) {
+                    if rule.triggered_at.is_none() {
+                        store.mark_limit_triggered(rule.id).await?;
+                        worked.limits_applied += 1;
+                    }
                 }
             }
 
