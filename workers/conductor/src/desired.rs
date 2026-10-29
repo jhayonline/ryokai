@@ -73,12 +73,6 @@ impl Environment {
         self.processes.iter().find(|p| p.process_type == "web")
     }
 
-    /// Whether this environment's web process is left to sleep.
-    ///
-    /// When it is, KEDA owns the replica count and the controller must not set one:
-    /// the add-on creates an autoscaler against this Deployment, and a controller
-    /// that kept writing `replicas: 1` on every pass would spend all day undoing it.
-    #[must_use]
     /// The canonical name, when the customer has chosen one.
     #[must_use]
     pub fn canonical_hostname(&self) -> Option<&str> {
@@ -118,6 +112,12 @@ impl Environment {
         }
     }
 
+    /// Whether this environment's web process is left to sleep.
+    ///
+    /// When it is, KEDA owns the replica count and the controller must not set one:
+    /// the add-on creates an autoscaler against this Deployment, and a controller
+    /// that kept writing `replicas: 1` on every pass would spend all day undoing it.
+    #[must_use]
     pub fn web_sleeps(&self) -> bool {
         !self.suspended
             && self.sleep_eligible
