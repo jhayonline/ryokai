@@ -127,7 +127,8 @@ impl Store {
             .client
             .query(
                 "SELECT id, event_name, repository_id, installation_id, full_name,
-                        branch, commit_sha, commit_message
+                        branch, commit_sha, commit_message,
+                        pull_request_number, action, from_fork
                  FROM git_events
                  WHERE processed_at IS NULL
                  ORDER BY received_at
@@ -146,6 +147,27 @@ impl Store {
             let commit: String = event.get("commit_sha");
             let message: String = event.get("commit_message");
             let event_name: String = event.get("event_name");
+
+            if event_name == "pull_request" {
+                let outcome = self
+                    .handle_pull_request(
+                        &repository_id,
+                        event.get("pull_request_number"),
+                        event.get::<_, String>("action").as_str(),
+                        event.get("from_fork"),
+                        &branch,
+                        &commit,
+                        &message,
+                    )
+                    .await?;
+
+                if outcome == "queued" {
+                    queued += 1;
+                }
+
+                self.finish_event(event_id, outcome).await?;
+                continue;
+            }
 
             if event_name != "push" || branch.is_empty() {
                 self.finish_event(event_id, "ignored").await?;
@@ -192,6 +214,136 @@ impl Store {
         }
 
         Ok(queued)
+    }
+
+    /// Creates, redeploys or tears down a preview environment.
+    ///
+    /// All of it here rather than in the API for the reason pushes are here: matching
+    /// a pull request to a project is a read across every workspace, and the
+    /// application's role must never be able to do that.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one webhook event's fields; a struct for a single call site would \
+                  be indirection without a reader"
+    )]
+    async fn handle_pull_request(
+        &self,
+        repository_id: &str,
+        number: Option<i32>,
+        action: &str,
+        from_fork: bool,
+        branch: &str,
+        commit: &str,
+        title: &str,
+    ) -> Result<&'static str> {
+        let Some(number) = number else {
+            return Ok("ignored");
+        };
+
+        if action == "closed" {
+            // Soft-deleted, which is what the controller watches for: the namespace
+            // and everything in it goes on the next reconcile. Merged or abandoned
+            // makes no difference — a merged branch's code is on the main branch now,
+            // and an abandoned one's was never wanted.
+            let removed = self
+                .client
+                .execute(
+                    "UPDATE environments e
+                        SET deleted_at = now(), updated_at = now()
+                      FROM projects p
+                      JOIN git_sources gs ON gs.project_id = p.id
+                     WHERE p.id = e.project_id
+                       AND gs.repository_id = $1
+                       AND e.kind = 'preview'
+                       AND e.source_pull_request = $2
+                       AND e.deleted_at IS NULL",
+                    &[&repository_id, &number],
+                )
+                .await
+                .context("removing a preview environment")?;
+
+            return Ok(if removed > 0 {
+                "torn_down"
+            } else {
+                "no_environment"
+            });
+        }
+
+        if from_fork {
+            // Refused, and recorded as refused rather than ignored, because somebody
+            // will ask why their contributor's pull request has no preview. Building
+            // a fork's branch runs code written outside the workspace with the
+            // workspace's own secrets attached.
+            return Ok("fork_refused");
+        }
+
+        // Created from the project's production environment: same region, same root
+        // directory, same runtime profile by way of the revision the deployment will
+        // build. A preview that differed from production in some invisible way would
+        // be a preview of something nobody is going to ship.
+        //
+        // `ON CONFLICT DO NOTHING` is avoided here for the usual reason — it reads
+        // the arbiter index — and is unnecessary anyway: the unique index makes a
+        // second insert fail, and the select's NOT EXISTS makes it not happen.
+        let name = format!("pr-{number}");
+
+        self.client
+            .execute(
+                "INSERT INTO environments
+                     (project_id, workspace_id, name, kind, branch, root_directory,
+                      region, source_pull_request)
+                 SELECT e.project_id, e.workspace_id, $3, 'preview', $4,
+                        e.root_directory, e.region, $2
+                 FROM environments e
+                 JOIN projects    p  ON p.id = e.project_id
+                 JOIN git_sources gs ON gs.project_id = p.id
+                 WHERE gs.repository_id = $1
+                   AND e.kind = 'production'
+                   AND e.deleted_at IS NULL
+                   AND p.deleted_at IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM environments existing
+                       WHERE existing.project_id = e.project_id
+                         AND existing.kind = 'preview'
+                         AND existing.source_pull_request = $2
+                         AND existing.deleted_at IS NULL
+                   )",
+                &[&repository_id, &number, &name, &branch],
+            )
+            .await
+            .context("creating a preview environment")?;
+
+        // Queued separately from the insert, because a `synchronize` on an existing
+        // preview creates nothing and still has to deploy.
+        let created = self
+            .client
+            .execute(
+                "INSERT INTO deployments
+                     (workspace_id, environment_id, trigger, source_branch,
+                      source_commit, source_message, root_directory)
+                 SELECT e.workspace_id, e.id, 'push', e.branch, $3, $4, e.root_directory
+                 FROM environments e
+                 JOIN projects    p  ON p.id = e.project_id
+                 JOIN git_sources gs ON gs.project_id = p.id
+                 WHERE gs.repository_id = $1
+                   AND e.kind = 'preview'
+                   AND e.source_pull_request = $2
+                   AND e.deleted_at IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM deployments d
+                       WHERE d.environment_id = e.id
+                         AND d.status IN ('queued', 'detecting', 'building', 'publishing')
+                   )",
+                &[&repository_id, &number, &commit, &title],
+            )
+            .await
+            .context("queueing a preview deployment")?;
+
+        Ok(if created > 0 {
+            "queued"
+        } else {
+            "no_environment"
+        })
     }
 
     async fn finish_event(&self, event_id: Uuid, outcome: &str) -> Result<()> {
