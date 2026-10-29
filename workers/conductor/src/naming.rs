@@ -20,12 +20,11 @@ const DIGEST: usize = 6;
 
 /// The namespace an environment's objects live in.
 ///
-/// Derived from the id rather than the name, so renaming an environment is not a
-/// migration of every object inside it.
-#[must_use]
-pub fn namespace(environment_id: Uuid) -> String {
-    format!("ryokai-env-{environment_id}")
-}
+/// Re-exported from `ryokai-shared` rather than derived here. The steward writes into
+/// this namespace too, and a format string in both places is one that drifts — the
+/// failure being a network policy admitting a namespace nobody runs in, which is
+/// accepted by the API server and simply does not work.
+pub use ryokai_shared::naming::environment_namespace as namespace;
 
 /// The hostname an environment is served on.
 ///
