@@ -30,14 +30,30 @@ stringData:
   accessKeyId: ryokai-dev
   secretAccessKey: ryokai-dev-secret
   bucket: ryokai-logs
+  # Backups live in their own bucket, reachable by their own identity. A credential
+  # that writes database backups has no business in a log shipper's configuration, and
+  # the one that reads backups to restore them has no business anywhere near one.
+  backupBucket: ryokai-backups
   # Named for where this will actually run, so a stored object's metadata says Accra
   # rather than a default inherited from somewhere else.
   region: accra
 
-  # Two identities, because they are not the same job. The collector may write log
-  # objects into one bucket and do nothing else; the operator identity can create
-  # buckets and read them back. A collector that could create buckets would be a
-  # collector whose stolen credentials could create buckets.
+  # Three identities, because they are not the same job. The collector may write log
+  # objects into one bucket and do nothing else; the backup identity may read and
+  # write backups and nothing else; the operator identity can create buckets and read
+  # them back. A collector that could create buckets would be a collector whose stolen
+  # credentials could create buckets.
+  #
+  # The backup identity carries an unscoped `List` as well as its bucket-scoped one.
+  # Barman confirms the destination exists before it archives anything and needs
+  # ListBuckets to do it — denied, it concludes the bucket is absent, tries to create
+  # one, and fails with AccessDenied, which leaves archiving switched off for a
+  # reason that points at the wrong permission entirely. The concession is that this
+  # credential can see that `ryokai-logs` exists; it still cannot read a byte of it,
+  # because Read and Write are named per bucket and only one bucket is named.
+  #
+  # The block below is JSON, not YAML, so it carries no comments of its own. A `//`
+  # inside it is a parse error that crash-loops the whole object store.
   s3.json: |
     {
       "identities": [
@@ -50,6 +66,19 @@ stringData:
             "Write:ryokai-logs",
             "List:ryokai-logs",
             "Tagging:ryokai-logs"
+          ]
+        },
+        {
+          "name": "ryokai-backup",
+          "credentials": [
+            { "accessKey": "ryokai-backup", "secretKey": "ryokai-backup-secret" }
+          ],
+          "actions": [
+            "Read:ryokai-backups",
+            "Write:ryokai-backups",
+            "List:ryokai-backups",
+            "Tagging:ryokai-backups",
+            "List"
           ]
         },
         {
@@ -234,6 +263,11 @@ spec:
                 secretKeyRef:
                   name: object-storage
                   key: bucket
+            - name: BACKUP_BUCKET
+              valueFrom:
+                secretKeyRef:
+                  name: object-storage
+                  key: backupBucket
           command: ["/bin/sh", "-ec"]
           args:
             - |
@@ -247,19 +281,25 @@ spec:
 
               # Idempotent: the Job is re-applied on every bootstrap, and creating a
               # bucket that exists is not a failure worth stopping for.
-              echo "s3.bucket.create -name $BUCKET" \
-                | weed shell -master="$master" 2>&1 || true
+              for bucket in "$BUCKET" "$BACKUP_BUCKET"; do
+                echo "s3.bucket.create -name $bucket" \
+                  | weed shell -master="$master" 2>&1 || true
+              done
 
-              # The create is tolerated, the result is not. If the bucket is not
-              # listed, the collector has nowhere to write and the bootstrap should
-              # fail here rather than look healthy and lose every log line.
-              if echo "s3.bucket.list" | weed shell -master="$master" \
-                  | grep -q "^  $BUCKET\b"; then
-                echo "bucket ready: $BUCKET"
-              else
-                echo "bucket missing after create: $BUCKET" >&2
-                exit 1
-              fi
+              # The creates are tolerated, the result is not. A missing log bucket
+              # loses every log line; a missing backup bucket means WAL archiving
+              # fails silently and the first anyone hears of it is a restore that
+              # cannot be done. Both should stop the bootstrap here.
+              listed=$(echo "s3.bucket.list" | weed shell -master="$master")
+
+              for bucket in "$BUCKET" "$BACKUP_BUCKET"; do
+                if echo "$listed" | grep -q "^  $bucket\b"; then
+                  echo "bucket ready: $bucket"
+                else
+                  echo "bucket missing after create: $bucket" >&2
+                  exit 1
+                fi
+              done
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
