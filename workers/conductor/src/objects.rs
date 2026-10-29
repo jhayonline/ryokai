@@ -421,6 +421,26 @@ pub fn deployment(env: &Environment, process: &Process) -> Deployment {
         ..Probe::default()
     };
 
+    // The same question, asked far more often, and only until it is first answered.
+    //
+    // This is where a cold start's seconds were going. A sleeping application's pod
+    // was scheduled instantly and had its container running inside a second, then sat
+    // there for six more: the readiness probe's first attempt at two seconds came a
+    // fraction too early, and the next one was five seconds behind it. Seven seconds
+    // measured, six of them spent waiting for a probe rather than for anything to
+    // start. The image was already on the node — the pull was never the cost.
+    //
+    // A startup probe takes over that window. Once it succeeds the readiness probe
+    // resumes at its ordinary cadence, so the cost of asking every second is paid
+    // only while somebody is waiting. Thirty failures allows a slow runtime half a
+    // minute to come up, which is longer than the old probe would have allowed.
+    let startup = Probe {
+        period_seconds: Some(1),
+        initial_delay_seconds: Some(0),
+        failure_threshold: Some(30),
+        ..probe.clone()
+    };
+
     let container = Container {
         name: process.process_type.clone(),
         image: Some(env.image_ref.clone()),
@@ -452,6 +472,7 @@ pub fn deployment(env: &Environment, process: &Process) -> Deployment {
         // probe against one would kill it for failing to answer a question it was
         // never given.
         readiness_probe: (process.process_type == "web").then(|| probe.clone()),
+        startup_probe: (process.process_type == "web").then(|| startup.clone()),
         liveness_probe: None,
         security_context: Some(SecurityContext {
             allow_privilege_escalation: Some(false),
