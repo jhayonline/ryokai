@@ -100,6 +100,30 @@ datastores() {
   $K -n ryokai-system wait --for=condition=Ready cluster/ryokai-platform --timeout=10m
 }
 
+# The shared cluster customers' databases live on.
+#
+# Separate from `datastores` because it depends on object storage: the cluster
+# archives WAL from the moment it starts, and bringing it up before the bucket exists
+# means a cluster whose archiving has been failing since birth — which looks healthy
+# until the first restore.
+tenancy() {
+  echo "==> the bucket backups go to"
+
+  # The same store and the same Job as `logs` uses: one Job creates both buckets, and
+  # this target has to be runnable on its own.
+  object_storage
+
+  echo "==> the shared tenant PostgreSQL"
+  $K apply -f "$ROOT/deploy/cluster/manifests/80-tenant-postgres.yaml"
+  $K -n ryokai-data wait --for=condition=Ready cluster/tenant-shared --timeout=10m
+
+  # Asserted rather than assumed. A cluster reports itself ready whether or not its
+  # archiver has ever succeeded, and an archive that has never worked is a restore
+  # that cannot be done — discovered, otherwise, on the worst day somebody has had.
+  echo "==> WAL is actually reaching the bucket"
+  $K -n ryokai-data wait --for=condition=ContinuousArchiving cluster/tenant-shared --timeout=5m
+}
+
 metrics() {
   echo "==> traefik metrics"
   $K apply -f "$ROOT/deploy/cluster/manifests/60-traefik-metrics.yaml"
@@ -179,23 +203,6 @@ sleeping() {
   $K label namespace keda ryokai.dev/role=sleeper --overwrite
 }
 
-logs() {
-  echo "==> object storage"
-  object_storage
-
-  echo "==> log collector"
-
-  # The collector's egress names the API server exactly rather than allowing the
-  # internet, and the address is this cluster's rather than a property of the
-  # platform — so it is resolved here, the same way the worker address is above.
-  local apiserver
-  apiserver="$($K get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}')"
-  echo "    api server at ${apiserver}"
-
-  sed "s|APISERVER_IP|${apiserver}|g" \
-    "$ROOT/deploy/cluster/manifests/71-logs.yaml" | $K apply -f -
-
-  # The config is a ConfigMap, and a running collector does not re-read it. Restarted
 # Object storage, and the buckets in it.
 #
 # The order here is the whole function. SeaweedFS reads its identities once, at
@@ -222,6 +229,23 @@ object_storage() {
   $K -n ryokai-system wait --for=condition=complete job/object-storage-bucket --timeout=5m
 }
 
+logs() {
+  echo "==> object storage"
+  object_storage
+
+  echo "==> log collector"
+
+  # The collector's egress names the API server exactly rather than allowing the
+  # internet, and the address is this cluster's rather than a property of the
+  # platform — so it is resolved here, the same way the worker address is above.
+  local apiserver
+  apiserver="$($K get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}')"
+  echo "    api server at ${apiserver}"
+
+  sed "s|APISERVER_IP|${apiserver}|g" \
+    "$ROOT/deploy/cluster/manifests/71-logs.yaml" | $K apply -f -
+
+  # The config is a ConfigMap, and a running collector does not re-read it. Restarted
   # unconditionally so re-running this target actually applies what was just changed.
   $K -n ryokai-logs rollout restart daemonset/log-collector
   $K -n ryokai-logs rollout status daemonset/log-collector --timeout=5m
@@ -231,6 +255,7 @@ case "${1:-all}" in
   cilium) cilium ;;
   certs) certs ;;
   datastores) datastores ;;
+  tenancy) tenancy ;;
   metrics) metrics ;;
   sleeping) sleeping ;;
   logs) logs ;;
@@ -241,9 +266,13 @@ case "${1:-all}" in
     metrics
     sleeping
     logs
+    # After logs: the tenant cluster archives to the same object store, and bringing
+    # it up before the bucket exists is a cluster whose WAL archiving has failed since
+    # birth.
+    tenancy
     ;;
   *)
-    echo "usage: bootstrap.sh [all|cilium|certs|datastores|metrics|sleeping|logs]" >&2
+    echo "usage: bootstrap.sh [all|cilium|certs|datastores|tenancy|metrics|sleeping|logs]" >&2
     exit 1
     ;;
 esac

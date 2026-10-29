@@ -1,0 +1,268 @@
+# The shared PostgreSQL customers' databases live on.
+#
+# Shared rather than one cluster per environment, because the economics of a Postgres
+# pod per environment do not work at this scale: a nano application paying GHS 30 a
+# month cannot carry a dedicated database pod's memory. Dedicated clusters are a paid
+# upgrade handled by the same operator, so moving between them is a migration rather
+# than a rebuild.
+#
+# It lives in its own namespace rather than alongside the platform's own database.
+# They hold different things and fail differently: `ryokai-system` holding the
+# platform's Postgres means losing it loses the control plane, and this namespace
+# holding customer data means losing it loses customers' data. Keeping them apart
+# means a blast radius, a backup schedule and a network policy that can each be
+# reasoned about on its own.
+#
+# Nothing here is reachable from a tenant namespace by default. The steward writes one
+# NetworkPolicy per datastore, admitting exactly the environment that owns it.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ryokai-data
+  labels:
+    # Tenant data, not platform infrastructure. The label is what the policies below
+    # and the backup schedule select on.
+    ryokai.dev/role: tenant-data
+    # Restricted, like a tenant namespace: the database pods run as non-root with no
+    # capabilities, and admitting anything less here would be admitting it next to
+    # every customer's data.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+
+---
+# Where backups go, and the identity that may write them.
+#
+# A third identity rather than reusing the log collector's: a credential that can
+# write backups should not also be able to write logs, and the one that reads backups
+# to restore them should not be loose in a log shipper's configuration. The two share
+# an object store and nothing else.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: backup-storage
+  namespace: ryokai-data
+type: Opaque
+stringData:
+  # Development credentials, committed deliberately, exactly as the log store's are:
+  # this store is reachable only from inside the cluster and a bootstrap that invented
+  # a password would be a bootstrap nobody could run twice. Real capacity reads these
+  # from the secret store and the manifest does not change.
+  ACCESS_KEY_ID: ryokai-backup
+  ACCESS_SECRET_KEY: ryokai-backup-secret
+
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: tenant-shared
+  namespace: ryokai-data
+spec:
+  instances: 1
+
+  bootstrap:
+    initdb:
+      # A database nobody uses. Every customer database is created afterwards, by the
+      # steward, with an owner that has rights to nothing else — so there is no shared
+      # database for two customers to meet inside.
+      database: tenancy
+      owner: tenancy
+
+  storage:
+    size: 4Gi
+
+  # Tenant data on the tenant pool. The control-plane node is where the API server and
+  # the platform's own database live, and a customer's runaway query must not be able
+  # to starve either.
+  affinity:
+    nodeSelector:
+      ryokai.dev/pool: tenant
+
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+
+  postgresql:
+    parameters:
+      max_connections: "200"
+      shared_buffers: "256MB"
+
+      # Every statement over a second, with the database and role that ran it. On a
+      # shared cluster this is how one customer's table scan is identified as theirs
+      # rather than as the cluster being slow.
+      log_min_duration_statement: "1000"
+
+  # Continuous WAL archiving. This is what makes recovery to a point in time possible
+  # at all: nightly base backups alone would mean losing up to a day, and a customer
+  # who dropped a table at four in the afternoon would be told to accept yesterday.
+  backup:
+    barmanObjectStore:
+      destinationPath: s3://ryokai-backups/tenant-shared
+      endpointURL: http://object-storage.ryokai-system.svc.cluster.local:8333
+      s3Credentials:
+        accessKeyId:
+          name: backup-storage
+          key: ACCESS_KEY_ID
+        secretAccessKey:
+          name: backup-storage
+          key: ACCESS_SECRET_KEY
+      wal:
+        compression: gzip
+      data:
+        compression: gzip
+    # Longer than any tier's retention, because this is the operator's own pruning and
+    # the platform's retention is enforced against the backup records it keeps. Two
+    # mechanisms deleting the same objects on different schedules is how a restore
+    # point disappears a week before the dashboard stops offering it.
+    retentionPolicy: 40d
+
+---
+# The nightly base backup.
+#
+# Scheduled rather than intended. The WAL archive makes recovery possible; a base
+# backup is what keeps the replay from starting at the beginning of time, and a
+# cluster whose oldest base backup is six weeks old has a recovery measured in hours.
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: tenant-shared-nightly
+  namespace: ryokai-data
+spec:
+  # 01:30, in the cluster's timezone. Chosen for Accra's quiet hours rather than for a
+  # round number in UTC.
+  schedule: "0 30 1 * * *"
+  backupOwnerReference: self
+  cluster:
+    name: tenant-shared
+
+---
+# Nothing reaches a customer's database unless something said it could.
+#
+# Default-deny ingress for the whole namespace. The steward adds one policy per
+# datastore admitting that datastore's own environment, so a tenant namespace with no
+# datastore has no path here at all — and one with a datastore has a path to the
+# cluster, not to another customer's database. Credentials are the second lock; this
+# is the first, and the one that still holds when a password leaks.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: ryokai-data
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+
+---
+# What the database pods themselves may reach.
+#
+# Egress is restricted too, which matters more here than almost anywhere: a Postgres
+# instance holding every customer's data is the single most valuable thing in the
+# cluster to turn into an outbound connection. It needs DNS, the object store it
+# archives WAL to, the other instances of its own cluster, and the Kubernetes API.
+#
+# That last one is not an exception grudgingly made. CloudNativePG runs its instance
+# manager inside the database pod — it reads the Cluster resource to learn what it is
+# supposed to be and writes back what it observes — so a Postgres pod that cannot
+# reach the API server never finishes bootstrapping. Denying it produced an initdb Job
+# in a connect-timeout loop and a cluster stuck on "Setting up primary", which reads
+# as a broken operator rather than as a policy doing its job.
+#
+# The API server itself is granted by the Cilium policy below rather than here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tenant-data-egress
+  namespace: ryokai-data
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+    # The object store, for WAL archiving and base backups.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ryokai-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: object-storage
+      ports:
+        - protocol: TCP
+          port: 8333
+
+    # Replication and failover between instances of the same cluster.
+    - to:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 5432
+
+---
+# The API server, for the instance manager living inside each database pod.
+#
+# A Cilium policy rather than a line above, for the reason the log collector's own
+# rule records: Cilium gives the API server a reserved identity, and an `ipBlock`
+# naming its service address does not select it. The rule is accepted, enforces
+# nothing, and the pod sits in a connect-timeout loop. `toEntities` is the only thing
+# that matches, and it follows the API server wherever it moves.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: tenant-data-apiserver
+  namespace: ryokai-data
+spec:
+  endpointSelector: {}
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+
+---
+# The operator reaches in.
+#
+# CloudNativePG connects to each instance to manage it — bootstrap, switchover, backup
+# coordination — so a default-deny namespace needs this or the cluster never becomes
+# ready. Narrow to the operator's own namespace rather than opened to the platform.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-operator
+  namespace: ryokai-data
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+    # Instances of the same cluster, to each other, for replication.
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 5432
