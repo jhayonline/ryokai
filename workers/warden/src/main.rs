@@ -26,6 +26,15 @@ use tokio::signal::unix::{SignalKind, signal};
 /// How many days of wakes the published numbers are computed over.
 const LATENCY_WINDOW_DAYS: i32 = 7;
 
+/// How long a started pod may take to answer before the wake is written off.
+///
+/// Measured from the pod's own birth rather than from the start of the sleep: a
+/// fortnight asleep says nothing about how long this wake is taking. Generous,
+/// because a cold image pull on a small node plus a runtime boot is not fast. Past
+/// this the pod is not waking, it is broken, and leaving the window open would mean
+/// the next genuine wake had nowhere to be recorded.
+const WAKE_TIMEOUT_SECONDS: i64 = 180;
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -113,8 +122,25 @@ async fn pass(store: &mut Store, gauges: &metrics::Metrics, region: &str) -> Res
                 sleeping += 1;
             }
 
-            // A replica is back and a window is open: the wake is over.
+            // A replica is back and a window is open. The wake is not over when a pod
+            // exists, though: it is over when the pod can answer. Closing on the first
+            // sighting recorded a cold start of 0ms for something a visitor had just
+            // waited seven seconds through.
             (false, Some(window)) => {
+                let answering = watched.ready_replicas > 0;
+
+                let stuck = match watched.newest_replica_started {
+                    Some(born) => (chrono::Utc::now() - born).num_seconds() > WAKE_TIMEOUT_SECONDS,
+                    // Nothing to measure from, so waiting would not produce a number.
+                    None => true,
+                };
+
+                if !answering && !stuck {
+                    // Started, not yet serving. The window stays open, because the
+                    // part still to come is the part the visitor is still waiting on.
+                    continue;
+                }
+
                 let trigger = if watched.deploying {
                     "deploy"
                 } else {
@@ -132,9 +158,10 @@ async fn pass(store: &mut Store, gauges: &metrics::Metrics, region: &str) -> Res
                         "awake"
                     ),
                     None => {
-                        // The pod came back but never answered its probe. Counted
-                        // rather than recorded as a fast wake, because a wake nobody
-                        // could use is the opposite of a good number.
+                        // Given up on: the pod came back and never answered its probe.
+                        // Counted rather than recorded as a fast wake, because a wake
+                        // nobody could use is the opposite of a good number, and these
+                        // figures get published.
                         gauges.unmeasured_wakes.add(1);
                         tracing::warn!(
                             environment = %watched.environment_id,

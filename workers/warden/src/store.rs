@@ -25,7 +25,13 @@ pub struct Watched {
     pub idle_threshold_seconds: i32,
     /// Replicas currently running for the active revision.
     pub live_replicas: i64,
-    /// The open sleep, if it is asleep right now.
+    /// How many of those have passed a readiness probe.
+    ///
+    /// The wake is not over when a pod exists; it is over when the pod can answer.
+    /// Closing on the first sighting measured a cold start of zero for something a
+    /// visitor waited seven seconds for.
+    pub ready_replicas: i64,
+    /// The open sleep, if there is one.
     pub open_window: Option<Uuid>,
     /// When the most recent replica started, for measuring a wake.
     pub newest_replica_started: Option<DateTime<Utc>>,
@@ -69,6 +75,11 @@ impl Store {
                           WHERE r.environment_id = e.id
                             AND r.revision_id = e.active_revision_id
                             AND r.stopped_at IS NULL) AS live_replicas,
+                        (SELECT count(*) FROM replicas r
+                          WHERE r.environment_id = e.id
+                            AND r.revision_id = e.active_revision_id
+                            AND r.stopped_at IS NULL
+                            AND r.ready_at IS NOT NULL) AS ready_replicas,
                         (SELECT w.id FROM sleep_windows w
                           WHERE w.environment_id = e.id AND w.woke_at IS NULL
                           LIMIT 1) AS open_window,
@@ -117,6 +128,7 @@ impl Store {
                         row.get("idle_threshold_seconds"),
                     ),
                     live_replicas: row.get("live_replicas"),
+                    ready_replicas: row.get("ready_replicas"),
                     open_window: row.get("open_window"),
                     newest_replica_started: row.get("newest_started"),
                     newest_replica_ready: row.get("newest_ready"),
@@ -131,6 +143,10 @@ impl Store {
     /// One transaction, because an environment shown as sleeping with no open window
     /// is a wake nobody can measure, and a window with no sleeping environment is a
     /// record of something that did not happen.
+    ///
+    /// Safe to call on every pass while it stays asleep. The insert is conditional
+    /// and the status is asserted each time: the warden owns the sleeping state, and
+    /// owning it means keeping it true rather than setting it once and hoping.
     pub async fn record_sleep(&mut self, watched: &Watched) -> Result<()> {
         let tx = self
             .client
@@ -143,10 +159,6 @@ impl Store {
              VALUES ($1, $2, now())
              ON CONFLICT DO NOTHING",
             &[&watched.workspace_id, &watched.environment_id],
-    ///
-    /// Safe to call on every pass while it stays asleep. The insert is conditional
-    /// and the status is asserted each time: the warden owns the sleeping state, and
-    /// owning it means keeping it true rather than setting it once and hoping.
         )
         .await
         .context("opening a sleep window")?;
