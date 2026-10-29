@@ -14,6 +14,7 @@ Kubernetes for the runtime, on infrastructure operated locally.
   isolation, scale-to-zero, billing, where it runs, security.
 - [docs/ROADMAP.md](./docs/ROADMAP.md) — the phased build order.
 - [db/SCHEMA.md](./db/SCHEMA.md) — generated column reference for every table.
+- [docs/PAYMENTS.md](./docs/PAYMENTS.md) — turning Paystack on, and how money moves.
 
 ## Where it is
 
@@ -52,7 +53,7 @@ What works today:
 | Pricing | A generated price list in cedis, so the amount recorded on a tick and the figure shown to a customer come from one source. Amounts in micropesewas, because a nano minute costs 0.069 pesewas and integer pesewas would round every tick to zero |
 | Usage | Month to date, a projection from the current burn, and breakdowns by resource and by environment |
 | Wallet | A prepaid balance whose authority is an append-only ledger, reconciled against it every pass and alerted on if the two ever disagree. Integer pesewas throughout, with sub-pesewa usage carried rather than rounded |
-| Payments | MTN MoMo, Telecel Cash, AT Money and card as channels of one aggregator. Signature-verified webhooks, idempotent on the provider's reference, with a designed pending state rather than optimistic credit |
+| Payments | MTN MoMo, Telecel Cash, AT Money, card and bank transfer as channels of one aggregator, with the provider declaring which it can actually settle. Signature-verified webhooks, idempotent on the provider's reference, with a designed pending state rather than optimistic credit |
 | Limits | A spending limit with the action the customer chose, a low-balance warning with a projection, and a zero-balance suspension that retains every byte |
 | Disclosure | What a deploy will cost before it runs, including the part that keeps charging while the application is asleep |
 
