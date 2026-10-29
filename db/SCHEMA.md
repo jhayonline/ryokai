@@ -235,6 +235,27 @@ Something usage is counted against. Every rate in the price list prices exactly 
 | `build_minutes` | A build Job running, per minute. Not attributable to a sleeping environment because a build is not an environment. |
 | `reserved_capacity` | An always-warm replica floor, held whether or not a request arrives. Charged always, which is what the customer is buying. |
 
+### `verification_status`
+
+Whether a customer has proved they own a hostname. Proof comes before the platform will serve the name at all — otherwise one customer could claim a hostname another is already using and have it activate the moment DNS pointed here.
+
+| Value | Meaning |
+| --- | --- |
+| `pending` | The record has not been seen yet. The usual state for the first few minutes, and for as long as a registrar takes. |
+| `verified` | The TXT record was found and matched. |
+| `failed` | Looked for long enough to stop looking. The reason is recorded and the customer can ask again. |
+
+### `certificate_status`
+
+Where a hostname's certificate has got to. Separate from verification because the two fail for different reasons and a customer needs to know which: a missing TXT record is their registrar, a stalled certificate is ours.
+
+| Value | Meaning |
+| --- | --- |
+| `none` | Not asked for yet. A hostname gets a certificate once it is verified, not before. |
+| `issuing` | Asked for. The authority still has to reach the name over HTTP, so this waits on the customer's own DNS as well. |
+| `issued` | Served over HTTPS. |
+| `failed` | The authority refused or could not reach the name. |
+
 ### `datastore_engine`
 
 What a managed datastore actually runs. Two, deliberately: one relational store and one cache covers what a web application needs, and every engine added is an operator to patch, a backup path to test and a restore drill to run.
@@ -496,6 +517,27 @@ One process within a runtime profile. A separate table rather than JSON because 
 | `replica_floor` | `integer` | no | Lowest replica count. Zero means the process may sleep. |
 | `replica_ceiling` | `integer` | no | Highest replica count autoscaling may reach. |
 | `created_at` | `timestamptz` | no | — |
+
+### `hostnames`
+
+A customer's own domain, claimed for one environment. Its own table rather than a column on the environment because an environment can serve several — an apex and its `www`, at least — and because each carries its own proof and its own certificate, which succeed and fail independently.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `environment_id` | `uuid` | no | — |
+| `hostname` | `text` | no | Lowercased, no trailing dot. Globally unique among live claims: two environments cannot serve the same name, and the first to prove ownership keeps it. |
+| `verification_token` | `text` | no | The value the customer puts in a TXT record at `_ryokai-challenge`. Generated once and never regenerated, so a customer who adds the record slowly does not find it has changed under them. |
+| `verification` | `verification_status` | no | — |
+| `certificate` | `certificate_status` | no | — |
+| `primary` | `boolean` | no | Whether the application should treat this as its canonical name. One per environment; the others redirect to it. |
+| `verified_at` | `timestamptz` | yes | — |
+| `last_checked_at` | `timestamptz` | yes | When the platform last looked for the record. Shown to the customer, because 'checked four minutes ago' is the difference between waiting and wondering. |
+| `failure_reason` | `text` | yes | Why verification or issuance stopped, in words that say whose problem it is. |
+| `created_at` | `timestamptz` | no | — |
+| `updated_at` | `timestamptz` | no | — |
+| `deleted_at` | `timestamptz` | yes | Set when soft-deleted; excluded from every default query. |
 
 ### `datastores`
 

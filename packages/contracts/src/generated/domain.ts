@@ -212,6 +212,27 @@ export type BillableResource = (typeof BILLABLE_RESOURCE)[number];
  */
 export const BILLABLE_RESOURCE_DOC = BILLABLE_RESOURCE;
 
+// Whether a customer has proved they own a hostname. Proof comes before the platform will serve the name at all — otherwise one customer could claim a hostname another is already using and have it activate the moment DNS pointed here.
+export const VERIFICATION_STATUS = ["pending", "verified", "failed"] as const;
+export type VerificationStatus = (typeof VERIFICATION_STATUS)[number];
+/**
+ * - `pending` — The record has not been seen yet. The usual state for the first few minutes, and for as long as a registrar takes.
+ * - `verified` — The TXT record was found and matched.
+ * - `failed` — Looked for long enough to stop looking. The reason is recorded and the customer can ask again.
+ */
+export const VERIFICATION_STATUS_DOC = VERIFICATION_STATUS;
+
+// Where a hostname's certificate has got to. Separate from verification because the two fail for different reasons and a customer needs to know which: a missing TXT record is their registrar, a stalled certificate is ours.
+export const CERTIFICATE_STATUS = ["none", "issuing", "issued", "failed"] as const;
+export type CertificateStatus = (typeof CERTIFICATE_STATUS)[number];
+/**
+ * - `none` — Not asked for yet. A hostname gets a certificate once it is verified, not before.
+ * - `issuing` — Asked for. The authority still has to reach the name over HTTP, so this waits on the customer's own DNS as well.
+ * - `issued` — Served over HTTPS.
+ * - `failed` — The authority refused or could not reach the name.
+ */
+export const CERTIFICATE_STATUS_DOC = CERTIFICATE_STATUS;
+
 // What a managed datastore actually runs. Two, deliberately: one relational store and one cache covers what a web application needs, and every engine added is an operator to patch, a backup path to test and a restore drill to run.
 export const DATASTORE_ENGINE = ["postgres", "valkey"] as const;
 export type DatastoreEngine = (typeof DATASTORE_ENGINE)[number];
@@ -529,6 +550,33 @@ export interface ProcessSpec {
 }
 
 /**
+ * A customer's own domain, claimed for one environment. Its own table rather than a column on the environment because an environment can serve several — an apex and its `www`, at least — and because each carries its own proof and its own certificate, which succeed and fail independently.
+ * @table hostnames
+ */
+export interface Hostname {
+  id: string;
+  workspaceId: string;
+  environmentId: string;
+  /** Lowercased, no trailing dot. Globally unique among live claims: two environments cannot serve the same name, and the first to prove ownership keeps it. */
+  hostname: string;
+  /** The value the customer puts in a TXT record at `_ryokai-challenge`. Generated once and never regenerated, so a customer who adds the record slowly does not find it has changed under them. */
+  verificationToken: string;
+  verification: VerificationStatus;
+  certificate: CertificateStatus;
+  /** Whether the application should treat this as its canonical name. One per environment; the others redirect to it. */
+  primary: boolean;
+  verifiedAt: string | null;
+  /** When the platform last looked for the record. Shown to the customer, because 'checked four minutes ago' is the difference between waiting and wondering. */
+  lastCheckedAt: string | null;
+  /** Why verification or issuance stopped, in words that say whose problem it is. */
+  failureReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** Set when soft-deleted; excluded from every default query. */
+  deletedAt: string | null;
+}
+
+/**
  * A managed database or cache belonging to an environment. The customer never sees a host: the connection string is injected as a secret, and network policy only lets the owning environment reach it. A separate table from the environment because the data outlives the application — deleting an environment must not be what deletes a database.
  * @table datastores
  */
@@ -828,6 +876,7 @@ export const TABLES = {
   Artifact: "artifacts",
   RuntimeProfile: "runtime_profiles",
   ProcessSpec: "process_specs",
+  Hostname: "hostnames",
   Datastore: "datastores",
   DatastoreBackup: "datastore_backups",
   DatastoreRestore: "datastore_restores",
