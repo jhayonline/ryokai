@@ -375,6 +375,14 @@ impl Reconciler {
     ///
     /// Only when the row is gone or soft-deleted. An environment that is merely
     /// paused keeps its namespace, because deleting it would take its persistent
+        // An environment that is allowed to sleep and currently has no pods is not
+        // mid-deploy — it is asleep, which the warden owns and records. Writing
+        // "deploying" here would overwrite that every few seconds, and a column with
+        // two writers that disagree is a column nobody can trust.
+        if env.web_sleeps() && seen.is_empty() {
+            return Ok(());
+        }
+
     /// volumes too, and a controller that destroys data to tidy up is worse than an
     /// untidy cluster.
     /// Scales every Deployment in a namespace to zero, leaving everything else alone.
