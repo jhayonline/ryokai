@@ -185,11 +185,23 @@ pub async fn admit_environment(
                     }),
                     ..NetworkPolicyPeer::default()
                 }]),
-                ports: Some(vec![NetworkPolicyPort {
-                    port: Some(IntOrString::Int(5432)),
-                    protocol: Some("TCP".to_owned()),
-                    ..NetworkPolicyPort::default()
-                }]),
+                // Both engines' ports. One policy per datastore rather than per
+                // engine, because an environment with a database and a cache would
+                // otherwise need two policies saying the same thing about the same
+                // namespace — and the narrowing that matters is which namespace, not
+                // which port.
+                ports: Some(vec![
+                    NetworkPolicyPort {
+                        port: Some(IntOrString::Int(5432)),
+                        protocol: Some("TCP".to_owned()),
+                        ..NetworkPolicyPort::default()
+                    },
+                    NetworkPolicyPort {
+                        port: Some(IntOrString::Int(6379)),
+                        protocol: Some("TCP".to_owned()),
+                        ..NetworkPolicyPort::default()
+                    },
+                ]),
             }]),
             egress: None,
         }),

@@ -25,6 +25,11 @@ mod store;
 
 use anyhow::{Context, Result};
 use std::time::Duration as StdDuration;
+
+/// The Service the shared cache answers on, and what a cache datastore records as the
+/// cluster it lives on.
+const CACHE_SERVICE: &str = "tenant-cache";
+
 use store::{Pending, PendingRestore, Store};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -52,6 +57,13 @@ async fn main() -> Result<()> {
     // process worth isolating from everything else.
     let admin_url =
         std::env::var("RYOKAI_TENANT_ADMIN_URL").context("RYOKAI_TENANT_ADMIN_URL is not set")?;
+
+    // The administrative user on the shared cache. Its own account rather than
+    // Valkey's default one, which this cluster switches off: an unauthenticated
+    // account with every key on a box holding every customer's cache is the worst
+    // default in the system to inherit.
+    let cache_admin_url =
+        std::env::var("RYOKAI_CACHE_ADMIN_URL").context("RYOKAI_CACHE_ADMIN_URL is not set")?;
 
     let region = std::env::var("RYOKAI_REGION").unwrap_or_else(|_| "accra-1".to_owned());
 
@@ -82,6 +94,7 @@ async fn main() -> Result<()> {
         region,
         data_namespace,
         shared_cluster,
+        cache_admin_url,
         recovery_storage: std::env::var("RYOKAI_RECOVERY_STORAGE")
             .unwrap_or_else(|_| "4Gi".to_owned()),
     };
@@ -128,6 +141,8 @@ struct Settings {
     region: String,
     data_namespace: String,
     shared_cluster: String,
+    /// How the steward reaches the shared cache to manage its users.
+    cache_admin_url: String,
     /// How much disk a recovered copy of the shared cluster is given.
     ///
     /// It holds every customer's data as of the recovery target, so it needs what the
@@ -171,6 +186,20 @@ async fn pass(
                 .mark_failed(datastore.id, &format!("{error:#}"))
                 .await?;
         }
+    }
+
+    // The path into the data namespace, re-asserted for every datastore that should
+    // have one. Written once at provisioning it was right once: widening it to cover
+    // the cache's port left every database created before that change admitted on the
+    // old rule, with nothing to notice or correct it.
+    for (id, environment_id) in store.admitted(&settings.region).await? {
+        cluster::admit_environment(
+            kube,
+            &settings.data_namespace,
+            id,
+            &ryokai_shared::naming::environment_namespace(environment_id),
+        )
+        .await?;
     }
 
     // What the operator has backed up, recorded against the datastores it covers.
@@ -346,11 +375,8 @@ async fn create(
         return Ok(());
     }
 
-    if datastore.engine != "postgres" {
-        // Valkey is in the contract and not yet provisioned. Recorded as a failure
-        // with a plain reason rather than left in `provisioning` forever: a customer
-        // watching a spinner that will never stop is worse than being told no.
-        anyhow::bail!("{} datastores are not provisioned yet", datastore.engine);
+    if datastore.engine == "valkey" {
+        return create_cache(store, kube, settings, datastore).await;
     }
 
     let database = naming::database_name(datastore.id);
@@ -427,6 +453,68 @@ async fn create(
     Ok(())
 }
 
+/// Brings one cache into being.
+///
+/// Shorter than its database counterpart because there is less to take away: a Valkey
+/// user starts with nothing, so the wall is built rather than dismantled — one user,
+/// confined to one key prefix.
+async fn create_cache(
+    store: &Store,
+    kube: &kube::Client,
+    settings: &Settings,
+    datastore: &Pending,
+) -> Result<()> {
+    let user = naming::role_name(datastore.id);
+    let prefix = naming::cache_prefix(datastore.id);
+    let password = secrets::password();
+
+    provision::ensure_valkey_user(&settings.cache_admin_url, &user, &password, &prefix).await?;
+
+    cluster::admit_environment(
+        kube,
+        &settings.data_namespace,
+        datastore.id,
+        &datastore.namespace,
+    )
+    .await?;
+
+    let host = format!(
+        "{}.{}.svc.cluster.local",
+        CACHE_SERVICE, settings.data_namespace
+    );
+    let url = secrets::valkey_url(&user, &password, &host);
+    let variable = naming::variable_name(&datastore.name, &datastore.engine);
+
+    cluster::put_connection(kube, &datastore.namespace, &variable, &url).await?;
+
+    // The prefix as a variable of its own, next to the URL. Every command outside it
+    // is refused by the server, so an application that does not know its prefix is an
+    // application whose every call fails for a reason it cannot see.
+    cluster::put_connection(
+        kube,
+        &datastore.namespace,
+        &format!("{}_PREFIX", datastore.name.to_uppercase()),
+        &format!("{prefix}:"),
+    )
+    .await?;
+
+    // The cache is its own cluster, named here rather than left as the Postgres one:
+    // a datastore says where it lives, and this one does not live on `tenant-shared`.
+    store
+        .mark_available(datastore.id, CACHE_SERVICE, &prefix, &user)
+        .await?;
+
+    tracing::info!(
+        datastore = %datastore.id,
+        environment = %datastore.environment_id,
+        name = %datastore.name,
+        variable = %variable,
+        "cache available"
+    );
+
+    Ok(())
+}
+
 /// Takes one away, in the order that leaves the least behind on a failure.
 async fn remove(
     store: &Store,
@@ -441,6 +529,34 @@ async fn remove(
     // that had already been dropped, which fails in a way nobody can read.
     cluster::remove_connection(kube, &datastore.namespace, &variable).await?;
     cluster::withdraw_environment(kube, &settings.data_namespace, datastore.id).await?;
+
+    if datastore.engine == "valkey" {
+        cluster::remove_connection(
+            kube,
+            &datastore.namespace,
+            &format!("{}_PREFIX", datastore.name.to_uppercase()),
+        )
+        .await?;
+
+        if !datastore.role_name.is_empty() {
+            provision::drop_valkey_user(
+                &settings.cache_admin_url,
+                &datastore.role_name,
+                &datastore.database_name,
+            )
+            .await?;
+        }
+
+        store.mark_deleted(datastore.id).await?;
+
+        tracing::info!(
+            datastore = %datastore.id,
+            environment = %datastore.environment_id,
+            "cache removed"
+        );
+
+        return Ok(());
+    }
 
     if !datastore.database_name.is_empty() {
         let (admin, connection) =

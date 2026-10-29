@@ -140,6 +140,117 @@ pub async fn harden_postgres(inside: &Client, role: &str) -> Result<()> {
     Ok(())
 }
 
+/// Creates or re-asserts one customer's user on the shared cache.
+///
+/// Valkey has nothing like a PostgreSQL database to put a wall between two tenants,
+/// so the wall is a user confined to a key prefix. `~prefix:*` is enforced by the
+/// server: a command touching a key outside it is refused, not merely discouraged.
+///
+/// `-@dangerous` is the other half. It takes away `FLUSHALL`, `CONFIG`, `SHUTDOWN`
+/// and the rest — commands whose blast radius is the whole instance rather than the
+/// caller's own keys, which on a shared cache means everybody else's data.
+///
+/// Called on every pass rather than once. ACL users set at runtime are lost when the
+/// server restarts, and a cache that forgets its users is a fleet of applications
+/// that cannot authenticate. Re-asserting costs one command and removes the need for
+/// an ACL file on a volume.
+pub async fn ensure_valkey_user(
+    admin_url: &str,
+    user: &str,
+    password: &str,
+    prefix: &str,
+) -> Result<()> {
+    if !naming::is_safe_identifier(user) || !naming::is_safe_identifier(prefix) {
+        bail!("refusing to create a cache user named {user:?} on {prefix:?}");
+    }
+
+    if !crate::secrets::is_safe_literal(password) {
+        bail!("refusing to write a cache password that would need escaping");
+    }
+
+    let client = redis::Client::open(admin_url).context("opening the shared cache")?;
+
+    let mut connection = client
+        .get_multiplexed_async_connection()
+        .await
+        .context("connecting to the shared cache")?;
+
+    redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg(user)
+        .arg("reset")
+        .arg("on")
+        .arg(format!(">{password}"))
+        .arg(format!("~{prefix}:*"))
+        // Its own pub/sub channels, under the same prefix. Without this the user
+        // cannot subscribe at all, and a queue is the second thing anybody uses a
+        // cache for.
+        .arg(format!("&{prefix}:*"))
+        .arg("+@all")
+        .arg("-@dangerous")
+        .exec_async(&mut connection)
+        .await
+        .context("creating the cache user")?;
+
+    Ok(())
+}
+
+/// Removes a customer's cache user and everything it had stored.
+///
+/// The keys go with the user. A prefix left behind would hold a departed customer's
+/// data on a shared instance, and the next datastore to be handed that prefix would
+/// find somebody else's cache in it.
+pub async fn drop_valkey_user(admin_url: &str, user: &str, prefix: &str) -> Result<()> {
+    if !naming::is_safe_identifier(user) || !naming::is_safe_identifier(prefix) {
+        bail!("refusing to remove a cache user named {user:?} on {prefix:?}");
+    }
+
+    let client = redis::Client::open(admin_url).context("opening the shared cache")?;
+
+    let mut connection = client
+        .get_multiplexed_async_connection()
+        .await
+        .context("connecting to the shared cache")?;
+
+    // SCAN rather than KEYS: this runs against an instance serving every customer,
+    // and KEYS blocks it for the length of the keyspace.
+    let mut cursor: u64 = 0;
+
+    loop {
+        let (next, keys): (u64, Vec<String>) = redis::cmd("SCAN")
+            .arg(cursor)
+            .arg("MATCH")
+            .arg(format!("{prefix}:*"))
+            .arg("COUNT")
+            .arg(500)
+            .query_async(&mut connection)
+            .await
+            .context("finding a removed cache's keys")?;
+
+        if !keys.is_empty() {
+            redis::cmd("UNLINK")
+                .arg(&keys)
+                .exec_async(&mut connection)
+                .await
+                .context("removing a cache's keys")?;
+        }
+
+        cursor = next;
+        if cursor == 0 {
+            break;
+        }
+    }
+
+    redis::cmd("ACL")
+        .arg("DELUSER")
+        .arg(user)
+        .exec_async(&mut connection)
+        .await
+        .context("removing the cache user")?;
+
+    Ok(())
+}
+
 /// Removes a customer's database and role.
 ///
 /// Ordered so a failure leaves something recoverable: the database goes first, and

@@ -140,6 +140,33 @@ impl Store {
             .collect())
     }
 
+    /// Every datastore that should currently have a path to the data namespace.
+    ///
+    /// Used to re-assert the admission policy on each pass. The policy was originally
+    /// written once, at provisioning, which meant that changing it — adding the
+    /// cache's port, say — left every existing datastore on the old one with no way
+    /// to notice. A policy written once is a policy that is right once.
+    pub async fn admitted(&self, region: &str) -> Result<Vec<(Uuid, Uuid)>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT d.id, d.environment_id
+                 FROM datastores d
+                 JOIN environments e ON e.id = d.environment_id
+                 WHERE e.region = $1
+                   AND d.status = 'available'
+                   AND d.deleted_at IS NULL",
+                &[&region],
+            )
+            .await
+            .context("reading datastores that should be admitted")?;
+
+        Ok(rows
+            .iter()
+            .map(|row| (row.get("id"), row.get("environment_id")))
+            .collect())
+    }
+
     /// Datastores a cluster's backups should be recorded against.
     ///
     /// Only the available ones. A datastore still provisioning has nothing in the

@@ -67,6 +67,17 @@ pub fn postgres_url(role: &str, password: &str, host: &str, database: &str) -> S
     format!("postgresql://{role}:{password}@{host}:5432/{database}?sslmode=require")
 }
 
+/// A Valkey connection string an application can use unchanged.
+///
+/// The prefix is not in the URL. It arrives as a second variable, because a client
+/// library takes a prefix as configuration rather than reading one out of a URL — and
+/// burying it where nothing looks would be handing somebody a cache whose every
+/// command is refused for reasons they cannot see.
+#[must_use]
+pub fn valkey_url(user: &str, password: &str, host: &str) -> String {
+    format!("redis://{user}:{password}@{host}:6379")
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -124,6 +135,14 @@ mod tests {
         ] {
             assert!(!is_safe_literal(attempt), "accepted {attempt:?}");
         }
+    }
+
+    #[test]
+    fn a_cache_url_carries_the_pieces_a_client_needs() {
+        assert_eq!(
+            valkey_url("app_x", "secret", "tenant-cache.ryokai-data"),
+            "redis://app_x:secret@tenant-cache.ryokai-data:6379"
+        );
     }
 
     #[test]

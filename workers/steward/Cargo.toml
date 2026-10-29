@@ -35,6 +35,11 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 rand = "0.9"
+# Valkey speaks the Redis protocol, and this is the client every other Rust service
+# uses for it. Only the ACL commands are needed, but a hand-rolled RESP encoder for
+# three commands would be three chances to get quoting wrong against a server that
+# holds every customer's cache.
+redis = { version = "0.32", features = ["tokio-comp"], default-features = false }
 
 [lints]
 workspace = true

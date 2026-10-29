@@ -65,6 +65,17 @@ pub fn variable_name(datastore_name: &str, engine: &str) -> String {
     format!("{}_{suffix}", datastore_name.to_uppercase())
 }
 
+/// The key prefix a cache datastore is confined to.
+///
+/// The same hex as the database name, because the reasoning is the same: a prefix the
+/// customer chose would collide on a shared instance, and a prefix that appears in
+/// another tenant's error output is a string a customer controls where it does not
+/// belong.
+#[must_use]
+pub fn cache_prefix(datastore_id: Uuid) -> String {
+    format!("c_{}", datastore_id.simple())
+}
+
 /// Whether an identifier is safe to interpolate into DDL.
 ///
 /// Postgres has no bind parameters for identifiers, so the names above are
@@ -141,6 +152,21 @@ mod tests {
 
         let too_long = "a".repeat(MAX_IDENTIFIER + 1);
         assert!(!is_safe_identifier(&too_long));
+    }
+
+    #[test]
+    fn a_cache_prefix_is_safe_and_unique() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+
+        // Interpolated into an ACL rule, so it goes through the same check as every
+        // other generated identifier.
+        assert!(is_safe_identifier(&cache_prefix(a)));
+        assert_ne!(cache_prefix(a), cache_prefix(b));
+
+        // And never equal to the role that uses it, so a confused argument order is
+        // a failure rather than a silent mis-scope.
+        assert_ne!(cache_prefix(a), role_name(a));
     }
 
     #[test]
