@@ -71,6 +71,7 @@ impl Store {
                         rp.idle_threshold_seconds,
                         ps.process_type::text AS process_type,
                         ps.replica_floor,
+                        ps.reserved,
                         (SELECT count(*) FROM replicas r
                           WHERE r.environment_id = e.id
                             AND r.revision_id = e.active_revision_id
@@ -114,10 +115,7 @@ impl Store {
                 let process = Process {
                     process_type: row.get("process_type"),
                     replica_floor: row.get("replica_floor"),
-                    // Reserved capacity is not modelled as its own column yet; a
-                    // floor above zero on a sleep-eligible profile is the only way to
-                    // buy warmth today, so the rule reports it as the floor it is.
-                    reserved: false,
+                    reserved: row.get("reserved"),
                 };
 
                 Watched {
