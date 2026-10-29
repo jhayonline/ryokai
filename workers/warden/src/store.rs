@@ -247,6 +247,105 @@ impl Store {
         Ok(())
     }
 
+    /// The measured cold starts for one framework, sorted.
+    ///
+    /// The framework is the one the build detected for whichever revision was serving
+    /// when the wake happened, not the one serving now: a project that moved from
+    /// Next to Astro last week should not have last week's Next wakes attributed to
+    /// Astro. `unknown` covers an image nothing was detected for, and is published
+    /// under that name rather than dropped — a customer deploying a plain Dockerfile
+    /// deserves a number too.
+    pub async fn wake_latencies_by_framework(&self, days: i32) -> Result<Vec<(String, Vec<i64>)>> {
+        let rows = self
+            .client
+            .query(
+                // Cast to text: `framework` is an enum, and the driver will not
+                // hand a Rust String one.
+                "SELECT coalesce(d.framework::text, 'unknown') AS framework,
+                        w.wake_latency_ms
+                 FROM sleep_windows w
+                 JOIN environments e ON e.id = w.environment_id
+                 -- The deployment that put the serving revision there. A revision can
+                 -- be rolled back to, so there may be several; the newest wins.
+                 LEFT JOIN LATERAL (
+                     SELECT framework FROM deployments d2
+                      WHERE d2.environment_id = w.environment_id
+                        AND d2.finished_at IS NOT NULL
+                        AND d2.finished_at <= w.woke_at
+                        AND d2.status = 'live'
+                      ORDER BY d2.finished_at DESC
+                      LIMIT 1
+                 ) d ON true
+                 WHERE w.wake_latency_ms IS NOT NULL
+                   AND w.wake_trigger = 'request'
+                   AND w.woke_at >= now() - make_interval(days => $1)
+                 ORDER BY framework, w.wake_latency_ms",
+                &[&days],
+            )
+            .await
+            .context("reading wake latencies by framework")?;
+
+        let mut grouped: Vec<(String, Vec<i64>)> = Vec::new();
+
+        for row in &rows {
+            let framework: String = row.get("framework");
+            let latency = i64::from(row.get::<_, i32>("wake_latency_ms"));
+
+            match grouped.last_mut() {
+                // Already sorted by framework, so a run of one framework arrives
+                // together and only the last group can ever match.
+                Some((name, latencies)) if *name == framework => latencies.push(latency),
+                _ => grouped.push((framework, vec![latency])),
+            }
+        }
+
+        Ok(grouped)
+    }
+
+    /// Replaces the published figures with what the measurements now say.
+    ///
+    /// A whole replacement rather than an upsert per framework: a framework nobody
+    /// has woken inside the window should disappear from the published list rather
+    /// than sit there at numbers from a fortnight ago. One transaction, so a reader
+    /// never catches the table empty between the delete and the insert.
+    pub async fn publish_wake_latencies(
+        &mut self,
+        days: i32,
+        stats: &[(String, u64, u64, usize)],
+    ) -> Result<()> {
+        let tx = self
+            .client
+            .transaction()
+            .await
+            .context("opening a transaction to publish wake latencies")?;
+
+        tx.execute("DELETE FROM wake_latency_stats", &[])
+            .await
+            .context("clearing the published wake latencies")?;
+
+        for (framework, p50, p95, measured) in stats {
+            let p50 = i32::try_from(*p50).unwrap_or(i32::MAX);
+            let p95 = i32::try_from(*p95).unwrap_or(i32::MAX);
+            let measured = i32::try_from(*measured).unwrap_or(i32::MAX);
+
+            tx.execute(
+                "INSERT INTO wake_latency_stats
+                     (framework, measured, p50_ms, p95_ms, window_start, window_end)
+                 VALUES ($1, $2, $3, $4,
+                         now() - make_interval(days => $5), now())",
+                &[framework, &measured, &p50, &p95, &days],
+            )
+            .await
+            .context("publishing a framework's wake latency")?;
+        }
+
+        tx.commit()
+            .await
+            .context("committing the published wake latencies")?;
+
+        Ok(())
+    }
+
     /// The measured cold starts, for the number this feature is judged on.
     pub async fn wake_latencies(&self, days: i32) -> Result<Vec<i64>> {
         let rows = self

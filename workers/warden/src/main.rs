@@ -186,6 +186,27 @@ async fn pass(store: &mut Store, gauges: &metrics::Metrics, region: &str) -> Res
     gauges.wake_p50_ms.set(metrics::quantile(&latencies, 0.5));
     gauges.wake_p95_ms.set(metrics::quantile(&latencies, 0.95));
 
+    // The same measurements, split by framework, written where the dashboard and the
+    // public pages can both read them. One source for a number that appears in two
+    // places, because two sources would eventually disagree and the marketing one
+    // would be the flattering one.
+    let by_framework = store
+        .wake_latencies_by_framework(LATENCY_WINDOW_DAYS)
+        .await?;
+
+    let published: Vec<(String, u64, u64, usize)> = by_framework
+        .into_iter()
+        .map(|(framework, sorted)| {
+            let p50 = metrics::quantile(&sorted, 0.5);
+            let p95 = metrics::quantile(&sorted, 0.95);
+            (framework, p50, p95, sorted.len())
+        })
+        .collect();
+
+    store
+        .publish_wake_latencies(LATENCY_WINDOW_DAYS, &published)
+        .await?;
+
     gauges.last_pass.touch();
     Ok(())
 }
