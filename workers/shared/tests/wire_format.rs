@@ -82,7 +82,11 @@ fn money_crosses_the_wire_as_a_string() {
         currency: "GHS".to_owned(),
         balance_pesewas: 4_250,
         low_balance_threshold_pesewas: 1_000,
+        unsettled_micropesewas: 666_800,
+        usage_settled_through: None,
         balance_reconciled_at: None,
+        low_balance_notified_at: None,
+        suspended_at: None,
         created_at: ts("2026-10-27T09:00:00Z"),
         updated_at: ts("2026-10-27T09:00:00Z"),
     };
@@ -96,6 +100,11 @@ fn money_crosses_the_wire_as_a_string() {
     );
     assert_eq!(encoded["lowBalanceThresholdPesewas"], json!("1000"));
     assert_eq!(encoded["balanceReconciledAt"], Value::Null);
+
+    // The sub-pesewa carry crosses as a string too. It is the one figure on a wallet
+    // that is not in pesewas, and a reader that took it for one would be out by a
+    // factor of a million.
+    assert_eq!(encoded["unsettledMicropesewas"], json!("666800"));
 }
 
 #[test]
@@ -106,7 +115,11 @@ fn money_round_trips_through_a_typescript_shaped_payload() {
         "currency": "GHS",
         "balancePesewas": "-1250",
         "lowBalanceThresholdPesewas": "500",
+        "unsettledMicropesewas": "0",
+        "usageSettledThrough": null,
         "balanceReconciledAt": "2026-10-27T10:30:00Z",
+        "lowBalanceNotifiedAt": null,
+        "suspendedAt": null,
         "createdAt": "2026-10-27T09:00:00Z",
         "updatedAt": "2026-10-27T10:30:00Z"
     });
@@ -130,7 +143,11 @@ fn large_amounts_keep_full_precision() {
         currency: "GHS".to_owned(),
         balance_pesewas: 9_007_199_254_740_993,
         low_balance_threshold_pesewas: 0,
+        unsettled_micropesewas: 0,
+        usage_settled_through: None,
         balance_reconciled_at: None,
+        low_balance_notified_at: None,
+        suspended_at: None,
         created_at: ts("2026-10-27T09:00:00Z"),
         updated_at: ts("2026-10-27T09:00:00Z"),
     };
