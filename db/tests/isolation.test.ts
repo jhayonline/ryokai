@@ -20,10 +20,12 @@ import {
 
 let alpha: SeededWorkspace;
 let beta: SeededWorkspace;
+let claimedHostname: string;
 
 beforeAll(async () => {
   alpha = await seedWorkspace("alpha");
   beta = await seedWorkspace("beta");
+  claimedHostname = `claim-${alpha.workspaceId}.example.com`;
 });
 
 afterAll(async () => {
@@ -781,6 +783,97 @@ describe("the application role and datastores", () => {
     );
 
     expect(seen).toEqual([]);
+  });
+});
+
+describe("the application role and custom domains", () => {
+  test("can claim a name and cannot declare it proved", async () => {
+    // Verification is something the platform observes about the world. A dashboard
+    // that could assert it could make the controller serve a name nobody proved they
+    // own, which is a hostname takeover rather than a bug.
+    const claimed = asWorkspace({ workspaceId: alpha.workspaceId }, (tx) =>
+      tx`
+        INSERT INTO hostnames (workspace_id, environment_id, hostname, verification_token)
+        VALUES (${alpha.workspaceId}, ${alpha.environmentId}, ${claimedHostname}, 'tok')
+        RETURNING id
+      `,
+    );
+
+    await expect(claimed).resolves.toHaveLength(1);
+
+    const declared = asWorkspace({ workspaceId: alpha.workspaceId }, (tx) =>
+      tx`UPDATE hostnames SET verification = 'verified' WHERE hostname = ${claimedHostname}`,
+    );
+
+    await expect(declared).rejects.toThrow(/row-level security/i);
+  });
+
+  test("cannot claim a name another workspace holds", async () => {
+    // The unique index is global, not per workspace. Two environments cannot serve
+    // one name, and the first to prove ownership keeps it.
+    const attempt = asWorkspace({ workspaceId: beta.workspaceId }, (tx) =>
+      tx`
+        INSERT INTO hostnames (workspace_id, environment_id, hostname, verification_token)
+        VALUES (${beta.workspaceId}, ${beta.environmentId}, ${claimedHostname}, 'tok2')
+      `,
+    );
+
+    await expect(attempt).rejects.toThrow(/duplicate key|unique/i);
+  });
+
+  test("cannot see another workspace's claims", async () => {
+    const seen = await asWorkspace({ workspaceId: beta.workspaceId }, (tx) =>
+      tx`SELECT id FROM hostnames WHERE hostname = ${claimedHostname}`,
+    );
+
+    expect(seen).toEqual([]);
+  });
+
+  test("a certificate can never precede proof", async () => {
+    // Checked as the owner, because this one is a constraint rather than a policy:
+    // it holds for every role including the ones that bypass row-level security.
+    const attempt = (async () => owner`
+      UPDATE hostnames SET certificate = 'issued' WHERE hostname = ${claimedHostname}
+    `)();
+
+    await expect(attempt).rejects.toThrow(/certificate_follows_verification/i);
+  });
+});
+
+describe("the controller role and custom domains", () => {
+  test("records what it observed and nothing the customer chose", async () => {
+    // It may say whether the record was there, when it last looked and how the
+    // certificate is getting on. It may not write the hostname, the token or which
+    // name is canonical — a controller that could would be able to point somebody's
+    // domain somewhere they never asked for.
+    const columns = await owner<{ column_name: string }[]>`
+      SELECT column_name FROM information_schema.column_privileges
+      WHERE grantee = 'ryokai_conductor' AND table_name = 'hostnames'
+        AND privilege_type = 'UPDATE'
+    `;
+
+    const names = columns.map((column) => column.column_name).sort();
+
+    expect(names).toEqual([
+      "certificate",
+      "failure_reason",
+      "last_checked_at",
+      "updated_at",
+      "verification",
+      "verified_at",
+    ]);
+  });
+
+  test("cannot create or remove a claim", async () => {
+    // A domain nobody claimed should not be able to appear, and a claim should not
+    // vanish because a reconcile pass went wrong — that row is what holds the name
+    // against every other workspace.
+    const grants = await owner<{ privilege_type: string }[]>`
+      SELECT DISTINCT privilege_type FROM information_schema.role_table_grants
+      WHERE grantee = 'ryokai_conductor' AND table_name = 'hostnames'
+    `;
+
+    expect(grants.map((grant) => grant.privilege_type).sort()).toEqual(["SELECT"]);
   });
 });
 
