@@ -4,11 +4,12 @@ import type { ReactNode } from "react";
 /**
  * The frame every account page sits in.
  *
- * The same dark room as the landing page, down to the halftone and the violet,
- * because signing in is the first thing somebody does after deciding to and it is
- * the worst possible moment for the brand to change under them.
- *
- * One card, narrow on purpose: these pages exist to be got through.
+ * Two panes: the mark and the claim on the dark side, the work on the paper side.
+ * Centred on black this was a form floating in a void — nothing to look at and
+ * nowhere for the eye to start — and it is the same two rooms the public page
+ * alternates between, which is the point: signing in is the first thing somebody
+ * does after deciding to, and the worst possible moment for the brand to change
+ * under them.
  */
 export function AuthShell({
   title,
@@ -23,24 +24,32 @@ export function AuthShell({
   footer?: ReactNode;
 }) {
   return (
-    <div className="rx-auth rx-screen">
-      <Link className="rx-auth__brand" href="/" aria-label="Ryokai home">
-        Ryo<b>kai</b>
-      </Link>
+    <div className="rx-auth">
+      <div className="rx-auth__pane rx-screen">
+        <Link className="rx-auth__brand" href="/" aria-label="Ryokai home">
+          Ryo<b>kai</b>
+        </Link>
 
-      <main className="rx-auth__card">
-        <h1 className="rx-auth__title">{title}</h1>
+        <p className="rx-auth__claim">
+          Your code finds its <em>region.</em>
+        </p>
 
-        {intro !== undefined && <p className="rx-auth__intro">{intro}</p>}
+        <div className="rx-auth__foot">
+          <span>Accra, Ghana</span>
+          <Link href="/">Back to ryokai</Link>
+        </div>
+      </div>
 
-        {children ?? null}
+      <div className="rx-auth__work">
+        <main className="rx-auth__card">
+          <h1 className="rx-auth__title">{title}</h1>
 
-        {footer !== undefined && <div className="rx-auth__aside">{footer}</div>}
-      </main>
+          {intro !== undefined && <p className="rx-auth__intro">{intro}</p>}
 
-      <div className="rx-auth__foot">
-        <span>Accra, Ghana</span>
-        <Link href="/">Back to ryokai</Link>
+          {children ?? null}
+
+          {footer !== undefined && <div className="rx-auth__aside">{footer}</div>}
+        </main>
       </div>
     </div>
   );

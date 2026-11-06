@@ -917,30 +917,45 @@
  * ======================================================================== */
 
 @layer components {
+  /*
+   * Two panes: the brand on the left, the work on the right.
+   *
+   * Centred on black, this was a form floating in a void — nothing to look at, and
+   * the eye had nowhere to start. The dark pane carries the mark and the claim, the
+   * paper pane carries the form, and together they are the same two rooms the public
+   * page alternates between.
+   */
   .rx-auth {
+    display: grid;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    min-height: 100svh;
+  }
+
+  .rx-auth__pane {
     position: relative;
     display: grid;
     grid-template-rows: auto 1fr auto;
-    min-height: 100svh;
-    padding: 1.5rem clamp(1.25rem, 5vw, 3rem) 1.5rem;
+    gap: 2rem;
+    padding: clamp(1.75rem, 4vw, 3rem);
     background: var(--rx-void);
     color: var(--rx-on-dark);
+    overflow: hidden;
   }
 
-  /* The landing page clears the halftone out of the middle so a headline can sit
-   * there. An account page has one narrow card instead, so the texture runs right
-   * across and the screen is not a flat black rectangle. */
-  .rx-auth.rx-screen::before {
+  /* The halftone runs right across here: there is no headline in the middle of this
+   * pane for it to get out of the way of. */
+  .rx-auth__pane.rx-screen::before {
     -webkit-mask-image: none;
     mask-image: none;
-    opacity: 0.8;
   }
 
   .rx-auth__brand {
+    position: relative;
+    z-index: 1;
     justify-self: start;
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: 1.25rem;
+    font-size: 1.3rem;
     letter-spacing: 0.006em;
     text-transform: uppercase;
     color: #fff;
@@ -951,40 +966,31 @@
     font-weight: inherit;
   }
 
-  .rx-auth__card {
-    justify-self: center;
+  .rx-auth__claim {
+    position: relative;
+    z-index: 1;
     align-self: center;
-    width: min(26rem, 100%);
-    padding-block: clamp(2rem, 6vh, 3.5rem);
-  }
-
-  .rx-auth__title {
+    margin: 0;
+    max-width: 14ch;
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: clamp(2rem, 5vw, 2.75rem);
+    font-size: clamp(1.75rem, 3.4vw, 3.25rem);
     line-height: 0.95;
     letter-spacing: -0.02em;
     text-transform: uppercase;
-    margin: 0;
   }
 
-  .rx-auth__intro {
-    margin: 1rem 0 0;
-    font-size: 1rem;
-    line-height: 1.55;
-    color: var(--rx-on-dark-dim);
-  }
-
-  .rx-auth__form {
-    margin-top: 2.25rem;
+  .rx-auth__claim em {
+    font-style: normal;
+    color: var(--rx-violet-lift);
   }
 
   .rx-auth__foot {
-    justify-self: center;
+    position: relative;
+    z-index: 1;
     display: flex;
     flex-wrap: wrap;
-    gap: 0.6rem 1.5rem;
-    justify-content: center;
+    gap: 0.5rem 1.5rem;
     font-family: var(--font-mono);
     font-size: 0.6875rem;
     letter-spacing: 0.15em;
@@ -1000,13 +1006,46 @@
     color: #fff;
   }
 
+  .rx-auth__work {
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    padding: clamp(2.5rem, 6vw, 4rem) clamp(1.25rem, 4vw, 3rem);
+    background: var(--rx-paper);
+    color: var(--rx-on-light);
+  }
+
+  .rx-auth__card {
+    width: min(23rem, 100%);
+  }
+
+  .rx-auth__title {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: clamp(1.875rem, 3.4vw, 2.5rem);
+    line-height: 0.95;
+    letter-spacing: -0.02em;
+    text-transform: uppercase;
+    margin: 0;
+  }
+
+  .rx-auth__intro {
+    margin: 0.9rem 0 0;
+    font-size: 0.9375rem;
+    line-height: 1.55;
+    color: var(--rx-on-light-dim);
+  }
+
+  .rx-auth__form {
+    margin-top: 1.9rem;
+  }
+
   /* --- the field ----------------------------------------------------------
    *
-   * Underlined rather than boxed, as on the brief form: a box on a dark panel needs
-   * a fill to be visible at all, and a column of filled boxes is a tax return. */
+   * Underlined rather than boxed, as on the brief form. */
   .rx-input {
     display: block;
-    margin-top: 1.5rem;
+    margin-top: 1.4rem;
   }
 
   .rx-input > span {
@@ -1016,61 +1055,63 @@
     font-weight: 500;
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: var(--rx-on-dark-dim);
+    color: var(--rx-on-light-dim);
   }
 
   .rx-input input {
     width: 100%;
     margin-top: 0.45rem;
-    padding: 0 0 0.7rem;
+    padding: 0 0 0.6rem;
     border: 0;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.22);
+    border-bottom: 1px solid rgba(17, 17, 19, 0.22);
     border-radius: 0;
     background: transparent;
-    color: #fff;
+    color: var(--rx-on-light);
     font-family: var(--font-sans);
     font-size: 1.0625rem;
     transition: border-color 160ms ease;
   }
 
   .rx-input input::placeholder {
-    color: var(--rx-on-dark-faint);
+    color: var(--rx-on-light-faint);
   }
 
   .rx-input input:focus {
     outline: none;
-    border-bottom-color: var(--rx-violet-lift);
+    border-bottom-color: var(--rx-violet);
   }
 
   .rx-input input:focus-visible {
-    outline: 2px solid var(--rx-violet-lift);
+    outline: 2px solid var(--rx-violet);
     outline-offset: 6px;
   }
 
   .rx-input[data-wrong] input {
-    border-bottom-color: #e2706a;
+    border-bottom-color: #b4231f;
   }
 
   .rx-input__note {
-    margin-top: 0.6rem;
-    font-size: 0.875rem;
-    color: var(--rx-on-dark-faint);
+    display: block;
+    margin-top: 0.5rem;
+    font-size: 0.8125rem;
+    color: var(--rx-on-light-faint);
   }
 
   .rx-input__wrong {
-    margin-top: 0.6rem;
-    font-size: 0.875rem;
-    color: #e2706a;
+    display: block;
+    margin-top: 0.5rem;
+    font-size: 0.8125rem;
+    color: #b4231f;
   }
 
   .rx-alert {
-    margin-top: 1.5rem;
-    padding: 0.85rem 1rem;
-    border: 1px solid rgba(226, 112, 106, 0.4);
-    background: rgba(226, 112, 106, 0.1);
+    margin-top: 1.4rem;
+    padding: 0.8rem 0.95rem;
+    border: 1px solid rgba(180, 35, 31, 0.3);
+    background: rgba(180, 35, 31, 0.07);
     font-size: 0.9375rem;
     line-height: 1.5;
-    color: #f0a39e;
+    color: #8f1c19;
   }
 
   .rx-submit {
@@ -1079,8 +1120,8 @@
     justify-content: center;
     gap: 0.75rem;
     width: 100%;
-    margin-top: 2.25rem;
-    padding: 1.05rem 1.5rem;
+    margin-top: 2rem;
+    padding: 1rem 1.5rem;
     border: 0;
     background: var(--rx-violet);
     color: #fff;
@@ -1098,52 +1139,91 @@
   }
 
   .rx-submit:disabled {
-    background: #3a3a44;
-    color: var(--rx-on-dark-faint);
+    background: #c7c7cf;
+    color: #fff;
     cursor: default;
   }
 
+  .rx-auth__said {
+    margin-top: 1.6rem;
+    font-size: 1rem;
+    line-height: 1.6;
+    color: var(--rx-on-light);
+  }
+
   .rx-auth__aside {
-    margin-top: 1.75rem;
+    margin-top: 1.6rem;
     font-size: 0.9375rem;
-    color: var(--rx-on-dark-dim);
-  }
-
-  .rx-auth__aside a {
-    color: #fff;
-    text-decoration: underline;
-    text-underline-offset: 5px;
-    text-decoration-color: rgba(255, 255, 255, 0.35);
-  }
-
-  .rx-auth__aside a:hover {
-    text-decoration-color: var(--rx-violet-lift);
+    color: var(--rx-on-light-dim);
   }
 
   /* Links and inline buttons written into the running copy of an account page. */
   .rx-auth__card a,
   .rx-auth__intro button {
-    color: #fff;
+    color: var(--rx-on-light);
+    font-weight: 500;
     text-decoration: underline;
     text-underline-offset: 5px;
-    text-decoration-color: rgba(255, 255, 255, 0.35);
+    text-decoration-color: rgba(17, 17, 19, 0.3);
     background: none;
     border: 0;
     padding: 0;
-    font: inherit;
+    font-family: inherit;
+    font-size: inherit;
     cursor: pointer;
   }
 
   .rx-auth__card a:hover,
   .rx-auth__intro button:hover {
-    text-decoration-color: var(--rx-violet-lift);
+    color: var(--rx-violet);
+    text-decoration-color: var(--rx-violet);
   }
 
-  .rx-auth__said {
-    margin-top: 1.75rem;
-    font-size: 1rem;
-    line-height: 1.6;
-    color: #fff;
+  /*
+   * Chrome paints autofilled inputs with its own pale blue and there is no property
+   * that overrides it — only an inset shadow big enough to cover the field and a
+   * text-fill colour. Without this, signing in with a saved password turned two
+   * underlined fields into two light blue slabs.
+   */
+  .rx-input input:-webkit-autofill,
+  .rx-input input:-webkit-autofill:hover,
+  .rx-input input:-webkit-autofill:focus,
+  .rx-footer__signup input:-webkit-autofill {
+    -webkit-text-fill-color: var(--rx-on-light);
+    -webkit-box-shadow: 0 0 0 1000px var(--rx-paper) inset;
+    box-shadow: 0 0 0 1000px var(--rx-paper) inset;
+    caret-color: var(--rx-on-light);
+    transition: background-color 100000s ease-in-out 0s;
+  }
+
+  .rx-footer__signup input:-webkit-autofill {
+    -webkit-box-shadow: 0 0 0 1000px #fff inset;
+    box-shadow: 0 0 0 1000px #fff inset;
+  }
+
+  /* Side by side needs two usable columns. Below that the brand pane becomes a
+   * band across the top and the form takes the rest. */
+  @media (max-width: 54rem) {
+    .rx-auth {
+      grid-template-columns: minmax(0, 1fr);
+      min-height: 100svh;
+    }
+
+    .rx-auth__pane {
+      grid-template-rows: auto auto;
+      gap: 1.5rem;
+      padding-block: 1.5rem 2rem;
+    }
+
+    .rx-auth__claim {
+      align-self: start;
+      max-width: 20ch;
+      font-size: clamp(1.5rem, 7vw, 2rem);
+    }
+
+    .rx-auth__foot {
+      display: none;
+    }
   }
 }
 
