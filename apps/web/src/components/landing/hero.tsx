@@ -49,10 +49,6 @@ export function Hero() {
           </div>
         </div>
       </div>
-
-      <div className="rx-hero__foot">
-        <p className="rx-label rx-hero__hint">Drag to spin</p>
-      </div>
     </section>
   );
 }
