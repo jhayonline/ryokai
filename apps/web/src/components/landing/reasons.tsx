@@ -8,9 +8,16 @@
  * conversation, a price list, a pipeline and a measurement. Two of the four are read
  * from the same tables the product bills and the warden measures from, so this
  * section cannot drift away from the thing it describes.
+ *
+ * The section pins while you scroll through it and the exhibit advances with you, so
+ * reading the four reasons is the same gesture as reading the rest of the page
+ * rather than a thing you have to notice is clickable. The tabs still work, and
+ * clicking one scrolls to its stretch; on a short viewport, where pinning something
+ * taller than the screen would trap the reader, the pin is dropped and they go back
+ * to being plain tabs.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PublishedWakeLatency } from "@/server/sleep.ts";
 import { Stroke } from "./marks.tsx";
 
@@ -53,86 +60,182 @@ export function Reasons({
   const [active, setActive] = useState(0);
   const current = TABS[active] ?? TABS[0];
 
+  const track = useRef<HTMLDivElement>(null);
+  const pin = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLSpanElement>(null);
+  const reduced = useRef(false);
+
+  /**
+   * How far the pinned layout can travel before the section lets go, and where the
+   * reader currently is along it. Zero when the pin is off, which is the signal for
+   * everything else to fall back to clicking.
+   */
+  const span = () => {
+    const outer = track.current;
+    const inner = pin.current;
+    if (outer === null || inner === null) return null;
+
+    const travel = outer.offsetHeight - inner.offsetHeight;
+    if (travel <= 0) return null;
+
+    // Measured from the viewport rather than offsetTop: the track's offset parent is
+    // the section, which is positioned, so offsetTop is zero and says nothing about
+    // where on the page this is.
+    const top = Number.parseFloat(getComputedStyle(inner).top) || 0;
+    const page = outer.getBoundingClientRect().top + window.scrollY;
+    return { travel, start: page - top };
+  };
+
+  useEffect(() => {
+    reduced.current = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    let queued = false;
+
+    const measure = () => {
+      queued = false;
+
+      const reach = span();
+      if (reach === null) {
+        // Not pinned. The progress rule follows whichever tab was clicked.
+        if (bar.current !== null) {
+          bar.current.style.width = `${((active + 1) / TABS.length) * 100}%`;
+        }
+        return;
+      }
+
+      const gone = Math.min(
+        1,
+        Math.max(0, (window.scrollY - reach.start) / reach.travel),
+      );
+
+      if (bar.current !== null) bar.current.style.width = `${gone * 100}%`;
+
+      const next = Math.min(TABS.length - 1, Math.floor(gone * TABS.length));
+      setActive((was) => (was === next ? was : next));
+    };
+
+    const onScroll = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(measure);
+    };
+
+    measure();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [active]);
+
+  /** Clicking a tab means "take me to that part of the scroll", not "swap the card". */
+  const show = (index: number) => {
+    const reach = span();
+    if (reach === null) {
+      setActive(index);
+      return;
+    }
+
+    const step = reach.travel / TABS.length;
+    window.scrollTo({
+      top: reach.start + step * (index + 0.5),
+      behavior: reduced.current ? "auto" : "smooth",
+    });
+  };
+
   return (
-    <section id="why" className="rx-light rx-band" style={{ scrollMarginTop: "5rem" }}>
-      <div className="rx-shell">
-        <div className="rx-reasons">
-          <div>
-            <h2 className="rx-headline">
-              <span className="rx-stroke">
-                Why teams
-                <Stroke />
-              </span>
-              <br />
-              build on Ryokai
-            </h2>
+    <section id="why" className="rx-light rx-reasons-section">
+      <div className="rx-reasons-track" ref={track}>
+        <div className="rx-reasons-pin" ref={pin}>
+          <div className="rx-shell">
+            <div className="rx-reasons">
+              <div>
+                <h2 className="rx-headline">
+                  <span className="rx-stroke">
+                    Why teams
+                    <Stroke />
+                  </span>
+                  <br />
+                  build on Ryokai
+                </h2>
 
-            <div style={{ marginTop: "clamp(2.5rem, 5vw, 4.5rem)" }}>
-              <p className="rx-reason__step rx-label">
-                <b>{String(active + 1).padStart(2, "0")}</b>
-                <i aria-hidden="true" />
-                {current.step}
-              </p>
+                <div style={{ marginTop: "clamp(2.5rem, 5vw, 4.5rem)" }}>
+                  <p className="rx-reason__step rx-label">
+                    <b>{String(active + 1).padStart(2, "0")}</b>
+                    <i aria-hidden="true" />
+                    {current.step}
+                  </p>
 
-              <h3 className="rx-reason__claim">
-                {current.claim[0]}
-                <em>{current.claim[1]}</em>
-              </h3>
+                  <h3 className="rx-reason__claim">
+                    {current.claim[0]}
+                    <em>{current.claim[1]}</em>
+                  </h3>
 
-              <p className="rx-lede" style={{ marginTop: "1.1rem" }}>
-                {current.note}
-              </p>
-            </div>
+                  <p className="rx-lede" style={{ marginTop: "1.1rem" }}>
+                    {current.note}
+                  </p>
+                </div>
 
-            <div className="rx-tabs" role="tablist" aria-label="Why teams build on Ryokai">
-              {TABS.map((tab, index) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  role="tab"
-                  className="rx-tab"
-                  aria-selected={index === active}
-                  aria-controls={`rx-panel-${tab.key}`}
-                  id={`rx-tab-${tab.key}`}
-                  onClick={() => setActive(index)}
+                <div
+                  className="rx-tabs"
+                  role="tablist"
+                  aria-label="Why teams build on Ryokai"
                 >
-                  <b>{String(index + 1).padStart(2, "0")}</b>
-                  {tab.tab}
-                </button>
-              ))}
-            </div>
+                  {TABS.map((tab, index) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      className="rx-tab"
+                      aria-selected={index === active}
+                      aria-controls={`rx-panel-${tab.key}`}
+                      id={`rx-tab-${tab.key}`}
+                      onClick={() => show(index)}
+                    >
+                      <b>{String(index + 1).padStart(2, "0")}</b>
+                      {tab.tab}
+                    </button>
+                  ))}
+                </div>
 
-            <div className="rx-progress" aria-hidden="true">
-              <i style={{ width: `${((active + 1) / TABS.length) * 100}%` }} />
-            </div>
-          </div>
-
-          <div>
-            <div className="rx-desk__bar">
-              <span className="rx-desk__wordmark">
-                Ryo<b>kai</b>
-              </span>
-              <span className="rx-label" style={{ color: "var(--rx-on-light-dim)" }}>
-                Deploy desk
-              </span>
-              <span className="rx-desk__note">Illustrative</span>
-            </div>
-
-            {TABS.map((tab, index) => (
-              <div
-                key={tab.key}
-                className="rx-desk"
-                role="tabpanel"
-                id={`rx-panel-${tab.key}`}
-                aria-labelledby={`rx-tab-${tab.key}`}
-                hidden={index !== active}
-              >
-                {tab.key === "config" && <Conversation />}
-                {tab.key === "cedis" && <Wallet />}
-                {tab.key === "live" && <Pipeline />}
-                {tab.key === "plain" && <ColdStarts wakes={wakes} />}
+                <div className="rx-progress" aria-hidden="true">
+                  <span ref={bar} />
+                </div>
               </div>
-            ))}
+
+              <div>
+                <div className="rx-desk__bar">
+                  <span className="rx-desk__wordmark">
+                    Ryo<b>kai</b>
+                  </span>
+                  <span className="rx-label" style={{ color: "var(--rx-on-light-dim)" }}>
+                    Deploy desk
+                  </span>
+                  <span className="rx-desk__note">Illustrative</span>
+                </div>
+
+                <div className="rx-desk-stack">
+                  {TABS.map((tab, index) => (
+                    <div
+                      key={tab.key}
+                      className="rx-desk"
+                      role="tabpanel"
+                      id={`rx-panel-${tab.key}`}
+                      aria-labelledby={`rx-tab-${tab.key}`}
+                      data-on={index === active ? "" : undefined}
+                      inert={index !== active}
+                    >
+                      {tab.key === "config" && <Conversation />}
+                      {tab.key === "cedis" && <Wallet />}
+                      {tab.key === "live" && <Pipeline />}
+                      {tab.key === "plain" && <ColdStarts wakes={wakes} />}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -294,7 +397,7 @@ function ColdStarts({ wakes }: { wakes: readonly PublishedWakeLatency[] | null }
       <p className="rx-msg__text" style={{ color: "#fff", maxWidth: "46ch" }}>
         Compute really does fall to nothing while your application sleeps. The disk and
         the database do not — they keep costing at the storage rate. That is the whole
-        catch, and the first request after a sleep waits.
+        catch, and it is here rather than in a footnote.
       </p>
 
       <p className="rx-msg__text" style={{ marginTop: "1.4rem", maxWidth: "46ch" }}>

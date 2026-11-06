@@ -41,6 +41,8 @@
   --rx-shell: 1620px;
   --rx-gutter: clamp(1.25rem, 4.4vw, 5rem);
   --rx-nav-height: 68px;
+  /* How much scroll one exhibit in the pinned reasons section is worth. */
+  --rx-reason-step: 62svh;
 
   /* The headline size. Everything else on the page is measured against it. */
   --rx-display: clamp(2.5rem, 5.4vw, 5.5rem);
@@ -1110,6 +1112,27 @@
 
 /* --- reasons -------------------------------------------------------------- */
 
+/*
+ * The reasons pin and the exhibit advances with the scroll.
+ *
+ * The track is one screen to read the layout in plus a step of scroll per exhibit;
+ * the pin sticks under the nav and the travel between them is what drives which card
+ * is showing. Nothing here animates on a timer — the reader is the clock.
+ */
+.rx-reasons-section {
+  padding-block: 0;
+}
+
+.rx-reasons-track {
+  height: calc(100svh + 4 * var(--rx-reason-step));
+}
+
+.rx-reasons-pin {
+  position: sticky;
+  top: var(--rx-nav-height);
+  padding-block: clamp(2rem, 5vh, 4rem);
+}
+
 .rx-reasons {
   display: grid;
   grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
@@ -1202,11 +1225,13 @@
   max-width: 36rem;
 }
 
-.rx-progress i {
+/* Width is written by the scroll handler, so it tracks the reader continuously
+ * rather than stepping between four positions. */
+.rx-progress span {
   display: block;
+  width: 0;
   height: 100%;
   background: var(--rx-violet);
-  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* --- the desk ------------------------------------------------------------- */
@@ -1240,6 +1265,26 @@
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--rx-on-light-dim);
+}
+
+.rx-desk-stack {
+  display: grid;
+}
+
+.rx-desk-stack > .rx-desk {
+  grid-area: 1 / 1;
+  opacity: 0;
+  transform: translateY(18px);
+  pointer-events: none;
+  transition:
+    opacity 380ms ease,
+    transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rx-desk-stack > .rx-desk[data-on] {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
 }
 
 .rx-desk {
@@ -1797,9 +1842,29 @@
   }
 }
 
+/*
+ * Pinning a panel taller than the screen traps whoever is reading it, so below this
+ * the section is a plain stack of tabs again. The script reads the same geometry and
+ * stops driving itself from the scroll.
+ */
+@media (max-width: 1080px), (max-height: 760px) {
+  .rx-reasons-track {
+    height: auto;
+  }
+
+  .rx-reasons-pin {
+    position: static;
+    padding-block: clamp(4.5rem, 9vw, 9rem);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rx-marquee__track {
     animation: none;
+  }
+
+  .rx-desk-stack > .rx-desk {
+    transform: none;
   }
 
   .rx-stroke > svg path {
@@ -1889,12 +1954,6 @@
   font-size: 0.875rem;
   font-weight: 500;
   color: var(--rx-on-light);
-}
-
-/* Inactive exhibits stay in the markup — a tab panel that only exists once it has
- * been clicked is invisible to a reader without JavaScript and to a search engine. */
-.rx-desk[hidden] {
-  display: none;
 }
 
 @media (max-width: 1080px) {
