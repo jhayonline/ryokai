@@ -32,9 +32,12 @@ const markup = renderToStaticMarkup(await Home());
 describe("public landing page", () => {
 
   test("states both halves of the promise", () => {
-    expect(markup).toContain("Deploy from GitHub");
-    expect(markup).toContain("Billed in cedis");
+    // Where it runs, and what that does to the bill. The headline carries the first
+    // half and the hero's second sentence the other.
+    expect(markup).toContain("Your code");
+    expect(markup).toContain("region.");
     expect(markup).toContain("Accra");
+    expect(markup).toMatch(/stops charging for compute/);
   });
 
   test("quotes the real rates rather than its own", () => {
@@ -49,9 +52,10 @@ describe("public landing page", () => {
   test("admits what keeps charging while an application sleeps", () => {
     // The uncomfortable half of scale-to-zero. A page that only shows the ₵0.00 is
     // selling something the bill will not match.
-    expect(markup).toContain("Storage keeps charging while you sleep");
-    expect(markup).toContain("still charging");
     expect(markup).toMatch(/keeps its disk and its database/);
+    expect(markup).toMatch(/charging at the storage rate/);
+    // And the rate table has to say so row by row, not only in the prose.
+    expect(markup).toContain("charged");
   });
 
   test("names what is priced but not yet counted", () => {
@@ -63,7 +67,7 @@ describe("public landing page", () => {
 
   test("offers the same action everywhere it asks for one", () => {
     // One verb for one outcome: the button says what happens, and says it the same
-    // way in the masthead, the hero and the closing block.
+    // way in the menu, the hero and the footer.
     const starts = markup.match(/Start deploying/g) ?? [];
     expect(starts.length).toBeGreaterThanOrEqual(3);
   });
@@ -91,8 +95,20 @@ describe("public landing page", () => {
 
   test("does not invent customers", () => {
     // There are none yet. A logo wall here would be the one thing a hosting company
-    // cannot come back from.
+    // cannot come back from, so the reel shows the three stages of a deploy and the
+    // marquee shows frameworks.
     expect(markup).not.toMatch(/trusted by/i);
     expect(markup).not.toMatch(/customers love/i);
+    expect(markup).toContain("How a deploy goes");
+  });
+
+  test("renders every exhibit, not only the open one", () => {
+    // The reasons are tabs. A panel that exists only after a click is invisible to a
+    // reader with no JavaScript and to anything that indexes the page, so all four
+    // are in the markup and the closed ones are hidden.
+    expect(markup).toMatch(/id="rx-panel-config"/);
+    expect(markup).toMatch(/id="rx-panel-cedis"/);
+    expect(markup).toMatch(/id="rx-panel-live"/);
+    expect(markup).toMatch(/id="rx-panel-plain"/);
   });
 });
