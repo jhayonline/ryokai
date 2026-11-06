@@ -103,12 +103,20 @@ describe("public landing page", () => {
   });
 
   test("renders every exhibit, not only the open one", () => {
-    // The reasons are tabs. A panel that exists only after a click is invisible to a
-    // reader with no JavaScript and to anything that indexes the page, so all four
-    // are in the markup and the closed ones are hidden.
+    // The reasons are a pinned sequence. A panel that exists only after the reader
+    // has scrolled is invisible to anything that indexes the page, so all four are
+    // in the markup and the ones not on top are faded out.
     expect(markup).toMatch(/id="rx-panel-config"/);
     expect(markup).toMatch(/id="rx-panel-cedis"/);
     expect(markup).toMatch(/id="rx-panel-live"/);
     expect(markup).toMatch(/id="rx-panel-plain"/);
+  });
+
+  test("opens on the first exhibit before any script runs", () => {
+    // The four panels are stacked in one grid cell and only the one carrying data-on
+    // is visible. If the server rendered none of them, a reader without JavaScript
+    // would be looking at an empty card; if it rendered two, they would overlap.
+    const open = markup.match(/data-on=""/g) ?? [];
+    expect(open.length).toBe(1);
   });
 });
