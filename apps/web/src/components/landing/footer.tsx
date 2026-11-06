@@ -146,9 +146,8 @@ export function Footer() {
         </div>
       </div>
 
-      {/* Cropped by the wrapper, so the page runs off the bottom of the wordmark
-          rather than ending politely underneath it. Inside the shell, so the mark
-          starts on the same line the brand column does. */}
+      {/* Inside the shell, so the mark starts on the same line the brand column
+          does and ends where the link columns do. */}
       <div className="rx-shell">
         <div className="rx-footer__sign" aria-hidden="true">
           <svg viewBox="0 0 1000 192" preserveAspectRatio="xMidYMin meet">

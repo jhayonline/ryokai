@@ -1815,11 +1815,12 @@
   color: var(--rx-violet);
 }
 
-/* The wrapper is shorter than the mark it holds, which is the crop. */
+/* The whole word, sitting on the bottom edge of the page. The viewBox is cut to the
+ * cap height — RYOKAI has no descenders — so there is no slack under the letters
+ * pretending to be padding. */
 .rx-footer__sign {
   margin-top: clamp(2.5rem, 6vw, 5rem);
-  aspect-ratio: 1000 / 124;
-  overflow: hidden;
+  padding-bottom: clamp(1.25rem, 2.5vw, 2.25rem);
   color: var(--rx-violet);
 }
 
