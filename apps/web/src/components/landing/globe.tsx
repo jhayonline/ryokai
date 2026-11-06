@@ -26,7 +26,7 @@ import { HOME, REGIONS } from "./regions.ts";
 /** Dots sampled over the whole sphere; roughly a third of them land on land. */
 const SAMPLES = 34_000;
 
-/** How far from Accra the violet reach fades out, in radians of arc. */
+/** How far from Accra the lit reach fades out, in radians of arc. */
 const REACH_NEAR = 0.16;
 const REACH_FAR = 0.56;
 
@@ -93,7 +93,7 @@ export function Globe() {
         new three.ShaderMaterial({
           uniforms: {
             uCore: { value: new three.Color("#0b0b0f") },
-            uRim: { value: new three.Color("#6c5ce7") },
+            uRim: { value: new three.Color("#9a5f2e") },
           },
           vertexShader: `
             varying vec3 vNormal;
@@ -193,7 +193,7 @@ export function Globe() {
             uSize: { value: 0.0105 },
             uScale: dotScale,
             uPlain: { value: new three.Color("#f1f1f6") },
-            uReach: { value: new three.Color("#8b7af2") },
+            uReach: { value: new three.Color("#c08a5e") },
           },
           vertexShader: `
             attribute float aReach;
@@ -258,7 +258,7 @@ export function Globe() {
           depthWrite: false,
           uniforms: {
             uTime,
-            uColour: { value: new three.Color("#7f6df0") },
+            uColour: { value: new three.Color("#b07a4a") },
           },
           vertexShader: `
             varying float vT;
@@ -524,7 +524,7 @@ export function Globe() {
             data-dot=""
             width="6"
             height="6"
-            fill={index === 0 ? "#ffffff" : "#8b7af2"}
+            fill={index === 0 ? "#ffffff" : "#c08a5e"}
             style={{ opacity: 0 }}
           />
         ))}

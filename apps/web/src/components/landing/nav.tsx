@@ -11,7 +11,7 @@
  * light one, and a full-width bar is too big to split the difference the way a small
  * pill could.
  *
- * The hairline along the bottom doubles as the read-through: it fills violet as you
+ * The hairline along the bottom doubles as the read-through: it fills as you
  * move down the page, and the section you are currently in is the one lit in the
  * link row. Both are facts about where you are, which is the only thing a nav on a
  * one-page site is really for.

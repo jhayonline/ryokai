@@ -76,9 +76,12 @@
   --rx-paper: #f7f7f8;
   --rx-paper-lift: #ffffff;
 
-  --rx-violet: #6c5ce7;
-  --rx-violet-lift: #8b7af2;
-  --rx-violet-deep: #5948d2;
+  /* Roasted coffee. Three depths: the fill, which carries white text; the crema,
+   * light enough to read as small text on the dark half of the page and as a drawn
+   * stroke on the light half; and the pressed state under the fill. */
+  --rx-coffee: #6f4e37;
+  --rx-coffee-lift: #b07a4a;
+  --rx-coffee-deep: #513726;
 
   --rx-on-dark: #ffffff;
   --rx-on-dark-dim: #9b9ba6;
@@ -912,7 +915,7 @@
  *
  * Signing in is the first thing a visitor does after the landing page, so it is the
  * worst possible place for the brand to change. Same dark room, same halftone, same
- * violet, same instrument face on the labels — one card, narrow, because these pages
+ * coffee, same instrument face on the labels — one card, narrow, because these pages
  * exist to be got through.
  * ======================================================================== */
 
@@ -962,7 +965,7 @@
   }
 
   .rx-auth__brand b {
-    color: var(--rx-violet-lift);
+    color: var(--rx-coffee-lift);
     font-weight: inherit;
   }
 
@@ -982,7 +985,7 @@
 
   .rx-auth__claim em {
     font-style: normal;
-    color: var(--rx-violet-lift);
+    color: var(--rx-coffee-lift);
   }
 
   .rx-auth__foot {
@@ -1078,11 +1081,11 @@
 
   .rx-input input:focus {
     outline: none;
-    border-bottom-color: var(--rx-violet);
+    border-bottom-color: var(--rx-coffee);
   }
 
   .rx-input input:focus-visible {
-    outline: 2px solid var(--rx-violet);
+    outline: 2px solid var(--rx-coffee);
     outline-offset: 6px;
   }
 
@@ -1123,7 +1126,7 @@
     margin-top: 2rem;
     padding: 1rem 1.5rem;
     border: 0;
-    background: var(--rx-violet);
+    background: var(--rx-coffee);
     color: #fff;
     font-family: var(--font-mono);
     font-size: 0.8125rem;
@@ -1135,7 +1138,7 @@
   }
 
   .rx-submit:hover:not(:disabled) {
-    background: var(--rx-violet-deep);
+    background: var(--rx-coffee-deep);
   }
 
   .rx-submit:disabled {
@@ -1175,8 +1178,8 @@
 
   .rx-auth__card a:hover,
   .rx-auth__intro button:hover {
-    color: var(--rx-violet);
-    text-decoration-color: var(--rx-violet);
+    color: var(--rx-coffee);
+    text-decoration-color: var(--rx-coffee);
   }
 
   /*
@@ -1267,7 +1270,7 @@
   }
 
   .rail-brand b {
-    color: var(--rx-violet-lift);
+    color: var(--rx-coffee-lift);
     font-weight: inherit;
   }
 
@@ -1286,7 +1289,7 @@
   }
 
   .console__side .side-nav__item[aria-current="page"] {
-    background: var(--rx-violet);
+    background: var(--rx-coffee);
     color: #fff;
   }
 
@@ -1401,14 +1404,14 @@
   }
 
   .console__main .btn--solid {
-    background: var(--rx-violet);
-    border-color: var(--rx-violet);
+    background: var(--rx-coffee);
+    border-color: var(--rx-coffee);
     color: #fff;
   }
 
   .console__main .btn--solid:hover {
-    background: var(--rx-violet-deep);
-    border-color: var(--rx-violet-deep);
+    background: var(--rx-coffee-deep);
+    border-color: var(--rx-coffee-deep);
   }
 
   .console__main .btn--ghost {
@@ -1437,16 +1440,16 @@
     font-weight: 500;
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: var(--rx-violet);
+    color: var(--rx-coffee);
   }
 
   .console__main :focus-visible,
   .console__side :focus-visible {
-    outline-color: var(--rx-violet);
+    outline-color: var(--rx-coffee);
   }
 
   .console__side :focus-visible {
-    outline-color: var(--rx-violet-lift);
+    outline-color: var(--rx-coffee-lift);
   }
 
   /* An empty screen is an invitation to act, so it gets the display face and the

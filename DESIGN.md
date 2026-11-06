@@ -15,8 +15,8 @@ dark room (`#121214`, dot-screened like a newsprint halftone) is where the machi
 talks — the globe, the deploy reel, the brief form. The light room (`#f7f7f8`) is
 where a person does — the framework register, the argument, the reasons. The
 floating nav is a sheet of frosted glass rather than a bar with a colour, so it
-picks up whichever room it is currently over; over the violet footer it goes
-lavender without anyone having to write that rule.
+picks up whichever room it is currently over, and it takes the light footer's
+side without anyone having to write that rule.
 
 The memorable element is the hero globe: a point cloud of the world's landmasses,
 one square dot per cell of a pre-rasterised land mask, wrapped around an unlit
@@ -25,8 +25,9 @@ arrives from. It is the only thing on the page a visitor can take hold of, and t
 is the point — "close to your users" is a claim until you spin it round and find
 Accra lit up.
 
-One accent, violet, and it only ever means *this is the live one*: the region on
-the globe, the selected framework, the primary action, the whole footer.
+One accent, roasted coffee, and it only ever means *this is the live one*: the
+region on the globe, the selected framework, the primary action, the footer's
+signature.
 
 ## Tokens
 
@@ -38,8 +39,9 @@ The public tokens live in `apps/web/src/app/landing.css` under `.rx-page`.
 | `--rx-void-deep` | `#0a0a0c` | Cards and plates inside it |
 | `--rx-panel` | `#2b2b2f` | The bed a framework's name sits on |
 | `--rx-paper` | `#f7f7f8` | The light room |
-| `--rx-violet` | `#6c5ce7` | Live, selected, primary, footer |
-| `--rx-violet-lift` | `#8b7af2` | The drawn stroke, and accents on dark |
+| `--rx-coffee` | `#6f4e37` | Live, selected, primary. Carries white text. |
+| `--rx-coffee-lift` | `#b07a4a` | The crema: the drawn stroke, and accents on dark |
+| `--rx-coffee-deep` | `#513726` | Pressed, under the fill |
 
 The console keeps its own set in `apps/web/src/app/globals.css` under `@theme`:
 cedi green for running and credited, amber for metered-while-asleep. Those two
