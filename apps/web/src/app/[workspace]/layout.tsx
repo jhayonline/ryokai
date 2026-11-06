@@ -10,8 +10,11 @@ import { workspacesFor } from "@/server/workspaces.ts";
 /**
  * The console frame.
  *
- * Navigation lives down the side because this is somewhere people stay, and a list
- * they are reading should not take its own controls off the screen as they scroll.
+ * A dark rail and a light workspace. Navigation lives down the side because this is
+ * somewhere people stay, and a list they are reading should not take its own
+ * controls off the screen as they scroll. The rail is the one dark thing on the
+ * screen: it is chrome, and keeping it visibly separate from the work is what stops
+ * a page of deployments from reading as part of the furniture.
  */
 export default async function WorkspaceLayout({
   children,
@@ -27,11 +30,8 @@ export default async function WorkspaceLayout({
   return (
     <div className="console">
       <aside className="console__side">
-        <Link href="/" className="brand-mark px-1.5 pt-1" aria-label="Ryokai home">
-          <span aria-hidden="true" className="brand-mark__glyph">
-            ★
-          </span>
-          <span>Ryokai</span>
+        <Link href="/" className="rail-brand" aria-label="Ryokai home">
+          Ryo<b>kai</b>
         </Link>
 
         <div className="min-w-0 flex-1 lg:flex-none">

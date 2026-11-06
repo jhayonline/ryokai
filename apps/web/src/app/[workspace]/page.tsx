@@ -63,21 +63,19 @@ export default async function ProjectsPage({
 /** An empty screen is an invitation to act, so it says what the next step is. */
 function EmptyState({ slug, canCreate }: { slug: string; canCreate: boolean }) {
   return (
-    <div className="plate mx-auto mt-6 max-w-xl bg-paper p-8 text-center">
-      <p className="text-[1.0625rem] font-semibold">Deploy your first project</p>
-      <p className="mx-auto mt-2 max-w-[46ch] text-[0.9375rem] leading-relaxed text-ink-soft">
+    <div className="console-empty">
+      <h2>Deploy your first project</h2>
+      <p>
         Connect a GitHub repository and Ryokai works out how it builds, builds it, and
         gives it a URL in Accra. Nothing to configure first.
       </p>
 
       {canCreate ? (
-        <Link href={`/${slug}/new`} className="btn btn--solid mt-6">
+        <Link href={`/${slug}/new`} className="btn btn--solid">
           Connect a repository
         </Link>
       ) : (
-        <p className="mt-6 text-[0.875rem] text-ink-faint">
-          Ask a maintainer to connect one.
-        </p>
+        <p>Ask a maintainer to connect one.</p>
       )}
     </div>
   );
