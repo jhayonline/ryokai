@@ -1,23 +1,35 @@
 import type { Metadata, Viewport } from "next";
-import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { Archivo, Inter, JetBrains_Mono } from "next/font/google";
 import type { ReactNode } from "react";
 import "./globals.css";
 
 /*
- * Two families with clearly separate jobs.
+ * Three families, each with a job nobody else can do.
  *
- * Plus Jakarta Sans does everything structural. It is geometric enough to hold a
- * headline at seventy-two pixels without looking like a system font, and humanist
- * enough to read at fourteen — and its figures are even-width, which matters on a
- * page that is mostly money.
+ * Archivo is the voice. It is a grotesque with flat terminals and a wide, confident
+ * black weight, which is the only way a headline survives being set at ninety pixels
+ * across a dark page: lighter faces go spindly, condensed ones go shouty. It appears
+ * nowhere below 24px.
  *
- * JetBrains Mono appears only inside the product: release lines, log output, commit
- * hashes, the figures on a meter. Monospace as a decorative label for small text is a
- * tic; monospace where the thing genuinely is machine output is just correct.
+ * Inter carries running prose. It was drawn for screens, its figures line up, and at
+ * sixteen pixels against Archivo's black it reads as the quiet half of a conversation
+ * rather than a different brand.
+ *
+ * JetBrains Mono is the instrument panel. Region codes, build traces, field labels,
+ * the word MENU, the lowercase half of the hero headline — anything the machine
+ * knows rather than the marketing department. Monospace used as decoration is a tic;
+ * monospace used where the content genuinely is machine output is just correct.
  */
-const sans = Plus_Jakarta_Sans({
+const display = Archivo({
   subsets: ["latin"],
-  variable: "--font-plus-jakarta",
+  variable: "--font-archivo",
+  display: "swap",
+  weight: ["600", "700", "800", "900"],
+});
+
+const sans = Inter({
+  subsets: ["latin"],
+  variable: "--font-inter",
   display: "swap",
 });
 
@@ -25,12 +37,12 @@ const mono = JetBrains_Mono({
   subsets: ["latin"],
   variable: "--font-jetbrains",
   display: "swap",
-  weight: ["400", "500"],
+  weight: ["400", "500", "700"],
 });
 
 export const metadata: Metadata = {
   title: {
-    default: "Ryokai — deploy from GitHub, billed in cedis",
+    default: "Ryokai — where your code finds its region",
     template: "%s · Ryokai",
   },
   description:
@@ -40,12 +52,15 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#ffffff",
+  themeColor: "#121214",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={`${sans.variable} ${mono.variable}`}>
+    <html
+      lang="en"
+      className={`${display.variable} ${sans.variable} ${mono.variable}`}
+    >
       <body>{children}</body>
     </html>
   );

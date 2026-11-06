@@ -49,7 +49,8 @@
    * only cool ink on the page, so in-flight reads as neither good nor bad. */
   --color-work: #3a4a6b;
 
-  --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-archivo), var(--font-inter), ui-sans-serif, sans-serif;
   --font-mono: var(--font-jetbrains), ui-monospace, "SF Mono", monospace;
 
   --text-display: clamp(2.75rem, 1.4rem + 4.6vw, 5.25rem);
