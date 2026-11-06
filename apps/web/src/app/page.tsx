@@ -1,3 +1,4 @@
+import { Answers } from "@/components/landing/answers.tsx";
 import { Argument } from "@/components/landing/argument.tsx";
 import { Brief } from "@/components/landing/brief.tsx";
 import { Footer } from "@/components/landing/footer.tsx";
@@ -36,6 +37,7 @@ export default async function Home() {
         <Reel />
         <Rates rates={rates} />
         <Reasons wakes={wakes} />
+        <Answers />
         <Brief />
       </main>
 

@@ -12,12 +12,13 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Arrow, Stroke } from "./marks.tsx";
+import { TECH_MARKS, type TechKey } from "./tech-marks.ts";
 
 interface Framework {
   readonly name: string;
   readonly note: string;
-  /** The language, which is what the eye is sorting this list by. */
-  readonly tag: string;
+  /** Its own mark, which the eye finds faster than any label would. */
+  readonly mark: TechKey;
   readonly family: string;
   readonly detected: string;
   readonly starts: string;
@@ -26,7 +27,7 @@ interface Framework {
 const FRAMEWORKS: readonly [Framework, ...Framework[]] = [
   {
     name: "Next.js",
-    tag: "JS",
+    mark: "next",
     note: "App Router · Pages Router",
     family: "JavaScript · server rendered",
     detected: "next.config.ts",
@@ -34,7 +35,7 @@ const FRAMEWORKS: readonly [Framework, ...Framework[]] = [
   },
   {
     name: "Bun",
-    tag: "JS",
+    mark: "bun",
     note: "Bun.serve · Elysia · Hono",
     family: "JavaScript · runtime",
     detected: "bun.lock",
@@ -42,7 +43,7 @@ const FRAMEWORKS: readonly [Framework, ...Framework[]] = [
   },
   {
     name: "Node",
-    tag: "JS",
+    mark: "node",
     note: "Express · Fastify · Nest",
     family: "JavaScript · server",
     detected: "package.json",
@@ -50,7 +51,7 @@ const FRAMEWORKS: readonly [Framework, ...Framework[]] = [
   },
   {
     name: "Django",
-    tag: "PY",
+    mark: "django",
     note: "Gunicorn · ASGI · Celery",
     family: "Python · server rendered",
     detected: "manage.py",
@@ -58,7 +59,7 @@ const FRAMEWORKS: readonly [Framework, ...Framework[]] = [
   },
   {
     name: "FastAPI",
-    tag: "PY",
+    mark: "fastapi",
     note: "Uvicorn · ASGI",
     family: "Python · API",
     detected: "pyproject.toml",
@@ -66,7 +67,7 @@ const FRAMEWORKS: readonly [Framework, ...Framework[]] = [
   },
   {
     name: "Rails",
-    tag: "RB",
+    mark: "rails",
     note: "Puma · Sidekiq",
     family: "Ruby · server rendered",
     detected: "Gemfile",
@@ -74,7 +75,7 @@ const FRAMEWORKS: readonly [Framework, ...Framework[]] = [
   },
   {
     name: "Laravel",
-    tag: "PHP",
+    mark: "laravel",
     note: "Octane · Horizon",
     family: "PHP · server rendered",
     detected: "artisan",
@@ -82,7 +83,7 @@ const FRAMEWORKS: readonly [Framework, ...Framework[]] = [
   },
   {
     name: "Go",
-    tag: "GO",
+    mark: "go",
     note: "net/http · Chi · Echo",
     family: "Go · compiled binary",
     detected: "go.mod",
@@ -90,7 +91,7 @@ const FRAMEWORKS: readonly [Framework, ...Framework[]] = [
   },
   {
     name: "SvelteKit",
-    tag: "JS",
+    mark: "svelte",
     note: "adapter-node",
     family: "JavaScript · server rendered",
     detected: "svelte.config.js",
@@ -98,7 +99,7 @@ const FRAMEWORKS: readonly [Framework, ...Framework[]] = [
   },
   {
     name: "Astro",
-    tag: "JS",
+    mark: "astro",
     note: "SSR · hybrid output",
     family: "JavaScript · server rendered",
     detected: "astro.config.mjs",
@@ -106,7 +107,7 @@ const FRAMEWORKS: readonly [Framework, ...Framework[]] = [
   },
   {
     name: "Nuxt",
-    tag: "JS",
+    mark: "nuxt",
     note: "Nitro · node-server",
     family: "JavaScript · server rendered",
     detected: "nuxt.config.ts",
@@ -114,7 +115,7 @@ const FRAMEWORKS: readonly [Framework, ...Framework[]] = [
   },
   {
     name: "Phoenix",
-    tag: "EX",
+    mark: "phoenix",
     note: "Elixir releases",
     family: "Elixir · server rendered",
     detected: "mix.exs",
@@ -170,7 +171,7 @@ export function Frameworks() {
                     <span className="rx-row__index">
                       {String(index + 1).padStart(2, "0")}
                     </span>
-                    <span className="rx-row__mark">{entry.tag}</span>
+                    <TechMark name={entry.mark} />
                     <span>
                       <span className="rx-row__name">{entry.name}</span>
                       <span className="rx-row__note">{entry.note}</span>
@@ -187,7 +188,7 @@ export function Frameworks() {
           <div className="rx-preview">
             <div className="rx-preview__bed">
               <span className="rx-preview__chip">{framework.family}</span>
-              <span className="rx-preview__mark">{framework.name}</span>
+              <TechMark name={framework.mark} size={96} />
             </div>
 
             <div className="rx-preview__body">
@@ -214,5 +215,29 @@ export function Frameworks() {
         </div>
       </div>
     </section>
+  );
+}
+
+/**
+ * A framework's own mark.
+ *
+ * Monochrome and drawn at whatever size it is given, because a register of thirteen
+ * logos in thirteen brand colours is a fruit salad — and because the row this sits
+ * in inverts when it is selected, so the mark has to be able to go white.
+ */
+function TechMark({ name, size = 22 }: { name: TechKey; size?: number }) {
+  const mark = TECH_MARKS[name];
+
+  return (
+    <svg
+      className="rx-mark"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      role="img"
+      aria-label={mark.title}
+    >
+      <path d={mark.path} fill="currentColor" />
+    </svg>
   );
 }

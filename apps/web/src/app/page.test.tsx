@@ -100,6 +100,12 @@ describe("public landing page", () => {
     expect(markup).not.toMatch(/trusted by/i);
     expect(markup).not.toMatch(/customers love/i);
     expect(markup).toContain("How a deploy goes");
+
+    // The answers grid is where a wall of customer quotes would sit. It carries the
+    // questions people ask instead, so nothing in it should read as attribution to
+    // a person who does not exist.
+    expect(markup).not.toMatch(/Founder,|Co-founder,|CEO,/);
+    expect(markup).toContain("Straight answers");
   });
 
   test("renders every exhibit, not only the open one", () => {
