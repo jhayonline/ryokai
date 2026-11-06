@@ -65,47 +65,69 @@ export function Reasons({
   const bar = useRef<HTMLSpanElement>(null);
   const reduced = useRef(false);
 
-  /**
-   * How far the pinned layout can travel before the section lets go, and where the
-   * reader currently is along it. Zero when the pin is off, which is the signal for
-   * everything else to fall back to clicking.
+  // The scroll handler is registered once and has to read the current tab without
+  // being torn down and rebuilt every time it changes one.
+  const at = useRef(0);
+  at.current = active;
+
+  /*
+   * The geometry is measured when it can change and never while scrolling.
+   *
+   * Reading offsetHeight and getBoundingClientRect inside a scroll handler forces a
+   * layout on every tick; caching them leaves the handler as arithmetic over
+   * scrollY, which also means it does not have to wait for an animation frame to
+   * deliver it. On a page carrying a WebGL globe, frames are not something to make
+   * reading the scroll position depend on.
+   *
+   * Null when the pin is off, which is the signal for everything else to fall back
+   * to clicking.
    */
-  const span = () => {
+  const reach = useRef<{ start: number; travel: number } | null>(null);
+
+  const remeasure = () => {
     const outer = track.current;
     const inner = pin.current;
-    if (outer === null || inner === null) return null;
+    if (outer === null || inner === null) {
+      reach.current = null;
+      return;
+    }
 
     const travel = outer.offsetHeight - inner.offsetHeight;
-    if (travel <= 0) return null;
+    if (travel <= 0) {
+      reach.current = null;
+      return;
+    }
 
-    // Measured from the viewport rather than offsetTop: the track's offset parent is
-    // the section, which is positioned, so offsetTop is zero and says nothing about
+    // From the viewport rather than offsetTop: the track's offset parent is the
+    // section, which is positioned, so offsetTop is zero and says nothing about
     // where on the page this is.
     const top = Number.parseFloat(getComputedStyle(inner).top) || 0;
-    const page = outer.getBoundingClientRect().top + window.scrollY;
-    return { travel, start: page - top };
+    reach.current = {
+      travel,
+      start: outer.getBoundingClientRect().top + window.scrollY - top,
+    };
   };
 
   useEffect(() => {
+    const outer = track.current;
+    if (outer === null) return;
+
     reduced.current = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    let queued = false;
+    const paint = () => {
+      const here = reach.current;
 
-    const measure = () => {
-      queued = false;
-
-      const reach = span();
-      if (reach === null) {
-        // Not pinned. The progress rule follows whichever tab was clicked.
+      if (here === null) {
+        // Not pinned. The rule follows whichever tab was clicked instead.
         if (bar.current !== null) {
-          bar.current.style.width = `${((active + 1) / TABS.length) * 100}%`;
+          bar.current.style.width = `${((at.current + 1) / TABS.length) * 100}%`;
         }
         return;
       }
 
       const gone = Math.min(
         1,
-        Math.max(0, (window.scrollY - reach.start) / reach.travel),
+        Math.max(0, (window.scrollY - here.start) / here.travel),
       );
 
       if (bar.current !== null) bar.current.style.width = `${gone * 100}%`;
@@ -114,33 +136,40 @@ export function Reasons({
       setActive((was) => (was === next ? was : next));
     };
 
-    const onScroll = () => {
-      if (queued) return;
-      queued = true;
-      requestAnimationFrame(measure);
+    const settle = () => {
+      remeasure();
+      paint();
     };
 
-    measure();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
+    settle();
+
+    // Fonts landing and the exhibit changing height both move the track under us.
+    const watcher = new ResizeObserver(settle);
+    watcher.observe(outer);
+
+    window.addEventListener("scroll", paint, { passive: true });
+    window.addEventListener("resize", settle);
 
     return () => {
-      window.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
+      watcher.disconnect();
+      window.removeEventListener("scroll", paint);
+      window.removeEventListener("resize", settle);
     };
-  }, [active]);
+  }, []);
 
   /** Clicking a tab means "take me to that part of the scroll", not "swap the card". */
   const show = (index: number) => {
-    const reach = span();
-    if (reach === null) {
+    remeasure();
+    const here = reach.current;
+
+    if (here === null) {
       setActive(index);
       return;
     }
 
-    const step = reach.travel / TABS.length;
+    const step = here.travel / TABS.length;
     window.scrollTo({
-      top: reach.start + step * (index + 0.5),
+      top: here.start + step * (index + 0.5),
       behavior: reduced.current ? "auto" : "smooth",
     });
   };

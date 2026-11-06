@@ -1125,12 +1125,32 @@
 
 .rx-reasons-track {
   height: calc(100svh + 4 * var(--rx-reason-step));
+  /* Swapping the exhibit changes what is on the page, and Chrome will quietly move
+   * the scroll position to keep it looking still. Here that feeds straight back into
+   * the reading that chose the exhibit, so it is turned off. */
+  overflow-anchor: none;
 }
 
+/*
+ * Exactly the height of what is left under the nav, so the pin always fits the
+ * screen and — more to the point — its height never depends on which exhibit is
+ * open. Measuring travel against a box that changes size while you scroll through it
+ * is how a step gets skipped.
+ */
 .rx-reasons-pin {
   position: sticky;
   top: var(--rx-nav-height);
-  padding-block: clamp(2rem, 5vh, 4rem);
+  height: calc(100svh - var(--rx-nav-height));
+  display: grid;
+  align-content: center;
+  padding-block: clamp(1rem, 3vh, 2.5rem);
+}
+
+.rx-reasons-pin .rx-desk {
+  min-height: min(
+    clamp(22rem, 32vw, 35rem),
+    calc(100svh - var(--rx-nav-height) - 10rem)
+  );
 }
 
 .rx-reasons {
@@ -1847,13 +1867,14 @@
  * the section is a plain stack of tabs again. The script reads the same geometry and
  * stops driving itself from the scroll.
  */
-@media (max-width: 1080px), (max-height: 760px) {
+@media (max-width: 1080px), (max-height: 620px) {
   .rx-reasons-track {
     height: auto;
   }
 
   .rx-reasons-pin {
     position: static;
+    height: auto;
     padding-block: clamp(4.5rem, 9vw, 9rem);
   }
 }
