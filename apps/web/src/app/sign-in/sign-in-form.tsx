@@ -52,7 +52,7 @@ export function SignInForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} noValidate>
+    <form className="rx-auth__form" onSubmit={onSubmit} noValidate>
       <FormProblem message={formProblem} />
 
       <Field
@@ -74,13 +74,8 @@ export function SignInForm() {
 
       <Submit busy={busy}>Sign in</Submit>
 
-      <p className="mt-5 text-sm">
-        <Link
-          href="/forgot-password"
-          className="text-ink-soft underline decoration-rule hover:text-ink"
-        >
-          Forgotten your password?
-        </Link>
+      <p className="rx-auth__aside">
+        <Link href="/forgot-password">Forgotten your password?</Link>
       </p>
     </form>
   );

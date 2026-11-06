@@ -2,8 +2,13 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 /**
- * The frame every account page sits in: the wordmark, one heading, one measure of
- * text. Narrow on purpose — these pages exist to be got through.
+ * The frame every account page sits in.
+ *
+ * The same dark room as the landing page, down to the halftone and the violet,
+ * because signing in is the first thing somebody does after deciding to and it is
+ * the worst possible moment for the brand to change under them.
+ *
+ * One card, narrow on purpose: these pages exist to be got through.
  */
 export function AuthShell({
   title,
@@ -14,30 +19,29 @@ export function AuthShell({
   title: string;
   intro?: string;
   children?: ReactNode;
+  /** The way out of this page, when there is one: sign up, or sign in instead. */
   footer?: ReactNode;
 }) {
   return (
-    <div className="mx-auto flex min-h-screen max-w-md flex-col px-4 py-10 sm:py-16">
-      <Link href="/" className="brand-mark" aria-label="Ryokai home">
-        <span aria-hidden="true" className="brand-mark__glyph">
-          ★
-        </span>
-        <span>Ryokai</span>
+    <div className="rx-auth rx-screen">
+      <Link className="rx-auth__brand" href="/" aria-label="Ryokai home">
+        Ryo<b>kai</b>
       </Link>
 
-      <main className="plate mt-8 bg-paper">
-        <div className="p-6 sm:p-8">
-          <h1 className="text-[1.75rem]">{title}</h1>
+      <main className="rx-auth__card">
+        <h1 className="rx-auth__title">{title}</h1>
 
-          {intro !== undefined && (
-            <p className="mt-3 text-base leading-relaxed text-ink-soft">{intro}</p>
-          )}
+        {intro !== undefined && <p className="rx-auth__intro">{intro}</p>}
 
-          {children ?? null}
-        </div>
+        {children ?? null}
+
+        {footer !== undefined && <div className="rx-auth__aside">{footer}</div>}
       </main>
 
-      {footer !== undefined && <div className="mt-6 text-base text-ink-soft">{footer}</div>}
+      <div className="rx-auth__foot">
+        <span>Accra, Ghana</span>
+        <Link href="/">Back to ryokai</Link>
+      </div>
     </div>
   );
 }

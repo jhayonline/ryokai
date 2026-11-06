@@ -30,32 +30,26 @@ export function ForgotPasswordForm() {
   // account" here would turn this form into a way to find out who has one.
   if (sent) {
     return (
-      <div className="mt-6">
-        <p className="text-base leading-relaxed">
+      <div>
+        <p className="rx-auth__said">
           If that address has an account, a link is on its way. It is good for one hour.
         </p>
-        <p className="mt-4 text-base text-ink-soft">
+        <p className="rx-auth__intro">
           Nothing arrived? Check the address you typed, then{" "}
-          <button
-            type="button"
-            onClick={() => setSent(false)}
-            className="text-ink underline decoration-rule hover:decoration-cedi"
-          >
+          <button type="button" onClick={() => setSent(false)}>
             try again
           </button>
           .
         </p>
-        <p className="mt-6 text-sm">
-          <Link href="/sign-in" className="text-ink-soft underline decoration-rule hover:text-ink">
-            Back to sign in
-          </Link>
+        <p className="rx-auth__aside">
+          <Link href="/sign-in">Back to sign in</Link>
         </p>
       </div>
     );
   }
 
   return (
-    <form onSubmit={onSubmit} noValidate>
+    <form className="rx-auth__form" onSubmit={onSubmit} noValidate>
       <FormProblem message={failure?.message ?? null} />
       <Field
         label="Email"

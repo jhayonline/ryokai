@@ -10,23 +10,24 @@ interface FieldProps extends InputHTMLAttributes<HTMLInputElement> {
 /**
  * A labelled input with its problem attached.
  *
- * The message sits under the field it belongs to rather than in a summary at the top,
- * so a long form does not make you scroll to find out which box is wrong.
+ * The message sits under the field it belongs to rather than in a summary at the
+ * top, so a long form does not make you scroll to find out which box is wrong.
+ *
+ * Underlined rather than boxed, to match the brief form on the public page: a box on
+ * a dark panel needs a fill to be visible at all, and a column of filled boxes is a
+ * tax return.
  */
 export function Field({ label, name, hint, problem, ...input }: FieldProps) {
-  const describedBy = problem !== undefined ? `${name}-problem` : hint !== undefined ? `${name}-hint` : undefined;
+  const describedBy =
+    problem !== undefined
+      ? `${name}-problem`
+      : hint !== undefined
+        ? `${name}-hint`
+        : undefined;
 
   return (
-    <div className="mt-5">
-      <label htmlFor={name} className="block text-[0.9375rem] font-medium">
-        {label}
-      </label>
-
-      {hint !== undefined && problem === undefined && (
-        <p id={`${name}-hint`} className="mt-1 text-sm text-ink-faint">
-          {hint}
-        </p>
-      )}
+    <label className="rx-input" htmlFor={name} data-wrong={problem !== undefined ? "" : undefined}>
+      <span>{label}</span>
 
       <input
         {...input}
@@ -34,27 +35,26 @@ export function Field({ label, name, hint, problem, ...input }: FieldProps) {
         name={name}
         aria-invalid={problem !== undefined}
         aria-describedby={describedBy}
-        className={`mt-2 w-full rounded-lg border bg-paper px-3.5 py-2.5 text-base text-ink transition-colors placeholder:text-ink-faint focus:outline-none focus-visible:border-cedi ${
-          problem === undefined ? "border-rule hover:border-ink-faint" : "border-charge"
-        }`}
       />
 
-      {problem !== undefined && (
-        <p id={`${name}-problem`} className="mt-1.5 text-sm text-charge">
-          {problem}
-        </p>
+      {hint !== undefined && problem === undefined && (
+        <span id={`${name}-hint`} className="rx-input__note">
+          {hint}
+        </span>
       )}
-    </div>
+
+      {problem !== undefined && (
+        <span id={`${name}-problem`} className="rx-input__wrong">
+          {problem}
+        </span>
+      )}
+    </label>
   );
 }
 
 export function Submit({ children, busy }: { children: string; busy: boolean }) {
   return (
-    <button
-      type="submit"
-      disabled={busy}
-      className="btn btn--solid mt-7 h-11 w-full disabled:border-ink-faint disabled:bg-ink-faint"
-    >
+    <button type="submit" className="rx-submit" disabled={busy}>
       {busy ? "Working…" : children}
     </button>
   );
@@ -65,10 +65,7 @@ export function FormProblem({ message }: { message: string | null }) {
   if (message === null) return null;
 
   return (
-    <p
-      role="alert"
-      className="mt-5 rounded-lg border border-charge/30 bg-charge-wash px-3.5 py-2.5 text-[0.9375rem] text-charge"
-    >
+    <p role="alert" className="rx-alert">
       {message}
     </p>
   );

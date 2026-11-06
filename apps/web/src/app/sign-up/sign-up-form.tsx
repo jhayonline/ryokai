@@ -44,7 +44,7 @@ export function SignUpForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} noValidate>
+    <form className="rx-auth__form" onSubmit={onSubmit} noValidate>
       <FormProblem message={formProblem} />
 
       <Field

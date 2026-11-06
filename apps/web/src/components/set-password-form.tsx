@@ -71,7 +71,7 @@ export function SetPasswordForm({
   const invalid = failure?.code === "invalid_token";
 
   return (
-    <form onSubmit={onSubmit} noValidate>
+    <form className="rx-auth__form" onSubmit={onSubmit} noValidate>
       <FormProblem
         message={
           invalid

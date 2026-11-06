@@ -12,7 +12,7 @@ export default function SignInPage() {
       footer={
         <p>
           No account yet?{" "}
-          <Link href="/sign-up" className="text-ink underline decoration-rule hover:decoration-cedi">
+          <Link href="/sign-up">
             Create one
           </Link>
         </p>
@@ -24,7 +24,7 @@ export default function SignInPage() {
         this the build fails at export time rather than at type-check or in dev, which
         is a long way from where the mistake was made.
       */}
-      <Suspense fallback={<p className="mt-6 text-base text-ink-soft">Loading…</p>}>
+      <Suspense fallback={<p className="rx-auth__intro">Loading…</p>}>
         <SignInForm />
       </Suspense>
     </AuthShell>

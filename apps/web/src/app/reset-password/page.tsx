@@ -16,10 +16,8 @@ export default async function ResetPasswordPage({
         title="That link is incomplete"
         intro="The reset link is missing its token. Open it again from the email, or ask for a new one."
       >
-        <p className="mt-6 text-base">
-          <a href="/forgot-password" className="text-ink underline decoration-rule">
-            Request a new link
-          </a>
+        <p className="rx-auth__aside">
+          <a href="/forgot-password">Request a new link</a>
         </p>
       </AuthShell>
     );

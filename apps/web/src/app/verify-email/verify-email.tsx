@@ -27,7 +27,7 @@ export function VerifyEmail({ token }: { token: string }) {
   }, [token]);
 
   if (state === "working") {
-    return <p className="mt-6 text-base text-ink-soft">One moment.</p>;
+    return <p className="rx-auth__intro">One moment.</p>;
   }
 
   if (state === "invalid") {
