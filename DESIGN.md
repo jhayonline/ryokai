@@ -8,44 +8,73 @@ immediate, local, and financially legible before a visitor creates an account.
 
 ## Visual direction
 
-**Name:** Precision infrastructure.
+**Name:** Two rooms and one accent.
 
-The UI combines the credibility of a financial instrument with the spatial
-confidence of a deployment network. It avoids generic SaaS gradients and
-dashboard-card clutter. The memorable element is a dark **Accra deployment
-field**: an abstract coordinate grid with live-looking regional nodes that makes
-the local infrastructure promise visible without pretending to be a literal map.
+The page alternates between a dark room and a light one, and never between. The
+dark room (`#121214`, dot-screened like a newsprint halftone) is where the machine
+talks — the globe, the deploy reel, the brief form. The light room (`#f7f7f8`) is
+where a person does — the framework register, the argument, the reasons. The
+floating nav is a sheet of frosted glass rather than a bar with a colour, so it
+picks up whichever room it is currently over; over the violet footer it goes
+lavender without anyone having to write that rule.
+
+The memorable element is the hero globe: a point cloud of the world's landmasses,
+one square dot per cell of a pre-rasterised land mask, wrapped around an unlit
+sphere that does the occluding, with arcs leaving Accra for every city traffic
+arrives from. It is the only thing on the page a visitor can take hold of, and that
+is the point — "close to your users" is a claim until you spin it round and find
+Accra lit up.
+
+One accent, violet, and it only ever means *this is the live one*: the region on
+the globe, the selected framework, the primary action, the whole footer.
 
 ## Tokens
 
+The public tokens live in `apps/web/src/app/landing.css` under `.rx-page`.
+
 | Token | Value | Role |
 | --- | --- | --- |
-| Paper | `#dfe4e0` | Main application surface |
-| Paper bright | `#eef1ec` | Raised editorial surface |
-| Ink | `#16231c` | Primary text and dark hero |
-| Cedi | `#2f6b4f` | Available/running state and primary brand action |
-| Charge | `#8c2b2b` | Metered cost state |
-| Gold | `#b9872b` | Focus and rare emphasis |
-| Plate | `#3a4a6b` | Secondary system data |
+| `--rx-void` | `#121214` | The dark room |
+| `--rx-void-deep` | `#0a0a0c` | Cards and plates inside it |
+| `--rx-panel` | `#2b2b2f` | The bed a framework's name sits on |
+| `--rx-paper` | `#f7f7f8` | The light room |
+| `--rx-violet` | `#6c5ce7` | Live, selected, primary, footer |
+| `--rx-violet-lift` | `#8b7af2` | The drawn stroke, and accents on dark |
 
-Use Bodoni Moda only for editorial/display moments and Archivo for operational
-copy, labels, figures, and controls. Controls are compact, squared, and
-deliberate; no decorative gradients or soft floating shadows.
+The console keeps its own set in `apps/web/src/app/globals.css` under `@theme`:
+cedi green for running and credited, amber for metered-while-asleep. Those two
+systems share the three typefaces and nothing else, on purpose — a marketing page
+and an instrument panel want different things from colour.
+
+## Type
+
+| Face | Job |
+| --- | --- |
+| Archivo 800/900 | Headlines, wordmarks, framework names. Never below 24px. |
+| Inter | Running prose, form fields, table bodies. |
+| JetBrains Mono | Region codes, build traces, field labels, buttons, the lowercase half of the hero headline — anything the machine knows rather than the marketing department. |
 
 ## Layout contracts
 
-- Public pages use a 5xl frame with a compact masthead and an expansive hero.
-- Hero content is a split editorial/data composition at desktop and becomes a
-  single readable stack below `lg`.
-- Tiny uppercase tracking labels identify real information groups; never use
-  arbitrary step numbers.
-- Every primary action has a direct label and visible focus state.
-- Reduced motion removes ambient node pulses and transition flourishes.
+- A section commits to one room. `.rx-dark` or `.rx-light`, never a gradient
+  between them.
+- The drawn stroke (`.rx-stroke`) goes under the one word in a heading that carries
+  the sentence, once per section and never twice. It is the only hand-made mark on
+  the page.
+- Every figure quoted to a visitor is read from the table the meter charges from
+  (`lib/money.ts`) or the one the warden measures into (`server/sleep.ts`). The
+  landing page holds no hard-coded prices and no hard-coded latencies.
+- No invented customers. There are none yet, so the deploy reel shows the three
+  stages of a deploy and the marquee shows frameworks.
+- Tab panels are all rendered and the closed ones are `hidden`, so a reader without
+  JavaScript and anything indexing the page still sees every exhibit.
+- Reduced motion stops the globe's drift, the marquee and the stroke animation; the
+  word-by-word reveal resolves to fully lit.
 
 ## Runtime mapping
 
-The canonical tokens live in `apps/web/src/app/globals.css` under `@theme`.
-Public-page composition classes also live there so the visual system does not
-drift into inline one-off styles. `apps/web/src/app/page.tsx` composes the
-marketing surface; existing workspace pages retain the same tokens and control
-semantics.
+`apps/web/src/app/page.tsx` composes the public surface from
+`apps/web/src/components/landing/`. `land-mask.ts` is generated — run
+`bun run scripts/build-land-mask.ts` from `apps/web` to regenerate it, and only
+when the grid resolution changes. Workspace pages keep the console tokens and
+control semantics in `globals.css`.
