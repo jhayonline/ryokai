@@ -1,5 +1,3 @@
-"use client";
-
 /**
  * The opening.
  *
@@ -10,13 +8,10 @@
  */
 
 import Link from "next/link";
-import { useState } from "react";
 import { Globe } from "./globe.tsx";
 import { Arrow, Stroke } from "./marks.tsx";
 
 export function Hero() {
-  const [spinning, setSpinning] = useState(true);
-
   return (
     <section className="rx-hero rx-dark rx-screen">
       <div className="rx-shell">
@@ -50,32 +45,12 @@ export function Hero() {
           </div>
 
           <div className="rx-hero__stage">
-            <Globe spinning={spinning} />
+            <Globe />
           </div>
         </div>
       </div>
 
       <div className="rx-hero__foot">
-        <button
-          type="button"
-          className="rx-iconbtn"
-          onClick={() => setSpinning((was) => !was)}
-          aria-pressed={!spinning}
-        >
-          {spinning ? (
-            <svg width="11" height="13" viewBox="0 0 11 13" aria-hidden="true">
-              <path d="M0 0h3.6v13H0zM7.4 0H11v13H7.4z" fill="currentColor" />
-            </svg>
-          ) : (
-            <svg width="11" height="13" viewBox="0 0 11 13" aria-hidden="true">
-              <path d="M0 0l11 6.5L0 13z" fill="currentColor" />
-            </svg>
-          )}
-          <span className="sr-only">
-            {spinning ? "Stop the globe" : "Spin the globe"}
-          </span>
-        </button>
-
         <p className="rx-label rx-hero__hint">Drag to spin</p>
       </div>
     </section>

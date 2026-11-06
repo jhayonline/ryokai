@@ -619,25 +619,6 @@
   color: var(--rx-on-dark-faint);
 }
 
-.rx-iconbtn {
-  display: inline-grid;
-  place-items: center;
-  width: 42px;
-  height: 42px;
-  border: 1px solid var(--rx-line-dark);
-  background: rgba(255, 255, 255, 0.04);
-  color: #fff;
-  cursor: pointer;
-  transition:
-    background-color 160ms ease,
-    border-color 160ms ease;
-}
-
-.rx-iconbtn:hover {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.4);
-}
-
 /* --- globe ---------------------------------------------------------------- */
 
 .rx-globe {

@@ -48,11 +48,8 @@ function toVector(lat: number, lon: number): [number, number, number] {
   ];
 }
 
-export function Globe({ spinning }: { spinning: boolean }) {
+export function Globe() {
   const host = useRef<HTMLDivElement>(null);
-  const spin = useRef(spinning);
-
-  spin.current = spinning;
 
   useEffect(() => {
     const mount = host.current;
@@ -382,8 +379,10 @@ export function Globe({ spinning }: { spinning: boolean }) {
 
         if (!dragging) {
           // Ease back to the idle drift after a throw, so letting go of the globe
-          // feels like letting go of something with mass.
-          const idle = spin.current && !reduced ? 0.0016 : 0;
+          // feels like letting go of something with mass. Someone who has asked for
+          // less motion gets no drift at all, and a globe that only moves when they
+          // move it.
+          const idle = reduced ? 0 : 0.0016;
           velocity += (idle - velocity) * 0.035;
           world.rotation.y += velocity;
         }
