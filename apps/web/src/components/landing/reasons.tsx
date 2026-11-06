@@ -190,7 +190,7 @@ export function Reasons({
                   build on Ryokai
                 </h2>
 
-                <div style={{ marginTop: "clamp(2.5rem, 5vw, 4.5rem)" }}>
+                <div className="rx-reason__body">
                   <p className="rx-reason__step rx-label">
                     <b>{String(active + 1).padStart(2, "0")}</b>
                     <i aria-hidden="true" />
