@@ -17,17 +17,17 @@ interface Answer {
   readonly question: string;
   readonly answer: string;
   readonly topic: string;
-  /** The dark cards carry a mark, the way the reference's do. */
-  readonly mark?: TechKey | "ryokai";
+  /** The two dark cards carry the mark of the thing they are about. */
+  readonly mark?: TechKey;
 }
 
 const ANSWERS: readonly Answer[] = [
   {
     question: "Do I have to write a Dockerfile?",
     answer:
-      "No, and there is no pipeline to maintain either. We read the repository, show you the framework, build command and start command we found, and you approve that plan before anything runs.",
+      "No, and there is no pipeline to maintain either. We read the repository and tell you what we found — a Django app gets Gunicorn and a port — and you approve that plan before anything runs.",
     topic: "Nothing to configure",
-    mark: "ryokai",
+    mark: "django",
   },
   {
     question: "What happens to the bill when nobody is using my app?",
@@ -71,18 +71,17 @@ const ANSWERS: readonly Answer[] = [
     answer:
       "Somebody in Accra, in your timezone, who can read the same logs you can. We reply to the form below within two working days.",
     topic: "hello@ryokai.gh",
-    mark: "ryokai",
   },
 ];
 
 export function Answers() {
   return (
-    <section className="rx-light rx-band">
+    <section className="rx-light rx-band rx-answers__section">
       <div className="rx-shell">
-        <h2 className="rx-headline rx-answers__title">
-          Straight answers to
+        <h2 className="rx-answers__title">
+          Straight answers to the questions
           <br />
-          what people ask
+          people ask before they sign up
         </h2>
 
         <div className="rx-answers">
@@ -94,28 +93,35 @@ export function Answers() {
             >
               {item.mark !== undefined && (
                 <span className="rx-say__mark">
-                  {item.mark === "ryokai" ? (
-                    <span className="rx-say__wordmark">
-                      Ryo<b>kai</b>
-                    </span>
-                  ) : (
-                    <svg
-                      width="26"
-                      height="26"
-                      viewBox="0 0 24 24"
-                      role="img"
-                      aria-label={TECH_MARKS[item.mark].title}
-                    >
-                      <path d={TECH_MARKS[item.mark].path} fill="currentColor" />
-                    </svg>
-                  )}
+                  <svg
+                    width="28"
+                    height="28"
+                    viewBox="0 0 24 24"
+                    role="img"
+                    aria-label={TECH_MARKS[item.mark].title}
+                  >
+                    <path d={TECH_MARKS[item.mark].path} fill="currentColor" />
+                  </svg>
                 </span>
               )}
 
               <p className="rx-say__q">{item.question}</p>
               <p className="rx-say__a">{item.answer}</p>
 
-              <p className="rx-say__by">{item.topic}</p>
+              {/*
+                Where the reference puts a face and a job title. Every answer here is
+                said by the same party, so the stamp is the same on each one — which
+                is the honest version of an attribution row.
+              */}
+              <div className="rx-say__by">
+                <span>
+                  <b>Ryokai</b>
+                  {item.topic}
+                </span>
+                <span className="rx-say__tile" aria-hidden="true">
+                  R
+                </span>
+              </div>
             </article>
           ))}
         </div>

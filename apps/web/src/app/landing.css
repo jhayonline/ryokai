@@ -2085,15 +2085,31 @@
 /* --- the answers ----------------------------------------------------------
  *
  * The shape a wall of customer quotes takes, carrying the questions people ask
- * instead. Masonry by columns rather than grid: the cards are different lengths
- * because the answers are, and forcing them to a row height would either pad the
- * short ones or clip the long ones.
+ * instead. Soft and rounded where the rest of the page is square: this section is
+ * the page talking back rather than stating, and the cards should feel handed over
+ * rather than ruled onto the paper.
+ *
+ * Masonry by columns rather than grid, because the answers are different lengths
+ * and a row height would either pad the short ones or clip the long ones.
  */
 
+.rx-answers__section {
+  background:
+    linear-gradient(180deg, var(--rx-paper) 0%, rgba(108, 92, 231, 0.07) 100%),
+    var(--rx-paper);
+}
+
+/* Sentence case and a lighter weight, because a question set in the display face at
+ * full black reads as being shouted at rather than asked. */
 .rx-answers__title {
+  margin: 0 auto;
+  max-width: 24ch;
   text-align: center;
-  max-width: 18ch;
-  margin-inline: auto;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  font-size: clamp(1.6rem, 3.2vw, 3.1rem);
+  line-height: 1.14;
+  letter-spacing: -0.028em;
 }
 
 .rx-answers {
@@ -2107,41 +2123,31 @@
   display: flex;
   flex-direction: column;
   margin-bottom: clamp(1rem, 1.6vw, 1.5rem);
-  padding: clamp(1.25rem, 2vw, 1.75rem);
-  border: 1px solid var(--rx-line-light);
+  padding: clamp(1.35rem, 2.1vw, 1.9rem);
+  border-radius: 14px;
+  border: 1px solid rgba(17, 17, 19, 0.055);
   background: #fff;
+  box-shadow: 0 1px 2px rgba(17, 17, 19, 0.03);
 }
 
 .rx-say[data-dark] {
   background: var(--rx-void-deep);
   border-color: var(--rx-void-deep);
   color: #fff;
+  box-shadow: none;
 }
 
 .rx-say__mark {
   display: block;
-  margin-bottom: 1.25rem;
+  margin-bottom: 1.4rem;
   color: #fff;
-}
-
-.rx-say__wordmark {
-  font-family: var(--font-display);
-  font-weight: 800;
-  font-size: 1.05rem;
-  letter-spacing: 0.006em;
-  text-transform: uppercase;
-}
-
-.rx-say__wordmark b {
-  color: var(--rx-violet-lift);
-  font-weight: inherit;
 }
 
 .rx-say__q {
   margin: 0;
-  font-size: clamp(1.0625rem, 1.3vw, 1.3rem);
-  line-height: 1.3;
-  font-weight: 600;
+  font-size: clamp(1.0625rem, 1.25vw, 1.1875rem);
+  line-height: 1.4;
+  font-weight: 500;
   letter-spacing: -0.012em;
 }
 
@@ -2150,7 +2156,7 @@
 }
 
 .rx-say__a {
-  margin: 0.85rem 0 0;
+  margin: 0.7rem 0 0;
   font-size: 0.9375rem;
   line-height: 1.6;
   color: var(--rx-on-light-dim);
@@ -2160,20 +2166,51 @@
   color: var(--rx-on-dark-dim);
 }
 
+/* Pushed to the foot of the card so the row lines up across a column whatever the
+ * answer above it is doing. */
 .rx-say__by {
-  margin: 1.5rem 0 0;
-  padding-top: 0.9rem;
-  border-top: 1px solid var(--rx-line-light);
-  font-family: var(--font-mono);
-  font-size: 0.6875rem;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-top: auto;
+  padding-top: 1.6rem;
+}
+
+.rx-say__by > span:first-child {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.875rem;
+  line-height: 1.45;
   color: var(--rx-on-light-faint);
 }
 
-.rx-say[data-dark] .rx-say__by {
-  border-top-color: rgba(255, 255, 255, 0.14);
-  color: var(--rx-violet-lift);
+.rx-say[data-dark] .rx-say__by > span:first-child {
+  color: var(--rx-on-dark-faint);
+}
+
+.rx-say__by b {
+  display: block;
+  font-weight: 600;
+  color: var(--rx-on-light);
+}
+
+.rx-say[data-dark] .rx-say__by b {
+  color: #fff;
+}
+
+.rx-say__tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 8px;
+  background: var(--rx-violet);
+  color: #fff;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 1.05rem;
+  line-height: 1;
 }
 
 @media (max-width: 1080px) {
