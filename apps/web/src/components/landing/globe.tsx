@@ -320,6 +320,24 @@ export function Globe() {
       resize();
       cleanups.push(() => observer.disconnect());
 
+      /*
+        * Nothing is drawn while the globe is off the screen.
+        *
+        * Ten thousand points and eight tubes every frame for the whole length of the
+        * page is a laptop fan spinning over a sphere nobody is looking at, and on a
+        * machine without much GPU it is also frame budget the rest of the page needs
+        * — the pinned section downstream reads its position in a rAF of its own.
+        */
+      let onScreen = true;
+      const watcher = new IntersectionObserver(
+        (entries) => {
+          onScreen = entries[entries.length - 1]?.isIntersecting ?? true;
+        },
+        { threshold: 0 },
+      );
+      watcher.observe(mount);
+      cleanups.push(() => watcher.disconnect());
+
       let velocity = 0.0016;
       let dragging = false;
       let last = 0;
@@ -375,6 +393,8 @@ export function Globe() {
 
       const tick = () => {
         frame = requestAnimationFrame(tick);
+        if (!onScreen) return;
+
         clock += 1 / 60;
 
         if (!dragging) {
