@@ -147,10 +147,11 @@ export function Footer() {
       </div>
 
       {/* Inside the shell, so the mark starts on the same line the brand column
-          does and ends where the link columns do. */}
+          does and ends where the link columns do. The viewBox stops at the baseline
+          so the letters stand on the edge of the page rather than above it. */}
       <div className="rx-shell">
         <div className="rx-footer__sign" aria-hidden="true">
-          <svg viewBox="0 0 1000 192" preserveAspectRatio="xMidYMin meet">
+          <svg viewBox="0 0 1000 188" preserveAspectRatio="xMidYMin meet">
             <text
               x="0"
               y="188"

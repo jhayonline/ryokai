@@ -1815,12 +1815,11 @@
   color: var(--rx-violet);
 }
 
-/* The whole word, sitting on the bottom edge of the page. The viewBox is cut to the
- * cap height — RYOKAI has no descenders — so there is no slack under the letters
- * pretending to be padding. */
+/* The whole word, standing on the bottom edge of the page. The viewBox stops at the
+ * baseline — RYOKAI has no descenders — so the letters end exactly where the box
+ * does and nothing sits under them. */
 .rx-footer__sign {
   margin-top: clamp(2.5rem, 6vw, 5rem);
-  padding-bottom: clamp(1.25rem, 2.5vw, 2.25rem);
   color: var(--rx-violet);
 }
 
