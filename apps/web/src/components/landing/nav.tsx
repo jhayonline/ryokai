@@ -1,28 +1,114 @@
 "use client";
 
 /**
- * The floating bar.
+ * The bar.
  *
- * It is translucent on purpose. The page alternates between a near-black room and a
- * near-white one, and a bar that picked a side would be wrong half the time; a sheet
- * of frosted glass is right in both, and over the violet footer it goes lavender
- * without anyone having to write that rule down.
+ * Full width, square, sitting on the page rather than floating above it in a
+ * capsule. At the very top it is nothing at all — no background, no rule — so the
+ * hero reads edge to edge and the globe is not competing with a slab of chrome. The
+ * moment you scroll it takes on a background, and that background is read from
+ * whatever section is underneath it: the page alternates between a dark room and a
+ * light one, and a full-width bar is too big to split the difference the way a small
+ * pill could.
  *
- * The brand plate stays opaque, because a logo that dissolves is not a logo.
+ * The hairline along the bottom doubles as the read-through: it fills violet as you
+ * move down the page, and the section you are currently in is the one lit in the
+ * link row. Both are facts about where you are, which is the only thing a nav on a
+ * one-page site is really for.
  */
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Arrow } from "./marks.tsx";
 
 const LINKS = [
-  { href: "#stacks", label: "Frameworks", note: "01" },
-  { href: "#work", label: "How a deploy goes", note: "02" },
-  { href: "#why", label: "Why Ryokai", note: "03" },
-  { href: "#start", label: "Start a deploy", note: "04" },
+  { href: "#stacks", label: "Frameworks" },
+  { href: "#work", label: "How it goes" },
+  { href: "#rates", label: "Rates" },
+  { href: "#why", label: "Why Ryokai" },
 ];
+
+/** How far down the bar has to be before it stops being invisible. */
+const LIFT_AT = 28;
 
 export function Nav() {
   const [open, setOpen] = useState(false);
+  const bar = useRef<HTMLElement>(null);
+  const rule = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    const element = bar.current;
+    if (element === null) return;
+
+    /*
+     * .rx-dark and .rx-light already say which room a section is in — that is the
+     * whole contract of the design system — so the bar asks them rather than being
+     * told again in a second attribute.
+     */
+    const rooms = Array.from(
+      document.querySelectorAll<HTMLElement>(".rx-dark, .rx-light, .rx-footer"),
+    );
+    const marks = LINKS.map((link) =>
+      document.querySelector<HTMLElement>(link.href),
+    );
+    const tabs = Array.from(
+      element.querySelectorAll<HTMLElement>(".rx-nav__links a"),
+    );
+
+    let queued = false;
+
+    const measure = () => {
+      queued = false;
+
+      const y = window.scrollY;
+      element.dataset["lifted"] = String(y > LIFT_AT);
+
+      // Which room the bar's own middle is sitting in.
+      const probe = y + element.offsetHeight / 2;
+      for (const room of rooms) {
+        const top = room.offsetTop;
+        if (probe >= top && probe < top + room.offsetHeight) {
+          element.dataset["room"] = room.classList.contains("rx-light")
+            ? "light"
+            : "dark";
+          break;
+        }
+      }
+
+      const travel = document.documentElement.scrollHeight - window.innerHeight;
+      if (rule.current !== null) {
+        rule.current.style.transform = `scaleX(${travel > 0 ? y / travel : 0})`;
+      }
+
+      // The section whose top has most recently passed under the bar.
+      let current = -1;
+      marks.forEach((mark, index) => {
+        if (mark !== null && mark.getBoundingClientRect().top <= 140) current = index;
+      });
+
+      tabs.forEach((tab, index) => {
+        const on = index === current;
+        tab.toggleAttribute("data-on", on);
+        if (on) tab.setAttribute("aria-current", "true");
+        else tab.removeAttribute("aria-current");
+      });
+    };
+
+    const onScroll = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(measure);
+    };
+
+    measure();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -44,34 +130,48 @@ export function Nav() {
 
   return (
     <>
-      <header className="rx-nav" data-open={open}>
-        <div className="rx-nav__bar">
-          <Link className="rx-nav__brand" href="/" aria-label="Ryokai home">
-            Ryo<b>kai</b>
-          </Link>
+      <header className="rx-nav" ref={bar} data-room="dark" data-open={open}>
+        <Link className="rx-nav__brand" href="/" aria-label="Ryokai home">
+          Ryo<b>kai</b>
+        </Link>
 
-          <button
-            type="button"
-            className="rx-nav__menu"
-            aria-expanded={open}
-            aria-controls="rx-drawer"
-            onClick={() => setOpen((was) => !was)}
-          >
-            {open ? "Close" : "Menu"}
-            <span className="rx-nav__rules" aria-hidden="true">
-              <i />
-              <i />
-            </span>
-          </button>
+        <nav className="rx-nav__links" aria-label="Sections">
+          {LINKS.map((link) => (
+            <a key={link.href} href={link.href}>
+              {link.label}
+            </a>
+          ))}
+        </nav>
+
+        <div className="rx-nav__actions">
+          <Link className="rx-nav__plain" href="/sign-in">
+            Sign in
+          </Link>
+          <Link className="rx-nav__cta" href="/sign-up">
+            Start deploying
+            <Arrow />
+          </Link>
         </div>
+
+        <button
+          type="button"
+          className="rx-nav__menu"
+          aria-expanded={open}
+          aria-controls="rx-drawer"
+          onClick={() => setOpen((was) => !was)}
+        >
+          {open ? "Close" : "Menu"}
+        </button>
+
+        <span className="rx-nav__rule" ref={rule} aria-hidden="true" />
       </header>
 
       <div className="rx-drawer" id="rx-drawer" data-open={open} inert={!open}>
         <ul className="rx-drawer__links">
-          {LINKS.map((link) => (
+          {LINKS.map((link, index) => (
             <li key={link.href}>
               <a href={link.href} onClick={() => setOpen(false)}>
-                <span>{link.note}</span>
+                <span>{String(index + 1).padStart(2, "0")}</span>
                 {link.label}
               </a>
             </li>

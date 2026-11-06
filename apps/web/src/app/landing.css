@@ -40,7 +40,7 @@
 
   --rx-shell: 1620px;
   --rx-gutter: clamp(1.25rem, 4.4vw, 5rem);
-  --rx-nav-height: 60px;
+  --rx-nav-height: 68px;
 
   /* The headline size. Everything else on the page is measured against it. */
   --rx-display: clamp(2.5rem, 5.4vw, 5.5rem);
@@ -264,50 +264,64 @@
 
 /* --- nav ------------------------------------------------------------------ */
 
+/*
+ * Square, full width, and invisible until you scroll. Once it has a background that
+ * background is whichever room is underneath it, because a bar this wide cannot
+ * split the difference between the dark half of the page and the light half the way
+ * a small floating capsule could.
+ */
 .rx-nav {
   position: fixed;
   inset: 0 0 auto 0;
   z-index: 80;
   display: flex;
-  /* Pinned to the gutter, so the pill's left edge lines up with every headline on
-   * the page. Centred, it had nothing to agree with and sat on top of the one thing
-   * the hero wants you to read. */
-  justify-content: flex-start;
-  /* Less the bar's own 5px inset, so it is the brand plate that lands on the
-   * gutter rather than the glass around it. */
-  padding: 14px var(--rx-gutter) 0 calc(var(--rx-gutter) - 5px);
-  pointer-events: none;
+  align-items: center;
+  gap: clamp(1.5rem, 3.6vw, 3.5rem);
+  height: var(--rx-nav-height);
+  padding-inline: var(--rx-gutter);
+  color: #fff;
+  border-bottom: 1px solid transparent;
+  transition:
+    background-color 300ms ease,
+    color 300ms ease,
+    border-color 300ms ease;
 }
 
-.rx-nav__bar {
-  pointer-events: auto;
-  display: flex;
-  align-items: center;
-  width: min(320px, calc(100vw - 2 * var(--rx-gutter)));
-  height: 52px;
-  padding: 5px;
-  border-radius: 13px;
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(18px) saturate(1.5);
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
-  box-shadow: 0 10px 34px -16px rgba(0, 0, 0, 0.6);
-  transition: background-color 260ms ease;
+.rx-nav[data-room="light"] {
+  color: var(--rx-on-light);
+}
+
+.rx-nav[data-lifted="true"] {
+  background: rgba(16, 16, 18, 0.76);
+  backdrop-filter: blur(18px) saturate(1.3);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  border-bottom-color: var(--rx-line-dark);
+}
+
+.rx-nav[data-room="light"][data-lifted="true"] {
+  background: rgba(247, 247, 248, 0.8);
+  border-bottom-color: var(--rx-line-light);
+}
+
+/* Over the open drawer the bar is always on black, whatever it was over before. */
+.rx-nav[data-open="true"],
+.rx-nav[data-open="true"][data-lifted="true"] {
+  background: transparent;
+  border-bottom-color: transparent;
+  color: #fff;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .rx-nav__brand {
-  display: inline-flex;
-  align-items: center;
-  height: 42px;
-  padding-inline: 1.05rem;
-  border-radius: 9px;
-  background: var(--rx-void-deep);
-  color: #fff;
+  flex: none;
   font-family: var(--font-display);
   font-weight: 800;
-  font-size: 1.32rem;
-  letter-spacing: 0.012em;
-  text-decoration: none;
+  font-size: 1.25rem;
+  letter-spacing: 0.006em;
   text-transform: uppercase;
+  text-decoration: none;
+  color: inherit;
 }
 
 .rx-nav__brand b {
@@ -315,48 +329,132 @@
   font-weight: inherit;
 }
 
-.rx-nav__menu {
+.rx-nav[data-room="light"] .rx-nav__brand b {
+  color: var(--rx-violet);
+}
+
+.rx-nav__links {
+  display: flex;
+  gap: clamp(1.1rem, 2.2vw, 2.3rem);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.rx-nav__links a {
+  color: inherit;
+  text-decoration: none;
+  opacity: 0.6;
+  transition:
+    opacity 160ms ease,
+    color 160ms ease;
+}
+
+.rx-nav__links a:hover {
+  opacity: 1;
+}
+
+/* The section you are actually in, which is the only thing a nav on a one-page site
+ * is really for. */
+.rx-nav__links a[data-on] {
+  opacity: 1;
+  color: var(--rx-violet-lift);
+}
+
+.rx-nav[data-room="light"] .rx-nav__links a[data-on] {
+  color: var(--rx-violet);
+}
+
+.rx-nav__actions {
   margin-left: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: clamp(1rem, 1.6vw, 1.6rem);
+}
+
+.rx-nav__plain {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: inherit;
+  text-decoration: none;
+  opacity: 0.72;
+  transition: opacity 160ms ease;
+}
+
+.rx-nav__plain:hover {
+  opacity: 1;
+}
+
+.rx-nav__cta {
   display: inline-flex;
   align-items: center;
-  gap: 0.85rem;
-  height: 42px;
-  padding-inline: 1.1rem 0.9rem;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--rx-on-light);
+  gap: 0.7rem;
+  height: 40px;
+  padding-inline: 1.15rem;
+  background: var(--rx-violet);
+  color: #fff;
   font-family: var(--font-mono);
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   font-weight: 500;
-  letter-spacing: 0.15em;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  text-decoration: none;
+  transition: background-color 160ms ease;
+}
+
+.rx-nav__cta:hover {
+  background: var(--rx-violet-deep);
+}
+
+.rx-nav__cta svg {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rx-nav__cta:hover svg {
+  transform: translateX(3px);
+}
+
+.rx-nav__menu {
+  display: none;
+  margin-left: auto;
+  padding: 0.6rem 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   cursor: pointer;
 }
 
-.rx-nav__menu:hover {
-  background: rgba(17, 17, 19, 0.06);
-}
-
-.rx-nav__rules {
-  display: grid;
-  gap: 5px;
-  width: 22px;
-}
-
-.rx-nav__rules i {
-  display: block;
+/* The hairline under the bar is also the read-through: it fills as you go down. */
+.rx-nav__rule {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
   height: 2px;
-  background: currentColor;
-  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  background: var(--rx-violet);
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  transition: opacity 240ms ease;
 }
 
-.rx-nav[data-open="true"] .rx-nav__rules i:first-child {
-  transform: translateY(3.5px) rotate(45deg);
+.rx-nav[data-lifted="true"] .rx-nav__rule {
+  opacity: 1;
 }
 
-.rx-nav[data-open="true"] .rx-nav__rules i:last-child {
-  transform: translateY(-3.5px) rotate(-45deg);
+.rx-nav[data-open="true"] .rx-nav__rule {
+  opacity: 0;
 }
 
 .rx-drawer {
@@ -423,6 +521,28 @@
   border-top: 1px solid var(--rx-line-dark);
   padding-top: 1.5rem;
   color: var(--rx-on-dark-dim);
+}
+
+@media (max-width: 1100px) {
+  .rx-nav__links,
+  .rx-nav__plain {
+    display: none;
+  }
+
+  .rx-nav__menu {
+    display: inline-block;
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 620px) {
+  .rx-nav__actions {
+    display: none;
+  }
+
+  .rx-nav__menu {
+    margin-left: auto;
+  }
 }
 
 /* --- hero ----------------------------------------------------------------- */
