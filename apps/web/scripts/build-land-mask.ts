@@ -40,10 +40,43 @@ for (const geometry of land.type === "FeatureCollection" ? land.features : [land
 
 const bits = new Uint8Array((WIDTH * HEIGHT) / 8);
 
+/** Wraps in x, because a ring that crosses the antimeridian is rasterised past it. */
 const set = (x: number, y: number) => {
-  if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) return;
-  const index = y * WIDTH + x;
+  if (y < 0 || y >= HEIGHT) return;
+  const column = ((x % WIDTH) + WIDTH) % WIDTH;
+  const index = y * WIDTH + column;
   bits[index >> 3] |= 1 << (index & 7);
+};
+
+/**
+ * Walks a ring letting longitude run past 180 rather than jumping to -180.
+ *
+ * Fiji straddles the antimeridian. Left wrapped, the step from 179 to -179 reads as
+ * an edge crossing the entire Pacific, the scanline pairs its crossing with one on
+ * the far side of the map, and every cell at that latitude fills in — which is a
+ * white ring drawn around the globe through the open ocean at 16 degrees south.
+ * Unwrapped, the ring stays continuous and the fill stays on Fiji.
+ */
+const unwrap = (ring: Ring): [number, number][] => {
+  const first = ring[0];
+  if (first === undefined) return [];
+
+  const out: [number, number][] = [[first[0], first[1]]];
+  let previous = first[0];
+
+  for (let i = 1; i < ring.length; i += 1) {
+    const point = ring[i];
+    if (point === undefined) continue;
+
+    let lon = point[0];
+    while (lon - previous > 180) lon -= 360;
+    while (previous - lon > 180) lon += 360;
+
+    out.push([lon, point[1]]);
+    previous = lon;
+  }
+
+  return out;
 };
 
 /** Longitude/latitude to fractional grid space. */
@@ -55,7 +88,9 @@ const py = (lat: number) => ((90 - lat) / 180) * HEIGHT;
  * the same coordinate array as its exterior ring, so crossing-parity across every
  * ring of the polygon cuts the holes out for free.
  */
-for (const rings of polygons) {
+for (const wrapped of polygons) {
+  const rings = wrapped.map(unwrap);
+
   let top = Infinity;
   let bottom = -Infinity;
   for (const ring of rings) {
@@ -76,6 +111,7 @@ for (const rings of polygons) {
       for (let i = 0; i < ring.length; i += 1) {
         const a = ring[i];
         const b = ring[(i + 1) % ring.length];
+        if (a === undefined || b === undefined) continue;
         const ay = py(a[1]);
         const by = py(b[1]);
         if (ay === by) continue;

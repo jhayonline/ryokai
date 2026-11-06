@@ -340,24 +340,46 @@ export function Globe() {
 
       let velocity = 0.0016;
       let dragging = false;
-      let last = 0;
+      let lastX = 0;
+      let lastY = 0;
       let pointer: number | null = null;
+
+      /*
+       * How far the globe can be tipped.
+       *
+       * Short of the poles on purpose: past about sixty degrees you are looking at
+       * the top of a sphere, the arcs read as scribble and there is nothing up there
+       * to see. Stopping before that is also what keeps the drag from feeling like
+       * it has lost its horizon.
+       */
+      const TIP = 1.05;
 
       const element = renderer.domElement;
 
       const down = (event: PointerEvent) => {
         dragging = true;
         pointer = event.pointerId;
-        last = event.clientX;
+        lastX = event.clientX;
+        lastY = event.clientY;
         element.setPointerCapture(event.pointerId);
       };
 
       const move = (event: PointerEvent) => {
         if (!dragging || event.pointerId !== pointer) return;
-        const delta = (event.clientX - last) / Math.max(width, 1);
-        last = event.clientX;
-        world.rotation.y += delta * 3.4;
-        velocity = delta * 0.34;
+
+        const sideways = (event.clientX - lastX) / Math.max(width, 1);
+        lastX = event.clientX;
+        world.rotation.y += sideways * 3.4;
+        // Only the spin around the axis carries momentum. A globe that keeps
+        // tipping after you let go of it is a globe that has come off its stand.
+        velocity = sideways * 0.34;
+
+        const upwards = (event.clientY - lastY) / Math.max(height, 1);
+        lastY = event.clientY;
+        world.rotation.x = Math.min(
+          TIP,
+          Math.max(-TIP, world.rotation.x + upwards * 2.6),
+        );
       };
 
       const up = (event: PointerEvent) => {
