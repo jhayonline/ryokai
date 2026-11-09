@@ -31,6 +31,12 @@ jobs:
       - name: redaction patterns agree across both paths
         run: bun test deploy/cluster/tests/redaction-parity.test.ts
 
+      # And one layer over again: the worker manifests say what each worker is
+      # configured with, and the workers say what they read. A variable set in a
+      # manifest that nothing reads looks configured and is not.
+      - name: worker manifests agree with the workers
+        run: bun test deploy/platform/tests
+
   typescript:
     name: typescript
     runs-on: ubuntu-latest

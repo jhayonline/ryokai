@@ -1,0 +1,755 @@
+# Ryokai's eight workers.
+#
+# Generated — see the note at the end of deploy/platform/README.md. Each is a single
+# replica on purpose: every one claims its work with FOR UPDATE SKIP LOCKED or is
+# idempotent per minute key, so a second replica would be safe but buys nothing until
+# there is load to justify it.
+#
+# Every one reads its database URL from its own Secret, named for the role it connects
+# as. That is where the separation actually lives: eight roles with eight sets of
+# grants, asserted by db/tests.
+#
+# The four that hold no service account say so explicitly rather than relying on the
+# default, which mounts a token.
+
+---
+# conductor — Reads desired state from Postgres and makes the cluster match it. The only
+# component that writes to the cluster, and the only one that decrypts an
+# environment bundle.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: conductor
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: conductor
+    app.kubernetes.io/part-of: ryokai
+    ryokai.dev/worker: conductor
+spec:
+  replicas: 1
+  # Recreate: two instances of a worker mid-rollout would both claim work, which is
+  # safe but makes the logs a puzzle. These are loops, not request handlers, so there
+  # is no availability to preserve across a restart.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: conductor
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: conductor
+        app.kubernetes.io/part-of: ryokai
+        # What the metrics scrape config in deploy/cluster/manifests/61-metrics.yaml
+        # keys on. Without it this pod is not scraped.
+        ryokai.dev/worker: conductor
+    spec:
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      serviceAccountName: ryokai-conductor
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: conductor
+          image: ryokai/workers:dev
+          imagePullPolicy: IfNotPresent
+          command: ["ryokai-conductor"]
+          ports:
+            - name: metrics
+              containerPort: 9101
+          env:
+            - name: RYOKAI_METRICS_LISTEN
+              value: 0.0.0.0:9101
+            - name: RYOKAI_REGION
+              value: accra
+            - name: RYOKAI_BASE_DOMAIN
+              value: "ryokai.app"
+            - name: RYOKAI_INGRESS_CLASS
+              value: "traefik"
+            - name: RYOKAI_CERTIFICATE_ISSUER
+              value: "ryokai-ca"
+            - name: RYOKAI_RECONCILE_SECONDS
+              value: "10"
+          envFrom:
+            # RYOKAI_CONDUCTOR_DATABASE_URL, and RYOKAI_SECRET_KEY — the same value the web tier encrypts with.
+            - secretRef:
+                name: ryokai-conductor
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Nothing writes to it, but a read-only root with no /tmp is a surprise waiting for the first library that assumes one.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+
+---
+# forge — Claims a queued deployment and runs the build as a Job. It cannot create the
+# revision that would make an image live, so a build can never reach production
+# on its own.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forge
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: forge
+    app.kubernetes.io/part-of: ryokai
+    ryokai.dev/worker: forge
+spec:
+  replicas: 1
+  # Recreate: two instances of a worker mid-rollout would both claim work, which is
+  # safe but makes the logs a puzzle. These are loops, not request handlers, so there
+  # is no availability to preserve across a restart.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: forge
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: forge
+        app.kubernetes.io/part-of: ryokai
+        # What the metrics scrape config in deploy/cluster/manifests/61-metrics.yaml
+        # keys on. Without it this pod is not scraped.
+        ryokai.dev/worker: forge
+    spec:
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      serviceAccountName: ryokai-forge
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: forge
+          image: ryokai/workers:dev
+          imagePullPolicy: IfNotPresent
+          command: ["ryokai-forge"]
+          ports:
+            - name: metrics
+              containerPort: 9102
+          env:
+            - name: RYOKAI_METRICS_LISTEN
+              value: 0.0.0.0:9102
+            - name: RYOKAI_REGION
+              value: accra
+            - name: RYOKAI_REGISTRY_API
+              value: "http://ryokai-registry:5000"
+            - name: RYOKAI_REGISTRY_PUSH_HOST
+              value: "ryokai-registry:5000"
+            - name: RYOKAI_BUILDER_IMAGE
+              value: "ryokai-registry:5000/paketo/builder:jammy-full"
+            - name: RYOKAI_INSECURE_REGISTRIES
+              value: "ryokai-registry:5000"
+          envFrom:
+            # RYOKAI_FORGE_DATABASE_URL.
+            - secretRef:
+                name: ryokai-forge
+          resources:
+            requests:
+              cpu: 50m
+              memory: 512Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # forge shallow-clones a repository here before handing it to the build Job.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 4Gi
+
+---
+# releaser — Binds a built artifact to an environment as a revision, and takes it back when
+# the revision will not serve. Holds no Kubernetes credentials: deciding what
+# production should be does not require the ability to change it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: releaser
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: releaser
+    app.kubernetes.io/part-of: ryokai
+    ryokai.dev/worker: releaser
+spec:
+  replicas: 1
+  # Recreate: two instances of a worker mid-rollout would both claim work, which is
+  # safe but makes the logs a puzzle. These are loops, not request handlers, so there
+  # is no availability to preserve across a restart.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: releaser
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: releaser
+        app.kubernetes.io/part-of: ryokai
+        # What the metrics scrape config in deploy/cluster/manifests/61-metrics.yaml
+        # keys on. Without it this pod is not scraped.
+        ryokai.dev/worker: releaser
+    spec:
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      # Speaks to Postgres and nothing else. Given no token for an API it never calls.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: releaser
+          image: ryokai/workers:dev
+          imagePullPolicy: IfNotPresent
+          command: ["ryokai-releaser"]
+          ports:
+            - name: metrics
+              containerPort: 9103
+          env:
+            - name: RYOKAI_METRICS_LISTEN
+              value: 0.0.0.0:9103
+            - name: RYOKAI_REGION
+              value: accra
+            - name: RYOKAI_READINESS_SECONDS
+              value: "180"
+          envFrom:
+            # RYOKAI_RELEASER_DATABASE_URL.
+            - secretRef:
+                name: ryokai-releaser
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Nothing writes to it, but a read-only root with no /tmp is a surprise waiting for the first library that assumes one.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+
+---
+# relay — Serves live build output and runtime logs over SSE. Separate because long-lived
+# streaming is the one workload the Next.js tier handles badly, and because the
+# process holding the sockets should not hold the authorisation rules.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: relay
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: relay
+    app.kubernetes.io/part-of: ryokai
+    ryokai.dev/worker: relay
+spec:
+  replicas: 1
+  # Recreate: two instances of a worker mid-rollout would both claim work, which is
+  # safe but makes the logs a puzzle. These are loops, not request handlers, so there
+  # is no availability to preserve across a restart.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: relay
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: relay
+        app.kubernetes.io/part-of: ryokai
+        # What the metrics scrape config in deploy/cluster/manifests/61-metrics.yaml
+        # keys on. Without it this pod is not scraped.
+        ryokai.dev/worker: relay
+    spec:
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      serviceAccountName: ryokai-relay
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: relay
+          image: ryokai/workers:dev
+          imagePullPolicy: IfNotPresent
+          command: ["ryokai-relay"]
+          ports:
+            - name: http
+              containerPort: 8081
+          env:
+            - name: RYOKAI_RELAY_LISTEN
+              value: "0.0.0.0:8081"
+            - name: APP_ORIGIN
+              value: "https://ryokai.app"
+          envFrom:
+            # RYOKAI_RELAY_DATABASE_URL, and TOKEN_SIGNING_KEY — the same value the web tier mints log tokens with.
+            - secretRef:
+                name: ryokai-relay
+          resources:
+            requests:
+              cpu: 50m
+              memory: 192Mi
+            limits:
+              memory: 192Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Nothing writes to it, but a read-only root with no /tmp is a surprise waiting for the first library that assumes one.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+
+---
+# meter — Writes one usage row per minute per billable resource. Charges nothing. Holds no
+# Kubernetes credentials — compute usage comes from the replicas the controller
+# observed, so the meter and the cluster are never two sources of truth.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: meter
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: meter
+    app.kubernetes.io/part-of: ryokai
+    ryokai.dev/worker: meter
+spec:
+  replicas: 1
+  # Recreate: two instances of a worker mid-rollout would both claim work, which is
+  # safe but makes the logs a puzzle. These are loops, not request handlers, so there
+  # is no availability to preserve across a restart.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: meter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: meter
+        app.kubernetes.io/part-of: ryokai
+        # What the metrics scrape config in deploy/cluster/manifests/61-metrics.yaml
+        # keys on. Without it this pod is not scraped.
+        ryokai.dev/worker: meter
+    spec:
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      # Speaks to Postgres and nothing else. Given no token for an API it never calls.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: meter
+          image: ryokai/workers:dev
+          imagePullPolicy: IfNotPresent
+          command: ["ryokai-meter"]
+          ports:
+            - name: metrics
+              containerPort: 9104
+          env:
+            - name: RYOKAI_METRICS_LISTEN
+              value: 0.0.0.0:9104
+            - name: RYOKAI_METER_LOOKBACK_HOURS
+              value: "3"
+            - name: RYOKAI_METER_OVERLAP_MINUTES
+              value: "5"
+          envFrom:
+            # RYOKAI_METER_DATABASE_URL.
+            - secretRef:
+                name: ryokai-meter
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Nothing writes to it, but a read-only root with no /tmp is a surprise waiting for the first library that assumes one.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+
+---
+# treasury — The only component that may move money. Settles usage into debits, credits
+# confirmed payments, enforces the spending limit and suspends a workspace whose
+# balance has run out. Holds no Kubernetes and no payment credentials.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: treasury
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: treasury
+    app.kubernetes.io/part-of: ryokai
+    ryokai.dev/worker: treasury
+spec:
+  replicas: 1
+  # Recreate: two instances of a worker mid-rollout would both claim work, which is
+  # safe but makes the logs a puzzle. These are loops, not request handlers, so there
+  # is no availability to preserve across a restart.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: treasury
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: treasury
+        app.kubernetes.io/part-of: ryokai
+        # What the metrics scrape config in deploy/cluster/manifests/61-metrics.yaml
+        # keys on. Without it this pod is not scraped.
+        ryokai.dev/worker: treasury
+    spec:
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      # Speaks to Postgres and nothing else. Given no token for an API it never calls.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: treasury
+          image: ryokai/workers:dev
+          imagePullPolicy: IfNotPresent
+          command: ["ryokai-treasury"]
+          ports:
+            - name: metrics
+              containerPort: 9105
+          env:
+            - name: RYOKAI_METRICS_LISTEN
+              value: 0.0.0.0:9105
+          envFrom:
+            # RYOKAI_TREASURY_DATABASE_URL.
+            - secretRef:
+                name: ryokai-treasury
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Nothing writes to it, but a read-only root with no /tmp is a surprise waiting for the first library that assumes one.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+
+---
+# warden — Decides what may sleep, records every sleep, and measures what each wake cost.
+# Observes and records: the controller remains the only writer to the cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: warden
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: warden
+    app.kubernetes.io/part-of: ryokai
+    ryokai.dev/worker: warden
+spec:
+  replicas: 1
+  # Recreate: two instances of a worker mid-rollout would both claim work, which is
+  # safe but makes the logs a puzzle. These are loops, not request handlers, so there
+  # is no availability to preserve across a restart.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: warden
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: warden
+        app.kubernetes.io/part-of: ryokai
+        # What the metrics scrape config in deploy/cluster/manifests/61-metrics.yaml
+        # keys on. Without it this pod is not scraped.
+        ryokai.dev/worker: warden
+    spec:
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      # Speaks to Postgres and nothing else. Given no token for an API it never calls.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: warden
+          image: ryokai/workers:dev
+          imagePullPolicy: IfNotPresent
+          command: ["ryokai-warden"]
+          ports:
+            - name: metrics
+              containerPort: 9106
+          env:
+            - name: RYOKAI_METRICS_LISTEN
+              value: 0.0.0.0:9106
+            - name: RYOKAI_REGION
+              value: accra
+          envFrom:
+            # RYOKAI_WARDEN_DATABASE_URL.
+            - secretRef:
+                name: ryokai-warden
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Nothing writes to it, but a read-only root with no /tmp is a surprise waiting for the first library that assumes one.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+
+---
+# steward — Provisions managed datastores and takes them away again. Separate from the
+# controller because it additionally holds superuser on the clusters storing every
+# customer's data — merging them would put a bug in revision reconciliation behind
+# the credential that can read every tenant database.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: steward
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: steward
+    app.kubernetes.io/part-of: ryokai
+    ryokai.dev/worker: steward
+spec:
+  replicas: 1
+  # Recreate: two instances of a worker mid-rollout would both claim work, which is
+  # safe but makes the logs a puzzle. These are loops, not request handlers, so there
+  # is no availability to preserve across a restart.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: steward
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: steward
+        app.kubernetes.io/part-of: ryokai
+        # What the metrics scrape config in deploy/cluster/manifests/61-metrics.yaml
+        # keys on. Without it this pod is not scraped.
+        ryokai.dev/worker: steward
+    spec:
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      serviceAccountName: ryokai-steward
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: steward
+          image: ryokai/workers:dev
+          imagePullPolicy: IfNotPresent
+          command: ["ryokai-steward"]
+          ports:
+            - name: metrics
+              containerPort: 9107
+          env:
+            - name: RYOKAI_METRICS_LISTEN
+              value: 0.0.0.0:9107
+            - name: RYOKAI_REGION
+              value: accra
+            - name: RYOKAI_DATA_NAMESPACE
+              value: "ryokai-data"
+            - name: RYOKAI_SHARED_CLUSTER
+              value: "tenant-shared"
+            - name: RYOKAI_RECOVERY_STORAGE
+              value: "s3://ryokai-backups"
+          envFrom:
+            # RYOKAI_STEWARD_DATABASE_URL, plus RYOKAI_TENANT_ADMIN_URL and RYOKAI_CACHE_ADMIN_URL. Both are required and both carry
+            # a superuser credential, which is why they are here and not above.
+            - secretRef:
+                name: ryokai-steward
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # Nothing writes to it, but a read-only root with no /tmp is a surprise waiting for the first library that assumes one.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+
+---
+# The log service is the one worker with callers: the browser opens an SSE stream
+# against it directly, with a token the web tier minted, rather than the web tier
+# proxying it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: relay
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: relay
+    app.kubernetes.io/part-of: ryokai
+spec:
+  selector:
+    app.kubernetes.io/name: relay
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+
+---
+# Its own hostname, per ARCHITECTURE.md §3: the component holding thousands of
+# long-lived connections is not the component serving the dashboard.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: relay
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: relay
+    app.kubernetes.io/part-of: ryokai
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: logs.ryokai.app
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: relay
+                port:
+                  name: http

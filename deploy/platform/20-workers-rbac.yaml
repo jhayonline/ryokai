@@ -1,0 +1,223 @@
+# What each worker may do to the cluster.
+#
+# Derived from the API calls each one actually makes, not from a guess at what a
+# component like it might need. Four of the eight speak to Kubernetes at all; the other
+# four — releaser, meter, treasury, warden — hold no credentials for it and are given
+# no service account token, because everything they do is a write to Postgres.
+#
+# The asymmetry is the architecture. releaser decides what production should be and
+# cannot change the cluster; conductor changes the cluster and cannot decide. Splitting
+# them is only meaningful if the permissions are split too, which is what this file is.
+
+# --- conductor -----------------------------------------------------------------
+#
+# The only component that writes to the cluster. Necessarily cluster-scoped: it creates
+# and deletes the namespace per environment and then everything inside it.
+#
+# Verbs are what server-side apply needs — get, patch, create — plus delete for
+# teardown. No `*`, and no `escalate` or `bind`, so it cannot grant itself more than
+# this.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ryokai-conductor
+  namespace: ryokai-system
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ryokai-conductor
+rules:
+  # The environment's namespace itself.
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list, watch, create, patch, delete]
+
+  # What goes inside it. ResourceQuota and LimitRange are the ceiling a tenant cannot
+  # raise; the Secret is the decrypted environment bundle, written here and nowhere
+  # else.
+  - apiGroups: [""]
+    resources: [services, secrets, resourcequotas, limitranges]
+    verbs: [get, list, create, patch, delete]
+
+  # Observed state. Read-only: the controller records what the cluster says is running
+  # and the meter bills from those rows, so a controller that could edit a Pod could
+  # edit the evidence.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, patch, delete]
+
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list, create, patch, delete]
+
+  # The apex-to-www redirect.
+  - apiGroups: [traefik.io]
+    resources: [middlewares]
+    verbs: [get, create, patch, delete]
+
+  # Scale-to-zero. KEDA owns the mechanism; the controller only declares which
+  # environments are subject to it.
+  - apiGroups: [http.keda.sh]
+    resources: [httpscaledobjects]
+    verbs: [get, create, patch, delete]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ryokai-conductor
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ryokai-conductor
+subjects:
+  - kind: ServiceAccount
+    name: ryokai-conductor
+    namespace: ryokai-system
+
+---
+# --- forge ---------------------------------------------------------------------
+#
+# Namespaced, not cluster-scoped. Builds run as Jobs in one namespace and forge has no
+# business anywhere else — least of all in a tenant's runtime namespace, since it is
+# the component that executes code out of a stranger's repository.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ryokai-forge
+  namespace: ryokai-system
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ryokai-forge
+  namespace: ryokai-builds
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, create, delete]
+
+  # pods to find the build's pod, pods/log to copy its output into Postgres. Read-only:
+  # forge starts a build and reads it, and cannot alter a running one.
+  - apiGroups: [""]
+    resources: [pods, pods/log]
+    verbs: [get, list]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ryokai-forge
+  namespace: ryokai-builds
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ryokai-forge
+subjects:
+  - kind: ServiceAccount
+    name: ryokai-forge
+    namespace: ryokai-system
+
+---
+# --- relay ---------------------------------------------------------------------
+#
+# Reads pod logs, and that is the whole of it. Cluster-scoped because a tenant's pods
+# are in a namespace created at deploy time, which cannot be enumerated in advance.
+#
+# It is the one component exposed to long-lived connections from browsers, so it gets
+# the narrowest rule in this file: two read verbs on two resources. Whoever reaches it
+# reaches nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ryokai-relay
+  namespace: ryokai-system
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ryokai-relay
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log]
+    verbs: [get, list]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ryokai-relay
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ryokai-relay
+subjects:
+  - kind: ServiceAccount
+    name: ryokai-relay
+    namespace: ryokai-system
+
+---
+# --- steward -------------------------------------------------------------------
+#
+# Writes two objects per datastore and nothing else: the connection Secret in the
+# environment's namespace, and the policy in the data namespace that admits that
+# environment. Ownership is split from conductor by object rather than by namespace,
+# which is the only split that keeps two writers from overwriting one another.
+#
+# It additionally holds superuser on the clusters storing every customer's data — in
+# its database credentials, not here. This file is only its Kubernetes reach.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ryokai-steward
+  namespace: ryokai-system
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ryokai-steward
+rules:
+  # The connection string, into whichever environment namespace asked for a datastore.
+  # No list: it writes secrets by name and never needs to read the set of them, and
+  # list on secrets cluster-wide would be every credential the platform holds.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, patch, delete]
+
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, create, patch, delete]
+
+  # Restores run as a Job.
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, create, delete]
+
+  # The operator's own resources: the shared cluster is patched to take a restore, and
+  # completed backups are listed to populate the restore screen.
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters, backups]
+    verbs: [get, list, create, patch]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ryokai-steward
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ryokai-steward
+subjects:
+  - kind: ServiceAccount
+    name: ryokai-steward
+    namespace: ryokai-system
