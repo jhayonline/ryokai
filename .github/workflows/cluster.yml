@@ -66,6 +66,12 @@ jobs:
 
       - name: apply migrations
         run: bun run db:migrate
+      # The migrations create the roles; this gives them a password. Deliberately
+      # trivial here, and absent from the schema so no real deployment inherits it.
+      - name: set role passwords
+        env:
+          RYOKAI_ROLE_PASSWORD: ryokai
+        run: bun run db:roles
 
       - name: build the workers
         run: cargo build --manifest-path workers/Cargo.toml

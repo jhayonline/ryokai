@@ -72,6 +72,12 @@ jobs:
         run: bun run db:migrate
       - name: migrations are idempotent
         run: bun run db:migrate
+      # The migrations create the roles; this gives them a password. Deliberately
+      # trivial here, and absent from the schema so no real deployment inherits it.
+      - name: set role passwords
+        env:
+          RYOKAI_ROLE_PASSWORD: ryokai
+        run: bun run db:roles
       # Tenant isolation is a security boundary, so it is asserted on every push and
       # not only when someone remembers to run it.
       - name: tenant isolation
@@ -127,6 +133,10 @@ jobs:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
       - run: bun run db:migrate
+      - name: set role passwords
+        env:
+          RYOKAI_ROLE_PASSWORD: ryokai
+        run: bun run db:roles
       - name: unit tests
         run: bun test apps/web/src
       - name: build
