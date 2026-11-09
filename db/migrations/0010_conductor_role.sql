@@ -13,7 +13,7 @@
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ryokai_conductor') THEN
-        CREATE ROLE ryokai_conductor LOGIN PASSWORD 'ryokai' BYPASSRLS NOSUPERUSER
+        CREATE ROLE ryokai_conductor LOGIN BYPASSRLS NOSUPERUSER
             NOCREATEDB NOCREATEROLE NOINHERIT;
     END IF;
 END

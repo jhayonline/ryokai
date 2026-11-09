@@ -14,6 +14,7 @@
     "generate": "bun run --cwd packages/contracts generate",
     "generate:check": "bun run --cwd packages/contracts generate:check",
     "db:migrate": "bun run db/migrate.ts",
+    "db:roles": "bun run db/role-passwords.ts",
     "workers:build": "cargo build --manifest-path workers/Cargo.toml",
     "workers:test": "cargo test --manifest-path workers/Cargo.toml"
   },

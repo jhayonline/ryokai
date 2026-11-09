@@ -4,10 +4,17 @@
 -- The role the application connects as. Deliberately minimal: it may read and write
 -- rows, and it may not create objects, and it must never hold BYPASSRLS — row-level
 -- security is this platform's tenant boundary, not a hint.
+--
+-- No password here, or in any of the nine worker roles that follow in later
+-- migrations. A password in the schema is a password in the repository: every database
+-- these migrations build would share it, and a managed Postgres refuses it outright
+-- rather than storing something that weak. Passwords are set separately, by
+-- db/role-passwords.ts, which is also what lets development choose a deliberately
+-- trivial one without that choice reaching production.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ryokai_app') THEN
-        CREATE ROLE ryokai_app LOGIN PASSWORD 'ryokai' NOBYPASSRLS NOSUPERUSER
+        CREATE ROLE ryokai_app LOGIN NOBYPASSRLS NOSUPERUSER
             NOCREATEDB NOCREATEROLE NOINHERIT;
     END IF;
 END
