@@ -1,0 +1,40 @@
+# What Docker must not upload as build context.
+#
+# Without this the context is the whole repository — 22GB, of which workers/target is
+# 21GB — and a build either takes minutes transferring it or dies partway with no
+# useful error. Both Dockerfiles build from the repository root, because each needs
+# more than one workspace directory, so the context is wide by necessity and has to be
+# narrowed here instead.
+#
+# It also keeps credentials out of the daemon. .env and .env.* are not COPYed by either
+# Dockerfile, but anything in the context is handed over regardless.
+
+# Build output
+**/target
+**/.next
+**/dist
+**/build
+
+# Dependencies — reinstalled inside the image from the lockfile, which is the point of
+# the lockfile.
+**/node_modules
+
+# Credentials
+.env
+.env.*
+!.env.example
+
+# The cluster toolchain, fetched per machine by deploy/cluster/toolchain.sh
+.bin
+
+# Not needed to build, and the image should not carry a way to guess the commit it was
+# built from other than its own tag.
+.git
+.github
+
+# Local noise
+*.log
+coverage
+.nyc_output
+**/*.tsbuildinfo
+.DS_Store
