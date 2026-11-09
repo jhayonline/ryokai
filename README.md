@@ -92,6 +92,7 @@ bun install
 cp .env.example .env                                  # defaults match the compose file
 docker compose -f deploy/local/compose.yaml up -d     # postgres on 55432, valkey on 56379
 bun run db:migrate
+RYOKAI_ROLE_PASSWORD=ryokai bun run db:roles          # the roles have no password until this runs
 bun run dev                                           # http://localhost:3000
 ```
 
