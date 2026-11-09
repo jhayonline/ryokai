@@ -349,7 +349,17 @@ pub fn window_start(
     overlap: Duration,
     max_lookback: Duration,
 ) -> DateTime<Utc> {
-    let floor = now - max_lookback;
+    // Truncated to the minute, and not as a tidiness measure: this value becomes the
+    // first argument to generate_series, so every minute the series produces inherits
+    // its seconds. usage_ticks requires minute_start to be a whole minute, so an
+    // untruncated floor fails every insert in the pass.
+    //
+    // For a resource that has never been accrued the watermark is null, which pins the
+    // window to the floor — so the failure does not clear on the next pass either. A
+    // workspace's first managed database was never billed at all.
+    let floor = (now - max_lookback)
+        .duration_trunc(Duration::minutes(1))
+        .unwrap_or(now - max_lookback);
 
     match watermark {
         Some(newest) => {
@@ -447,6 +457,36 @@ mod tests {
             Duration::minutes(15),
             Duration::hours(6),
         );
+        assert_eq!(start, at(4, 0, 0));
+    }
+
+    #[test]
+    fn the_floor_is_a_whole_minute() {
+        // Every other test here passes a `now` already on a minute boundary, which is
+        // the one thing Utc::now() never is. With 45 seconds on the clock an
+        // untruncated floor carried them into generate_series and every tick it
+        // produced was rejected by usage_ticks_minute_truncated.
+        let start = window_start(
+            None,
+            at(10, 0, 45),
+            Duration::minutes(15),
+            Duration::hours(6),
+        );
+
+        assert_eq!(start, at(4, 0, 0));
+    }
+
+    #[test]
+    fn a_bounded_outage_floor_is_also_a_whole_minute() {
+        // The same floor, reached by the other route: a watermark so old that the
+        // lookback wins.
+        let start = window_start(
+            Some(at(10, 0, 0) - Duration::days(7)),
+            at(10, 0, 45),
+            Duration::minutes(15),
+            Duration::hours(6),
+        );
+
         assert_eq!(start, at(4, 0, 0));
     }
 
