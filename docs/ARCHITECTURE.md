@@ -418,6 +418,33 @@ The brief commits to locally operated infrastructure, which is a latency promise
 
 Budget the control plane honestly before fixing node sizes: a k3s server, PostgreSQL with WAL archiving, Valkey, an OCI registry, Cilium and six Rust workers is a real footprint. Three control planes — Kubernetes, PostgreSQL, registry — is where this architecture meets physics first.
 
+### The web tier runs in the cluster
+
+Not on a platform-as-a-service. It was briefly deployed to Vercel, which is what forced
+the question.
+
+Every dynamic page and all of the API routes read PostgreSQL, so running the dashboard
+anywhere but beside its database means giving PostgreSQL a public interface. That is the
+largest change to the isolation story since row-level security, bought for the
+convenience of not operating one container. `requestContext` assumes the same thing from
+the other side: `x-forwarded-for` is only trustworthy because the platform's own ingress
+is what sets it.
+
+The content-delivery argument does not survive contact with the audience. Vercel has no
+Ghanaian point of presence, so a visitor in Accra is served from Europe or South Africa
+— which is the routing this platform exists to avoid. The edge network optimises for the
+readers who are not the customers.
+
+**Accepted in exchange:** the dashboard shares a failure domain with the cluster it
+administers. The thing that must survive an Accra outage is the status page, which phase
+11 hosts elsewhere deliberately. A dashboard that stays up without its database is an
+error page with better uptime figures.
+
+The public page is still published on its own, as a link worth sending before there is
+anywhere to sign up. `RYOKAI_PREVIEW=1` closes the account pages on such a deployment
+instead of rendering a form with no database behind it. That is a brochure, and it is
+not the web tier.
+
 ---
 
 ## 10. Security
