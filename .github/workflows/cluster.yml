@@ -50,6 +50,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The cluster outgrew the runner's disk when phases 8 and 9 added KEDA,
+      # SeaweedFS and the tenant Postgres clusters: every run since 28 October has
+      # failed with the image filesystem at 94%, which taints both nodes
+      # disk-pressure and leaves object storage Pending until the rollout gives up.
+      # The 6GB buildpack builder pushed later needs room as well.
+      #
+      # None of what is removed is used by this job. Printed either side, so the next
+      # time this gets tight it is visible rather than inferred.
+      - name: reclaim disk space
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup
+          sudo docker image prune --all --force
+          df -h / | tail -1
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
