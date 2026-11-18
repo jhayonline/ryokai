@@ -1,0 +1,54 @@
+#[cfg(feature = "ssr")]
+#[tokio::main]
+async fn main() {
+    use axum::Router;
+    use leptos::config::get_configuration;
+    use leptos::prelude::*;
+    use leptos_axum::{LeptosRoutes, generate_route_list};
+    use ryokai_web_ui::app::App;
+    use tower_http::services::ServeDir;
+
+    fn shell(options: LeptosOptions) -> impl IntoView {
+        view! {
+            <!DOCTYPE html>
+            <html lang="en">
+                <head>
+                    <meta charset="utf-8"/>
+                    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+                    <meta name="theme-color" content="#121214"/>
+                    <AutoReload options=options.clone()/>
+                    <HydrationScripts options/>
+                    <leptos_meta::MetaTags/>
+                </head>
+                <body><App/></body>
+            </html>
+        }
+    }
+
+    let conf =
+        get_configuration(Some("apps/web-rs/Cargo.toml")).expect("valid Leptos configuration");
+    let addr = conf.leptos_options.site_addr;
+    let options = conf.leptos_options;
+    let routes = generate_route_list(App);
+    let app = Router::new()
+        .nest_service("/fonts", ServeDir::new("apps/web-rs/public/fonts"))
+        .leptos_routes(&options, routes, {
+            let options = options.clone();
+            move || shell(options.clone())
+        })
+        .fallback_service(
+            leptos_axum::site_pkg_dir_service(&options)
+                .fallback(leptos_axum::ErrorHandler::new(shell, options.clone())),
+        )
+        .with_state(options.clone());
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("bind preview server");
+    println!("Ryokai Leptos Hero listening on http://{addr}");
+    axum::serve(listener, app.into_make_service())
+        .await
+        .expect("serve preview");
+}
+
+#[cfg(not(feature = "ssr"))]
+fn main() {}

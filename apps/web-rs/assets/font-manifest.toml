@@ -1,0 +1,11 @@
+[archivo]
+file = "public/fonts/archivo-latin.woff2"
+sha256 = "7150c0ec5ad356453013d11affec1fbab95de0dd2dcecb043b4f1cb7f87c4ba4"
+
+[inter]
+file = "public/fonts/inter-latin.woff2"
+sha256 = "c940764593d0fe5d596be327ca7558855e018039fb78509aa21921fd3644c3e4"
+
+[jetbrains_mono]
+file = "public/fonts/jetbrains-mono-latin.woff2"
+sha256 = "2c32b9b3ee358c119e210f6f5195f9bd34894d78a785ff2e95d60e718e400af4"
