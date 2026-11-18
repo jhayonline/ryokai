@@ -93,7 +93,8 @@ cp .env.example .env                                  # defaults match the compo
 docker compose -f deploy/local/compose.yaml up -d     # postgres on 55432, valkey on 56379
 bun run db:migrate
 RYOKAI_ROLE_PASSWORD=ryokai bun run db:roles          # the roles have no password until this runs
-bun run dev                                           # http://localhost:3000
+bun run dev                                           # Leptos UI on http://localhost:3001
+bun run dev:next-server                               # temporary Next API on :3000
 ```
 
 `MAIL_TRANSPORT=log` writes verification and invitation emails to the terminal, links
@@ -107,8 +108,8 @@ another project's containers on the same machine.
 ```sh
 bun run typecheck         # every workspace
 bun test db/tests         # tenant isolation, through the ryokai_app role
-bun test apps/web/src     # unit tests: tokens, authorisation, slugs
-bun test apps/web/tests   # end to end over HTTP; needs the app running
+bun test apps/next-server/src     # unit tests: tokens, authorisation, slugs
+bun test apps/next-server/tests   # end to end over HTTP; needs the API running
 bun run generate:check    # generated types still match the contract
 cargo test --manifest-path workers/Cargo.toml
 ```
@@ -127,7 +128,8 @@ See [deploy/cluster/README.md](./deploy/cluster/README.md).
 ## Layout
 
 ```
-apps/web/          Next.js — marketing, dashboard, API, webhooks
+apps/web/          Rust/Leptos — marketing, auth and dashboard UI
+apps/next-server/  Temporary Next.js API and webhooks during the backend migration
 workers/           Rust cargo workspace: shared types, and the five workers
 packages/contracts The domain contract, and the generators that keep TypeScript,
                    Rust and the schema reference in step

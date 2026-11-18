@@ -489,9 +489,10 @@ ryokai/
 └── docs/                 ARCHITECTURE.md, ROADMAP.md, runbooks
 ```
 
-Components live inside `apps/web` until a second app needs them. A shared `packages/ui`
-with one consumer is indirection without a reason; it earns its place when the
-documentation site starts reusing the dashboard's pieces.
+Leptos components live inside `apps/web` until a second Rust UI needs them. A shared
+UI crate with one consumer is indirection without a reason; it earns its place when
+another application starts reusing the dashboard's pieces. The temporary TypeScript
+API remains isolated in `apps/next-server` until the Rust backend replacement lands.
 
 **One schema, two languages.** The domain types live in `packages/contracts` as the source of truth and generate both TypeScript types and Rust structs. Hand-maintaining the same 30 types in two languages is how the API and the workers drift apart, and the drift shows up as a production bug in the metering path rather than a compile error.
 

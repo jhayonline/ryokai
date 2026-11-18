@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/web-rs", "tools/ui-xtask"]
+members = ["apps/web", "tools/ui-xtask"]
 exclude = ["workers"]
 resolver = "2"
 

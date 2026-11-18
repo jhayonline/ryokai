@@ -9,7 +9,7 @@
  * endpoint that drains an outbox is an endpoint somebody will eventually call.
  */
 
-import { drainNotifications } from "../apps/web/src/server/notifications.ts";
+import { drainNotifications } from "../apps/next-server/src/server/notifications.ts";
 
 const { sent, failed } = await drainNotifications();
 

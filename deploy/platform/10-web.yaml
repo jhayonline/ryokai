@@ -143,7 +143,7 @@ spec:
           # worth keeping across a restart.
           volumeMounts:
             - name: cache
-              mountPath: /app/apps/web/.next/cache
+              mountPath: /app/apps/next-server/.next/cache
             - name: tmp
               mountPath: /tmp
 

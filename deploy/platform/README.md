@@ -55,7 +55,7 @@ given.
 Built from the repository root:
 
 ```sh
-docker build -f apps/web/Dockerfile -t ryokai/web:$(git rev-parse --short HEAD) .
+docker build -f apps/next-server/Dockerfile -t ryokai/next-server:$(git rev-parse --short HEAD) .
 docker build -f workers/Dockerfile -t ryokai/workers:$(git rev-parse --short HEAD) .
 ```
 

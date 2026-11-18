@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -77,11 +76,11 @@ fn build_css(repo: &Path) -> Result<()> {
     fs::create_dir_all(&generated)?;
     fs::create_dir_all(output.parent().context("CSS output has no parent")?)?;
 
-    let source = repo.join("apps/web-rs/src");
-    let tailwind = repo.join("apps/web/node_modules/tailwindcss/index.css");
+    let source = repo.join("apps/web/src");
+    let tailwind = repo.join("node_modules/tailwindcss/index.css");
     verify_hash(&tailwind, &manifest.tailwind.source_sha256)?;
     let input = ryokai_web_ui::style::tailwind_input()
-        .replace("apps/web-rs/src", source.to_string_lossy().as_ref())
+        .replace("apps/web/src", source.to_string_lossy().as_ref())
         .replace(
             "@import \"tailwindcss\" source(none);",
             &format!("@import \"{}\" source(none);", tailwind.to_string_lossy()),
@@ -129,29 +128,18 @@ fn sync_assets(repo: &Path) -> Result<()> {
     let manifest = load_tool_manifest(repo)?;
     let bun = verify_bun(&manifest.bun)?;
     verify_font_assets(repo)?;
-    let source = fs::read_to_string(repo.join("apps/web/src/components/landing/land-mask.ts"))?;
-    let marker = "export const LAND_MASK_BASE64 =\n  \"";
-    let encoded = source
-        .split_once(marker)
-        .context("land-mask marker is missing")?
-        .1
-        .split_once("\";")
-        .context("land-mask terminator is missing")?
-        .0;
-    let mask = STANDARD
-        .decode(encoded)
-        .context("land mask is not valid base64")?;
-    verify_bytes("decoded land mask", &mask, &manifest.land_mask.sha256)?;
-
     // These belong in Cargo Leptos' public input, not its generated site output.
     // `cargo leptos watch` replaces target/site on every rebuild.
-    let public_assets = repo.join("apps/web-rs/public/assets");
-    let public_vendor = repo.join("apps/web-rs/public/vendor");
+    let public_assets = repo.join("apps/web/public/assets");
+    let public_vendor = repo.join("apps/web/public/vendor");
     fs::create_dir_all(&public_assets)?;
     fs::create_dir_all(&public_vendor)?;
-    fs::write(public_assets.join("land-mask.bin"), mask)?;
+    verify_hash(
+        &public_assets.join("land-mask.bin"),
+        &manifest.land_mask.sha256,
+    )?;
 
-    let three_root = repo.join("apps/web/node_modules/three");
+    let three_root = repo.join("node_modules/three");
     let package = fs::read_to_string(three_root.join("package.json"))?;
     if !package.contains(&format!("\"version\": \"{}\"", manifest.three.version)) {
         bail!(
@@ -160,7 +148,7 @@ fn sync_assets(repo: &Path) -> Result<()> {
         );
     }
     let three = three_root.join("build/three.module.js");
-    let three_core = repo.join("apps/web/node_modules/three/build/three.core.js");
+    let three_core = repo.join("node_modules/three/build/three.core.js");
     verify_hash(&three, &manifest.three.module_sha256)?;
     verify_hash(&three_core, &manifest.three.core_sha256)?;
 
@@ -190,25 +178,25 @@ fn sync_assets(repo: &Path) -> Result<()> {
     }
     verify_hash(&output, &manifest.three.output_sha256)?;
     println!(
-        "synced land mask and pinned Three.js {} into apps/web-rs/public",
+        "verified land mask and synced pinned Three.js {} into apps/web/public",
         manifest.three.version
     );
     Ok(())
 }
 
 fn verify_font_assets(repo: &Path) -> Result<()> {
-    let manifest_path = repo.join("apps/web-rs/assets/font-manifest.toml");
+    let manifest_path = repo.join("apps/web/assets/font-manifest.toml");
     let manifest: BTreeMap<String, FontAsset> =
         toml::from_str(&fs::read_to_string(&manifest_path)?)
             .with_context(|| format!("parse {}", manifest_path.display()))?;
     for asset in manifest.values() {
-        verify_hash(&repo.join("apps/web-rs").join(&asset.file), &asset.sha256)?;
+        verify_hash(&repo.join("apps/web").join(&asset.file), &asset.sha256)?;
     }
     Ok(())
 }
 
 fn load_tool_manifest(repo: &Path) -> Result<ToolManifest> {
-    let path = repo.join("apps/web-rs/assets/tool-manifest.toml");
+    let path = repo.join("apps/web/assets/tool-manifest.toml");
     toml::from_str(&fs::read_to_string(&path)?).with_context(|| format!("parse {}", path.display()))
 }
 
@@ -246,7 +234,7 @@ fn verify_bytes(label: &str, bytes: &[u8], expected: &str) -> Result<()> {
 }
 
 fn verify_source_policy(repo: &Path) -> Result<()> {
-    let roots = [repo.join("apps/web-rs"), repo.join("tools/ui-xtask")];
+    let roots = [repo.join("apps/web"), repo.join("tools/ui-xtask")];
     let mut offenders = Vec::new();
     for root in roots {
         collect_forbidden(&root, &mut offenders)?;

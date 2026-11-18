@@ -31,7 +31,7 @@ signature.
 
 ## Tokens
 
-The public tokens live in `apps/web/src/app/landing.css` under `.rx-page`.
+The public tokens live in `apps/web/assets/globals.tailwind` under `.rx-page`.
 
 | Token | Value | Role |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ The public tokens live in `apps/web/src/app/landing.css` under `.rx-page`.
 | `--rx-coffee-lift` | `#b07a4a` | The crema: the drawn stroke, and accents on dark |
 | `--rx-coffee-deep` | `#513726` | Pressed, under the fill |
 
-The console keeps its own set in `apps/web/src/app/globals.css` under `@theme`:
+The console keeps its own set in `apps/web/assets/globals.tailwind` under `@theme`:
 cedi green for running and credited, amber for metered-while-asleep. Those two
 systems share the three typefaces and nothing else, on purpose — a marketing page
 and an instrument panel want different things from colour.
@@ -75,8 +75,8 @@ and an instrument panel want different things from colour.
 
 ## Runtime mapping
 
-`apps/web/src/app/page.tsx` composes the public surface from
-`apps/web/src/components/landing/`. `land-mask.ts` is generated — run
-`bun run scripts/build-land-mask.ts` from `apps/web` to regenerate it, and only
-when the grid resolution changes. Workspace pages keep the console tokens and
-control semantics in `globals.css`.
+`apps/web/src/ui/landing/mod.rs` composes the public surface from Rust Leptos
+components. The pre-rasterised land mask and tree-shaken Three.js interop bundle live
+under `apps/web/public`; `cargo run -p ryokai-ui-xtask -- assets sync` verifies and
+regenerates those pinned assets. Workspace pages keep the console tokens and control
+semantics in `assets/globals.tailwind`.
