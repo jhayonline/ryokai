@@ -36,6 +36,7 @@ coverage/
 # local state
 .cache/
 *.tsbuildinfo
+.worktrees/
 
 apps/web/.next/
 apps/web/next-env.d.ts
