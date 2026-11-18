@@ -1,6 +1,6 @@
 -- Credentials, sessions and single-use tokens.
 --
--- None of this appears in packages/contracts: a password hash, a token hash and a
+-- None of this appears in the shared domain contract: a password hash, a token hash and a
 -- revocation reason are database concerns that must never cross the API boundary, so
 -- they have no place in a contract describing what does.
 

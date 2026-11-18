@@ -1,6 +1,4 @@
-// Generated from packages/contracts/src/domain.ts. Do not edit by hand.
-// Run `bun run generate` at the repository root after changing the contract.
-// Source: packages/contracts/src/domain.ts
+// Shared Rust domain definitions. Keep these aligned with db/SCHEMA.md.
 
 #![allow(clippy::module_name_repetitions)]
 

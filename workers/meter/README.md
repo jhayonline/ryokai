@@ -79,7 +79,7 @@ failure.
 
 ## Rates
 
-From `packages/contracts`, generated into both languages. A tick records the rate
+From `workers/shared`, shared across the Rust services. A tick records the rate
 applied at accrual rather than a reference to a table, because rates change and
 history must not — and because the figure shown to a customer and the figure recorded
 on a tick then come from one source and cannot disagree.

@@ -1,7 +1,7 @@
 # Types and infrastructure shared by every Ryokai worker.
 #
-# The domain types in `src/generated/` are produced from packages/contracts and
-# must not be edited by hand; see packages/contracts/README.md.
+# Shared domain types are checked in under `src/generated/` and kept aligned with
+# the SQL contract in `db/SCHEMA.md`.
 
 [package]
 name = "ryokai-shared"

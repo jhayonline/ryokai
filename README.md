@@ -7,8 +7,9 @@ applications sleep when idle and incur no compute charge while asleep. Costs are
 disclosed before deployment and visible live in the dashboard, bounded by a spending
 limit the customer sets.
 
-Next.js and TypeScript for the dashboard and API, Rust for the infrastructure workers,
-Kubernetes for the runtime, on infrastructure operated locally.
+Rust and Leptos for the web UI, Rust for the infrastructure workers, and Kubernetes
+for the runtime, on infrastructure operated locally. The remaining API replacement
+will also be Rust.
 
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — domain model, topology, deploy path,
   isolation, scale-to-zero, billing, where it runs, security.
@@ -85,16 +86,12 @@ has not been built.
 
 ## Running it
 
-Needs [Bun](https://bun.sh) 1.4+, Docker, and a Rust toolchain for the worker crates.
+Needs Docker, a Rust toolchain, `wasm32-unknown-unknown`, and `cargo-leptos`.
 
 ```sh
-bun install
 cp .env.example .env                                  # defaults match the compose file
 docker compose -f deploy/local/compose.yaml up -d     # postgres on 55432, valkey on 56379
-bun run db:migrate
-RYOKAI_ROLE_PASSWORD=ryokai bun run db:roles          # the roles have no password until this runs
-bun run dev                                           # Leptos UI on http://localhost:3001
-bun run dev:next-server                               # temporary Next API on :3000
+cargo leptos watch -p ryokai-web-ui                   # Leptos UI on http://localhost:3001
 ```
 
 `MAIL_TRANSPORT=log` writes verification and invitation emails to the terminal, links
@@ -106,11 +103,7 @@ another project's containers on the same machine.
 ## Checks
 
 ```sh
-bun run typecheck         # every workspace
-bun test db/tests         # tenant isolation, through the ryokai_app role
-bun test apps/next-server/src     # unit tests: tokens, authorisation, slugs
-bun test apps/next-server/tests   # end to end over HTTP; needs the API running
-bun run generate:check    # generated types still match the contract
+cargo check -p ryokai-web-ui
 cargo test --manifest-path workers/Cargo.toml
 ```
 
@@ -120,7 +113,6 @@ Kubernetes cluster from nothing and takes minutes:
 ```sh
 deploy/cluster/toolchain.sh     # kubectl, k3d, helm into .bin — nothing system-wide
 deploy/cluster/cluster.sh up
-bun test deploy/cluster/tests
 ```
 
 See [deploy/cluster/README.md](./deploy/cluster/README.md).
@@ -129,11 +121,8 @@ See [deploy/cluster/README.md](./deploy/cluster/README.md).
 
 ```
 apps/web/          Rust/Leptos — marketing, auth and dashboard UI
-apps/next-server/  Temporary Next.js API and webhooks during the backend migration
 workers/           Rust cargo workspace: shared types, and the five workers
-packages/contracts The domain contract, and the generators that keep TypeScript,
-                   Rust and the schema reference in step
-db/                Forward-only migrations, the migration runner, isolation tests
+db/                Forward-only SQL migrations and schema reference
 deploy/            Local compose file, and the cluster: k3d config, bootstrap, manifests
 docs/              Architecture and roadmap
 ```
@@ -147,9 +136,5 @@ The split is deliberate rather than tidy. No single one of them can both build a
 image and put it into production, `relay` can write nothing at all, `meter` cannot
 rewrite a usage record it has already written, and `treasury` can append to the ledger
 but never edit it — each holds a database role narrow
-enough to read in one sitting, and `db/tests` asserts the grants rather than trusting
-the migration that wrote them.
-
-`packages/contracts` is the thing to read first. The domain is described once in
-`src/domain.ts`, and the TypeScript types, the Rust types and `db/SCHEMA.md` are all
-generated from it — so the API and the workers cannot drift apart without CI noticing.
+enough to read in one sitting. Shared Rust domain types live in `workers/shared`, and
+the database contract is documented in `db/SCHEMA.md`.

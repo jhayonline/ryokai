@@ -23,7 +23,8 @@ Three commitments drive every decision below.
 
 | Layer | Technology |
 | --- | --- |
-| Marketing site, dashboard, HTTP API | Next.js, TypeScript |
+| Marketing site and dashboard | Rust, Leptos |
+| HTTP API | Rust (replacement pending) |
 | Infrastructure workers | Rust |
 | Runtime | Kubernetes (k3s) |
 | Platform datastore | PostgreSQL |
@@ -102,7 +103,7 @@ Process sizes are named, not numeric, so pricing can be stated as a table in ced
 
 ```
   ┌───────────────────────────────────────────────────────────┐
-  │ Next.js (TypeScript)                                      │
+  │ Rust / Leptos                                             │
   │   marketing · dashboard · REST API · GitHub App webhooks   │
   │   auth · authorization · validation · wallet top-up flow   │
   └──────────┬─────────────────────────────────┬──────────────┘
@@ -135,7 +136,7 @@ Process sizes are named, not numeric, so pricing can be stated as a table in ced
 
 ### Why the tiers split where they do
 
-**The web tier never holds cluster credentials.** Next.js writes desired state to PostgreSQL and publishes to a Redis stream. It cannot create a pod, read a Secret or touch a namespace. A dashboard vulnerability therefore cannot become a cluster compromise — the blast radius of the internet-facing tier is one database role.
+**The web tier never holds cluster credentials.** The Rust API writes desired state to PostgreSQL and publishes to a Redis stream. It cannot create a pod, read a Secret or touch a namespace. A dashboard vulnerability therefore cannot become a cluster compromise — the blast radius of the internet-facing tier is one database role.
 
 **Rust owns anything with a loop or a clock.** Reconciliation, metering, sleep decisions and log shipping run for weeks, hold Kubernetes watch connections, and must not pause unpredictably. They are also the processes where a mistake is expensive: a metering bug bills the wrong customer, a reconcile bug stops a running application.
 
@@ -150,7 +151,7 @@ So the step that turns "an image exists" into "this is what production should be
 third process with a third narrow grant — it can insert a revision and point an
 environment at one, and nothing else. It holds no cluster credentials at all.
 
-**One exception, decided up front:** live log tailing and live build output are long-lived streaming connections, which is the one workload Next.js handles poorly. `relay` exposes its own SSE endpoint on a separate subdomain and the browser connects to it directly, authenticated by a short-lived scoped token minted by the API. Streaming logs through Next.js route handlers works in development and disappoints in production.
+**One exception, decided up front:** live log tailing and live build output are long-lived streaming connections. `relay` exposes its own SSE endpoint on a separate subdomain and the browser connects to it directly, authenticated by a short-lived scoped token minted by the API. Keeping streaming separate also keeps thousands of open sockets away from the request API.
 
 ### Work handoff
 
@@ -281,7 +282,7 @@ The subject is a **replica**, not an environment. Two replicas of different size
 
 Accrual is an `INSERT ... SELECT` over `generate_series` with `ON CONFLICT DO NOTHING`, so the unique constraint decides what has already been counted and there is no cursor to lose. The database also checks the arithmetic: `amount = quantity × rate` is a constraint, because nobody reviews a number that looks plausible.
 
-Each tick carries the resource shape and the rate applied **at the time of accrual**, not a foreign key to a rate table. Rates change; history must not. The rates themselves live in `packages/contracts` and are generated into both languages, so the amount recorded on a tick and the figure shown to a customer come from one source.
+Each tick carries the resource shape and the rate applied **at the time of accrual**, not a foreign key to a rate table. Rates change; history must not. The shared Rust domain definitions in `workers/shared` keep the recorded amount and the figure shown to a customer aligned.
 
 Amounts are **micropesewas** — a millionth of a pesewa. A nano process minute costs 0.069 pesewas, so an integer-pesewa rate at minute resolution would round every tick to zero and meter nothing. The wallet and the ledger stay in integer pesewas; the rounding happens once, when accrued usage is settled into a debit.
 
@@ -469,8 +470,7 @@ A monorepo. Shared types between the API and the workers are the point.
 ```
 ryokai/
 ├── apps/
-│   ├── web/              Next.js — marketing, dashboard, API, webhooks
-│   └── docs/             documentation site (dogfooded on Ryokai)
+│   └── web/              Rust/Leptos — marketing, auth and dashboard UI
 ├── workers/              Rust cargo workspace
 │   ├── conductor/        Kubernetes reconciliation
 │   ├── forge/            build orchestration
@@ -479,8 +479,6 @@ ryokai/
 │   ├── treasury/         wallet, limits, notifications
 │   ├── relay/            logs, metrics, live tail
 │   └── shared/           domain types, database access, queue client
-├── packages/
-│   └── contracts/        API schemas, generated TS types + Rust types
 ├── db/
 │   └── migrations/       SQL, forward-only
 ├── deploy/
@@ -491,10 +489,8 @@ ryokai/
 
 Leptos components live inside `apps/web` until a second Rust UI needs them. A shared
 UI crate with one consumer is indirection without a reason; it earns its place when
-another application starts reusing the dashboard's pieces. The temporary TypeScript
-API remains isolated in `apps/next-server` until the Rust backend replacement lands.
-
-**One schema, two languages.** The domain types live in `packages/contracts` as the source of truth and generate both TypeScript types and Rust structs. Hand-maintaining the same 30 types in two languages is how the API and the workers drift apart, and the drift shows up as a production bug in the metering path rather than a compile error.
+another application starts reusing the dashboard's pieces. Shared backend domain
+types live in `workers/shared`; the remaining backend replacement will be Rust.
 
 ---
 

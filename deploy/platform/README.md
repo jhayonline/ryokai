@@ -16,7 +16,6 @@ customer's runaway process must not be able to starve the component that bills t
 
 | | |
 | --- | --- |
-| `10-web.yaml` | The Next.js tier — marketing page, dashboard, API, webhooks |
 | `20-workers-rbac.yaml` | What each worker may do to the cluster. Four of the eight speak to Kubernetes; the other four are given no token |
 | `30-workers.yaml` | The eight workers, plus the Service and Ingress for `relay`, the only one anything connects to |
 
@@ -27,10 +26,8 @@ Secrets are created out of band — by hand on a development cluster, from the s
 store anywhere else:
 
 ```sh
-kubectl -n ryokai-system create secret generic ryokai-web \
-  --from-literal=DATABASE_URL="postgresql://ryokai_app:...@ryokai-platform-rw:5432/ryokai" \
-  --from-literal=REDIS_URL="redis://valkey:6379" \
-  --from-literal=TOKEN_SIGNING_KEY="$(head -c 32 /dev/urandom | base64 -w0)" \
+kubectl -n ryokai-system create secret generic ryokai-conductor \
+  --from-literal=RYOKAI_CONDUCTOR_DATABASE_URL="postgresql://ryokai_conductor:...@ryokai-platform-rw:5432/ryokai" \
   --from-literal=RYOKAI_SECRET_KEY="$(head -c 32 /dev/urandom | base64 -w0)"
 ```
 
@@ -42,20 +39,18 @@ Each worker reads its own Secret, `ryokai-<worker>`, carrying at least
 - `ryokai-steward` also holds `RYOKAI_TENANT_ADMIN_URL` and `RYOKAI_CACHE_ADMIN_URL`,
   both required, both superuser credentials on the clusters holding customer data
 
-`RYOKAI_SECRET_KEY` is the one to be careful with: the web tier encrypts customer
-environment variables with it and `conductor` decrypts with the same value, so the two
-Secrets must agree and neither can be rotated alone.
+`RYOKAI_SECRET_KEY` is the one to be careful with: the future Rust API will encrypt
+customer environment variables with it and `conductor` decrypts with the same value,
+so the two Secrets must agree and neither can be rotated alone.
 
-The database roles have no password until `bun run db:roles` sets one — see
-`db/role-passwords.ts`. The value in the connection string above is whatever that was
-given.
+The database role passwords are supplied through the deployment's secret store. The
+value in the connection string above must match the provisioned role password.
 
 ## Images
 
 Built from the repository root:
 
 ```sh
-docker build -f apps/next-server/Dockerfile -t ryokai/next-server:$(git rev-parse --short HEAD) .
 docker build -f workers/Dockerfile -t ryokai/workers:$(git rev-parse --short HEAD) .
 ```
 
@@ -64,13 +59,5 @@ pod restart cannot quietly pick up a different build.
 
 ## Keeping the manifests honest
 
-`deploy/platform/tests/env-parity.test.ts` reads `30-workers.yaml` back and compares it
-against the workers' own source. It fails when a manifest sets a variable no worker
-reads, when a credential appears as a plain value instead of coming from a Secret, or
-when a worker that never calls the Kubernetes API is given a service account token
-anyway. It runs in the fast CI job, next to the redaction parity check, because it is
-text comparison and needs no cluster.
-
-That last assertion is the one worth keeping. Eight processes with eight sets of
-permissions is the architecture; a manifest that quietly mounts a token into `treasury`
-undoes it without changing a line of Rust.
+The worker manifests remain under `deploy/platform`; their environment and permission
+contracts should stay aligned with the corresponding Rust processes.

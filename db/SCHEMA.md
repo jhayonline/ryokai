@@ -1,8 +1,6 @@
-<!-- Generated from packages/contracts/src/domain.ts. Do not edit by hand. -->
-
 # Schema reference
 
-The column shape every migration in `db/migrations` is expected to produce. Generated from the domain contract, so a migration that disagrees with this file is a migration that disagrees with the API.
+The column shape every migration in `db/migrations` is expected to produce. Keep this reference aligned with the shared Rust domain definitions and the API contract.
 
 ## Enum types
 

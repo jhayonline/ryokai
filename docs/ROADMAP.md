@@ -27,11 +27,11 @@ Four decisions are load-bearing and cheap now, expensive in month four:
 
 The monorepo, the schema and the parts of the product that have nothing to do with Kubernetes. Build this first because it is the part where mistakes are cheapest to fix and because everything else needs it.
 
-- Monorepo per ARCHITECTURE.md §11. `packages/contracts` generating TypeScript and Rust types from one schema, wired into CI from the first commit — retrofitting type generation after both sides exist is much harder than it sounds.
+- Monorepo per ARCHITECTURE.md §11, with shared Rust types in `workers/shared` kept aligned with the SQL schema from the first commit.
 - PostgreSQL schema, forward-only migrations: Workspace, Member, Wallet, Project, Environment, GitSource. Row-level security policies and **tests that assert them** (§5).
 - Auth: signup, login, email verification, password reset, short-lived access tokens, rotating refresh tokens with reuse detection. Rate limits in Redis.
 - Workspace and team management with the four roles.
-- Next.js app shell: marketing page, dashboard layout, settings, empty states.
+- Leptos app shell: marketing page, dashboard layout, settings, empty states.
 - Audit log, written from the first privileged action rather than added later.
 
 **Done when:** a user can sign up, create a workspace, invite a member, and see an empty project list — with every action audit-logged and tenant isolation proven by a test that tries to read another workspace's rows.

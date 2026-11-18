@@ -38,9 +38,5 @@ coverage/
 *.tsbuildinfo
 .worktrees/
 
-apps/next-server/.next/
-apps/next-server/next-env.d.ts
-apps/next-server/.env.local
-
 # cluster toolchain, fetched by deploy/cluster/toolchain.sh
 .bin/

@@ -1,3 +1,3 @@
-//! Output of `packages/contracts`. Nothing in here is edited by hand.
+//! Shared domain definitions used by the Rust workers.
 
 pub mod domain;

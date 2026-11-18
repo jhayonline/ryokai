@@ -6,7 +6,7 @@
 //! platform grows, and byte counters will exceed 2^53 long before that. Encoding it
 //! as a string removes the question permanently.
 //!
-//! The generator in `packages/contracts` attaches these to every `bigint` field, so
+//! The shared domain definitions attach these to every `bigint` field, so
 //! a new amount column cannot be added without the correct encoding.
 
 /// `i64` ⇄ JSON string.

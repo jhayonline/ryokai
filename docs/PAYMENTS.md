@@ -9,7 +9,7 @@ than a rewrite, because everything downstream works on one flattened shape.
 Create a Paystack account for Ghana, then set one variable:
 
 ```sh
-# apps/next-server/.env.local, or the deployment's secret store
+# the Rust backend deployment's secret store
 PAYSTACK_SECRET_KEY="sk_live_..."
 ```
 

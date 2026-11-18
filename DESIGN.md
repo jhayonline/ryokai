@@ -76,7 +76,6 @@ and an instrument panel want different things from colour.
 ## Runtime mapping
 
 `apps/web/src/ui/landing/mod.rs` composes the public surface from Rust Leptos
-components. The pre-rasterised land mask and tree-shaken Three.js interop bundle live
-under `apps/web/public`; `cargo run -p ryokai-ui-xtask -- assets sync` verifies and
-regenerates those pinned assets. Workspace pages keep the console tokens and control
-semantics in `assets/globals.tailwind`.
+components. The pre-rasterised land mask and vendored Three.js interop bundle live
+under `apps/web/public`. Workspace pages keep the console tokens and control semantics
+in `assets/globals.tailwind`.
