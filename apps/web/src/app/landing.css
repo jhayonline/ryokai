@@ -121,6 +121,10 @@
   color: var(--rx-on-light-dim);
 }
 
+.rx-lede.rx-hero__lede {
+  margin-top: 1.4rem;
+}
+
 /* --- the underline -------------------------------------------------------- */
 
 /*

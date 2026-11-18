@@ -15,6 +15,7 @@ base64 = "0.22"
 leptos = { version = "=0.8.22" }
 leptos_axum = "=0.8.8"
 leptos_meta = "=0.8.6"
+leptos_router = "=0.8.17"
 serde = { version = "1.0", features = ["derive"] }
 sha2 = "=0.10.9"
 tokio = { version = "1.48", features = ["rt-multi-thread", "macros"] }

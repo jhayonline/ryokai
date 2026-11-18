@@ -1,52 +1,92 @@
 use leptos::prelude::*;
-use leptos_meta::{Meta, Stylesheet, Title, provide_meta_context};
+use leptos_meta::{Meta, Style, Stylesheet, Title, provide_meta_context};
+use leptos_router::{
+    components::{Route, Router, Routes},
+    path,
+};
 
-use crate::hero::Hero;
+use crate::ui::{
+    auth::{
+        AcceptInvitationPage, ForgotPasswordPage, NoWorkspacePage, ResetPasswordPage, SignInPage,
+        SignUpPage, VerifyEmailPage,
+    },
+    console::{
+        BillingPage, DashboardPage, DeploymentDetailPage, DeploymentsPage, NewProjectPage,
+        ProjectDetailPage, SettingsPage, TeamPage, UsagePage, WorkspaceOverviewPage,
+    },
+    landing::LandingPage,
+};
+
+pub const UI_ROUTES: [&str; 18] = [
+    "/",
+    "/sign-in",
+    "/sign-up",
+    "/forgot-password",
+    "/reset-password",
+    "/verify-email",
+    "/accept-invitation",
+    "/dashboard",
+    "/dashboard/no-workspace",
+    "/:workspace",
+    "/:workspace/new",
+    "/:workspace/deployments",
+    "/:workspace/deployments/:deployment_id",
+    "/:workspace/projects/:project",
+    "/:workspace/usage",
+    "/:workspace/billing",
+    "/:workspace/team",
+    "/:workspace/settings",
+];
 
 #[component]
-pub fn App() -> impl IntoView {
+pub fn App() -> AnyView {
     provide_meta_context();
 
     view! {
-        <Title text="Ryokai — where your code finds its region"/>
+        <Title text="Ryokai"/>
         <Meta
             name="description"
-            content="Ryokai builds your repository, runs it close to your users in Accra, and stops charging for compute the moment it goes idle. Paid in cedis, from mobile money or your bank."
+            content="Ryokai builds your repository, runs it close to your users in Accra, and stops charging for compute the moment it goes idle."
         />
         <Stylesheet id="ryokai-tailwind" href="/pkg/ryokai-web-ui.css"/>
-        <main class="rx-page">
-            <Nav/>
-            <Hero/>
-        </main>
-    }
+        <Style id="ryokai-fonts">{crate::style::REFERENCE_FONT_BRIDGE}</Style>
+        <Router>
+            <Routes fallback=NotFoundPage>
+                <Route path=path!("/") view=LandingPage/>
+                <Route path=path!("/sign-in") view=SignInPage/>
+                <Route path=path!("/sign-up") view=SignUpPage/>
+                <Route path=path!("/forgot-password") view=ForgotPasswordPage/>
+                <Route path=path!("/reset-password") view=ResetPasswordPage/>
+                <Route path=path!("/verify-email") view=VerifyEmailPage/>
+                <Route path=path!("/accept-invitation") view=AcceptInvitationPage/>
+                <Route path=path!("/dashboard") view=DashboardPage/>
+                <Route path=path!("/dashboard/no-workspace") view=NoWorkspacePage/>
+                <Route path=path!("/:workspace/new") view=NewProjectPage/>
+                <Route path=path!("/:workspace/deployments") view=DeploymentsPage/>
+                <Route
+                    path=path!("/:workspace/deployments/:deployment_id")
+                    view=DeploymentDetailPage
+                />
+                <Route path=path!("/:workspace/projects/:project") view=ProjectDetailPage/>
+                <Route path=path!("/:workspace/usage") view=UsagePage/>
+                <Route path=path!("/:workspace/billing") view=BillingPage/>
+                <Route path=path!("/:workspace/team") view=TeamPage/>
+                <Route path=path!("/:workspace/settings") view=SettingsPage/>
+                <Route path=path!("/:workspace") view=WorkspaceOverviewPage/>
+            </Routes>
+        </Router>
+    }.into_any()
 }
 
 #[component]
-fn Arrow() -> impl IntoView {
+fn NotFoundPage() -> impl IntoView {
     view! {
-        <svg width="16" height="12" viewBox="0 0 16 12" aria-hidden="true">
-            <path d="M0 6h13.4M9.4 1.4 14 6l-4.6 4.6" fill="none" stroke="currentColor" stroke-width="1.5"/>
-        </svg>
-    }
-}
-
-#[component]
-fn Nav() -> impl IntoView {
-    view! {
-        <header class="rx-nav" data-room="dark" data-open="false">
-            <a class="rx-nav__brand" href="/" aria-label="Ryokai home">"Ryo"<b>"kai"</b></a>
-            <nav class="rx-nav__links" aria-label="Sections">
-                <a href="#stacks">"Frameworks"</a>
-                <a href="#work">"How it goes"</a>
-                <a href="#rates">"Rates"</a>
-                <a href="#why">"Why Ryokai"</a>
-            </nav>
-            <div class="rx-nav__actions">
-                <a class="rx-nav__plain" href="/sign-in">"Sign in"</a>
-                <a class="rx-nav__cta" href="/sign-up">"Start deploying" <Arrow/></a>
+        <main class="lattice min-h-screen bg-paper text-ink">
+            <div class="shell py-24">
+                <p class="eyebrow">"404"</p>
+                <h1 class="mt-4 text-title font-display">"Page not found"</h1>
+                <a class="btn btn--solid mt-8" href="/">"Return home"</a>
             </div>
-            <span class="rx-nav__menu" aria-hidden="true">"Menu"</span>
-            <span class="rx-nav__rule" aria-hidden="true"></span>
-        </header>
+        </main>
     }
 }

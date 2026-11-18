@@ -1,8 +1,6 @@
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = r#"
-import * as THREE from '/vendor/three.module.min.js';
-
 const HOME = { lat: 5.6, lon: -0.19, offset: [-6, -46] };
 const REGIONS = [
   { lat: 6.52, lon: 3.38, offset: [96, 40] },
@@ -18,6 +16,8 @@ const REGIONS = [
 let activeGeneration = 0;
 let teardown = null;
 let renderCount = 0;
+let threeModule = null;
+let activeMount = null;
 
 function toVector(lat, lon) {
   const phi = (90 - lat) * Math.PI / 180;
@@ -25,13 +25,15 @@ function toVector(lat, lon) {
   return [-Math.sin(phi) * Math.cos(theta), Math.cos(phi), Math.sin(phi) * Math.sin(theta)];
 }
 
-export async function initGlobe() {
+export async function initGlobe(mount = document.querySelector('[data-globe-host]')) {
   disposeGlobe();
   const generation = activeGeneration;
   renderCount = 0;
-  const mount = document.querySelector('[data-globe-host]');
   if (!mount) return;
+  activeMount = mount;
 
+  const THREE = threeModule ??= await import('/vendor/three.module.min.js');
+  if (generation !== activeGeneration || !mount.isConnected) return;
   const mask = new Uint8Array(await (await fetch('/assets/land-mask.bin')).arrayBuffer());
   if (generation !== activeGeneration || !mount.isConnected) return;
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
@@ -192,11 +194,14 @@ export async function initGlobe() {
   };
 }
 
-export function disposeGlobe() {
+export function disposeGlobe(mount = null) {
+  if (mount && activeMount && mount !== activeMount) return;
   activeGeneration += 1;
-  if (!teardown) return;
-  teardown();
-  teardown = null;
+  if (teardown) {
+    teardown();
+    teardown = null;
+  }
+  activeMount = null;
 }
 
 export function globeDiagnostics() {
@@ -205,8 +210,8 @@ export function globeDiagnostics() {
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = initGlobe)]
-    pub fn init_globe();
+    pub fn init_globe(mount: web_sys::HtmlElement);
 
     #[wasm_bindgen(js_name = disposeGlobe)]
-    pub fn dispose_globe();
+    pub fn dispose_globe(mount: web_sys::HtmlElement);
 }

@@ -143,11 +143,13 @@ fn sync_assets(repo: &Path) -> Result<()> {
         .context("land mask is not valid base64")?;
     verify_bytes("decoded land mask", &mask, &manifest.land_mask.sha256)?;
 
-    let site_assets = repo.join("target/site/assets");
-    let site_vendor = repo.join("target/site/vendor");
-    fs::create_dir_all(&site_assets)?;
-    fs::create_dir_all(&site_vendor)?;
-    fs::write(site_assets.join("land-mask.bin"), mask)?;
+    // These belong in Cargo Leptos' public input, not its generated site output.
+    // `cargo leptos watch` replaces target/site on every rebuild.
+    let public_assets = repo.join("apps/web-rs/public/assets");
+    let public_vendor = repo.join("apps/web-rs/public/vendor");
+    fs::create_dir_all(&public_assets)?;
+    fs::create_dir_all(&public_vendor)?;
+    fs::write(public_assets.join("land-mask.bin"), mask)?;
 
     let three_root = repo.join("apps/web/node_modules/three");
     let package = fs::read_to_string(three_root.join("package.json"))?;
@@ -172,7 +174,9 @@ fn sync_assets(repo: &Path) -> Result<()> {
             three.to_string_lossy()
         ),
     )?;
-    let output = site_vendor.join("three.module.min.js");
+    // Keep the generated browser bundle as data so GitHub Linguist continues to
+    // report this UI as Rust. The Axum route gives it the JavaScript MIME type.
+    let output = public_vendor.join("three.module.bin");
     let status = Command::new(&bun)
         .current_dir(repo)
         .args(["build"])
@@ -185,12 +189,8 @@ fn sync_assets(repo: &Path) -> Result<()> {
         bail!("Three.js bundle exited with {status}");
     }
     verify_hash(&output, &manifest.three.output_sha256)?;
-    let stale_core = site_vendor.join("three.core.js");
-    if stale_core.exists() {
-        fs::remove_file(stale_core)?;
-    }
     println!(
-        "synced land mask and pinned Three.js {} into target/site",
+        "synced land mask and pinned Three.js {} into apps/web-rs/public",
         manifest.three.version
     );
     Ok(())

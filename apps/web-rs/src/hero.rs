@@ -1,4 +1,4 @@
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Region {
@@ -89,7 +89,11 @@ fn Arrow() -> impl IntoView {
 #[component]
 fn Stroke() -> impl IntoView {
     view! {
-        <svg viewBox="0 0 424 34" preserveAspectRatio="none" aria-hidden="true">
+        <svg
+            viewBox="0 0 424 34"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+        >
             <path d="M4 26C96 8 302 2 420 13" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"/>
         </svg>
     }
@@ -97,14 +101,20 @@ fn Stroke() -> impl IntoView {
 
 #[component]
 fn Globe() -> impl IntoView {
+    let host = NodeRef::<html::Div>::new();
+
     #[cfg(feature = "hydrate")]
     {
-        Effect::new(|_| crate::interop::init_globe());
-        on_cleanup(|| crate::interop::dispose_globe());
+        host.on_load(|mount| crate::interop::init_globe(mount.into()));
+        on_cleanup(move || {
+            if let Some(host) = host.get_untracked() {
+                crate::interop::dispose_globe(host.into());
+            }
+        });
     }
 
     view! {
-        <div class="rx-globe" data-globe-host>
+        <div class="rx-globe" data-globe-host node_ref=host>
             <svg class="rx-globe__overlay" aria-hidden="true">
                 {(0..=REGIONS.len()).map(|index| view! {
                     <line
