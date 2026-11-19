@@ -1,6 +1,9 @@
 mod support;
 
-use ryokai_migration::Migrator;
+use ryokai_migration::{
+    Migrator,
+    cli::{Command, run},
+};
 use sea_orm_migration::{
     MigrationName, MigrationTrait, MigratorTrait, SchemaManager,
     async_trait::async_trait,
@@ -11,7 +14,7 @@ use sea_orm_migration::{
     },
 };
 
-use support::{catalog_snapshot, connect_owner, postgres};
+use support::{catalog_snapshot, connect_owner, owner_url, postgres};
 
 async fn execute_sql<C>(connection: &C, sql: &str) -> Result<(), DbErr>
 where
@@ -94,6 +97,36 @@ async fn existing_role_with_wrong_attributes_fails_closed() {
     assert!(error.contains("unexpected security attributes"), "{error}");
     assert!(error.contains("superuser"), "{error}");
     assert!(error.contains("true"), "{error}");
+}
+
+#[tokio::test]
+async fn successful_predecessors_survive_a_failing_successor() {
+    let container = postgres().await;
+    let database = connect_owner(&container).await;
+    execute_sql(&database, "CREATE ROLE ryokai_steward SUPERUSER LOGIN")
+        .await
+        .expect("unsafe later role should be created for the test");
+
+    let error = run(Command::Up, &owner_url(&container).await)
+        .await
+        .expect_err("migration 0034 should reject the unsafe steward")
+        .to_string();
+    assert!(error.contains("ryokai_steward"), "{error}");
+
+    assert_eq!(
+        count(&database, "SELECT count(*)::bigint AS count FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'workspaces'").await,
+        1,
+        "migration 0002 should remain committed"
+    );
+    assert_eq!(
+        count(
+            &database,
+            "SELECT count(*)::bigint AS count FROM seaql_migrations"
+        )
+        .await,
+        33,
+        "only the fully applied predecessors should be recorded"
+    );
 }
 
 #[tokio::test]

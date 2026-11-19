@@ -1,7 +1,11 @@
 use std::env;
 
 use clap::{Parser, Subcommand};
-use sea_orm_migration::{MigratorTrait, prelude::DbErr, sea_orm::Database};
+use sea_orm_migration::{
+    MigratorTrait,
+    prelude::DbErr,
+    sea_orm::{Database, DatabaseConnection},
+};
 
 use crate::Migrator;
 
@@ -28,11 +32,21 @@ pub fn database_url_from_env() -> Result<String, String> {
         .ok_or_else(|| "DATABASE_URL_OWNER or DATABASE_URL must be set".to_owned())
 }
 
+pub async fn apply_pending(database: &DatabaseConnection) -> Result<(), DbErr> {
+    while !Migrator::get_pending_migrations(database).await?.is_empty() {
+        // SeaORM wraps each `up` invocation in a PostgreSQL transaction. Applying
+        // one version per invocation makes a failed successor leave every fully
+        // applied predecessor and its ledger row committed.
+        Migrator::up(database, Some(1)).await?;
+    }
+    Ok(())
+}
+
 pub async fn run(command: Command, database_url: &str) -> Result<(), DbErr> {
     let database = Database::connect(database_url).await?;
 
     match command {
-        Command::Up => Migrator::up(&database, None).await,
+        Command::Up => apply_pending(&database).await,
         Command::Status => {
             for migration in Migrator::get_migration_with_status(&database).await? {
                 println!("{}: {}", migration.name(), migration.status());

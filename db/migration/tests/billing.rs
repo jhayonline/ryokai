@@ -1,6 +1,8 @@
 mod support;
 
-use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
+use sea_orm_migration::sea_orm::{
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement,
+};
 
 use support::{apply_through, connect_owner, postgres};
 
@@ -15,6 +17,16 @@ async fn count(database: &DatabaseConnection, query: &str) -> i64 {
         .expect("catalog count should return a row")
         .try_get("", "count")
         .expect("catalog count should be an integer")
+}
+
+async fn execute(database: &DatabaseConnection, query: &str) -> Result<(), DbErr> {
+    database
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            query.to_owned(),
+        ))
+        .await
+        .map(|_| ())
 }
 
 #[tokio::test]
@@ -54,5 +66,53 @@ async fn billing_and_sleep_history_preserves_money_and_usage_guards() {
         )
         .await,
         32
+    );
+
+    execute(
+        &database,
+        "INSERT INTO workspaces (id, name, slug) VALUES ('10000000-0000-0000-0000-000000000001', 'Billing guard', 'billing-guard')",
+    )
+    .await
+    .expect("workspace fixture should insert");
+    execute(
+        &database,
+        "INSERT INTO wallets (id, workspace_id) VALUES ('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001')",
+    )
+    .await
+    .expect("wallet fixture should insert");
+    execute(
+        &database,
+        "INSERT INTO ledger_entries (id, workspace_id, wallet_id, kind, amount_pesewas, balance_after_pesewas, period_start, period_end) VALUES ('30000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000001', 'usage_debit', -1, -1, '2026-11-19 10:00:00+00', '2026-11-19 10:01:00+00')",
+    )
+    .await
+    .expect("first settlement should insert");
+    let duplicate_settlement = execute(
+        &database,
+        "INSERT INTO ledger_entries (id, workspace_id, wallet_id, kind, amount_pesewas, balance_after_pesewas, period_start, period_end) VALUES ('30000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000001', 'usage_debit', -1, -2, '2026-11-19 10:00:00+00', '2026-11-19 10:01:00+00')",
+    )
+    .await
+    .expect_err("the same wallet window must not settle twice")
+    .to_string();
+    assert!(
+        duplicate_settlement.contains("ledger_entries_usage_window_key"),
+        "{duplicate_settlement}"
+    );
+
+    execute(
+        &database,
+        "INSERT INTO usage_ticks (id, workspace_id, subject_kind, subject_id, resource, minute_start, quantity, unit, rate_micropesewas, amount_micropesewas) VALUES ('40000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 'replica', '50000000-0000-0000-0000-000000000001', 'process_compute', '2026-11-19 10:00:00+00', 1, 'minute', 1, 1)",
+    )
+    .await
+    .expect("first replica minute should insert");
+    let duplicate_replica_minute = execute(
+        &database,
+        "INSERT INTO usage_ticks (id, workspace_id, subject_kind, subject_id, resource, minute_start, quantity, unit, rate_micropesewas, amount_micropesewas) VALUES ('40000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 'replica', '50000000-0000-0000-0000-000000000001', 'reserved_capacity', '2026-11-19 10:00:00+00', 1, 'minute', 1, 1)",
+    )
+    .await
+    .expect_err("one replica minute must not be charged under two resources")
+    .to_string();
+    assert!(
+        duplicate_replica_minute.contains("usage_ticks_one_charge_per_replica_minute"),
+        "{duplicate_replica_minute}"
     );
 }

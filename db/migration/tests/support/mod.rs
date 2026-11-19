@@ -22,6 +22,24 @@ pub async fn postgres() -> TestDatabase {
 }
 
 pub async fn connect_owner(database: &TestDatabase) -> DatabaseConnection {
+    let database_url = owner_url(database).await;
+    let admin_url = database_url.replace("/ryokai", "/postgres");
+    let admin = Database::connect(admin_url)
+        .await
+        .expect("admin connection should succeed");
+    admin
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            "CREATE DATABASE ryokai".to_owned(),
+        ))
+        .await
+        .expect("isolated test database should be created");
+    Database::connect(database_url)
+        .await
+        .expect("owner connection should succeed")
+}
+
+pub async fn owner_url(database: &TestDatabase) -> String {
     let host = database
         .container
         .get_host()
@@ -32,21 +50,7 @@ pub async fn connect_owner(database: &TestDatabase) -> DatabaseConnection {
         .get_host_port_ipv4(5432)
         .await
         .expect("PostgreSQL port should be mapped");
-    let admin = Database::connect(format!(
-        "postgres://postgres:postgres@{host}:{port}/postgres"
-    ))
-    .await
-    .expect("admin connection should succeed");
-    admin
-        .execute(Statement::from_string(
-            DbBackend::Postgres,
-            "CREATE DATABASE ryokai".to_owned(),
-        ))
-        .await
-        .expect("isolated test database should be created");
-    Database::connect(format!("postgres://postgres:postgres@{host}:{port}/ryokai"))
-        .await
-        .expect("owner connection should succeed")
+    format!("postgres://postgres:postgres@{host}:{port}/ryokai")
 }
 
 pub async fn apply_through(database: &DatabaseConnection, count: u32) {
