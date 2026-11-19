@@ -158,6 +158,13 @@ pub struct CommentSpec {
     pub text: &'static str,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CheckConstraintSpec {
+    pub table: PgIdent,
+    pub name: PgIdent,
+    pub expression: &'static str,
+}
+
 pub fn forward_only(name: &str) -> DbErr {
     DbErr::Migration(format!(
         "migration {name} is forward-only; recreate the disposable database instead"
@@ -344,6 +351,15 @@ fn render_comment(spec: &CommentSpec) -> String {
     format!("COMMENT ON {target} IS '{}'", spec.text.replace('\'', "''"))
 }
 
+fn render_check_constraint(spec: &CheckConstraintSpec) -> String {
+    format!(
+        "ALTER TABLE {} ADD CONSTRAINT {} CHECK ({})",
+        spec.table.quoted(),
+        spec.name.quoted(),
+        spec.expression
+    )
+}
+
 fn require_nonempty<T>(name: &str, values: &[T]) -> Result<(), DbErr> {
     if values.is_empty() {
         Err(DbErr::Custom(format!("{name} must not be empty")))
@@ -492,6 +508,13 @@ pub async fn create_policy(manager: &SchemaManager<'_>, spec: &PolicySpec) -> Re
 
 pub async fn comment_on(manager: &SchemaManager<'_>, spec: &CommentSpec) -> Result<(), DbErr> {
     execute_unprepared(manager, render_comment(spec)).await
+}
+
+pub async fn add_check_constraint(
+    manager: &SchemaManager<'_>,
+    spec: &CheckConstraintSpec,
+) -> Result<(), DbErr> {
+    execute_unprepared(manager, render_check_constraint(spec)).await
 }
 
 #[cfg(test)]
