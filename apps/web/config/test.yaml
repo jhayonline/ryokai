@@ -31,9 +31,9 @@ mailer:
 database:
   uri: <%= get_env(name="DATABASE_URL", default="postgresql://ryokai_app:ryokai@127.0.0.1:55432/ryokai") %>
   enable_logging: false
-  connect_timeout: 250
+  connect_timeout: 5000
   idle_timeout: 500
-  acquire_timeout: 250
+  acquire_timeout: 5000
   min_connections: 1
   max_connections: 2
   auto_migrate: false

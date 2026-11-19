@@ -3,7 +3,7 @@ mod support;
 use ryokai_web_ui::backend::entrypoint::{EntryMode, entry_mode};
 
 #[tokio::test]
-#[serial_test::serial]
+#[serial_test::file_serial]
 async fn loco_serves_the_existing_leptos_document() {
     let app = support::TestApp::boot().await;
     let response = app.get("/").await;
@@ -13,7 +13,7 @@ async fn loco_serves_the_existing_leptos_document() {
 }
 
 #[tokio::test]
-#[serial_test::serial]
+#[serial_test::file_serial]
 async fn unknown_api_route_is_not_rendered_as_a_leptos_page() {
     let response = support::TestApp::boot()
         .await
