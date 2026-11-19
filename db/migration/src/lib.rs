@@ -1,4 +1,6 @@
 pub mod cli;
+pub mod identifiers;
+pub mod postgres;
 
 use sea_orm_migration::prelude::*;
 
