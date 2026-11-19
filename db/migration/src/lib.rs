@@ -32,6 +32,13 @@ mod m0029_sleep_blocker;
 mod m0030_reserved_capacity;
 mod m0031_one_charge_per_replica_minute;
 mod m0032_wake_latency_published;
+mod m0033_datastores;
+mod m0034_steward_role;
+mod m0035_backup_is_recorded_once;
+mod m0036_managed_cache;
+mod m0037_hostnames;
+mod m0038_conductor_hostnames;
+mod m0039_preview_environments;
 mod migration_support;
 pub mod postgres;
 
@@ -75,6 +82,13 @@ impl MigratorTrait for Migrator {
             Box::new(m0030_reserved_capacity::Migration),
             Box::new(m0031_one_charge_per_replica_minute::Migration),
             Box::new(m0032_wake_latency_published::Migration),
+            Box::new(m0033_datastores::Migration),
+            Box::new(m0034_steward_role::Migration),
+            Box::new(m0035_backup_is_recorded_once::Migration),
+            Box::new(m0036_managed_cache::Migration),
+            Box::new(m0037_hostnames::Migration),
+            Box::new(m0038_conductor_hostnames::Migration),
+            Box::new(m0039_preview_environments::Migration),
         ]
     }
 }

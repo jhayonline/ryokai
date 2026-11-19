@@ -172,6 +172,14 @@ pub struct UniqueConstraintSpec {
     pub columns: Vec<PgIdent>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NullsFirstIndexSpec {
+    pub name: PgIdent,
+    pub table: PgIdent,
+    pub column: PgIdent,
+    pub predicate: Option<&'static str>,
+}
+
 pub fn forward_only(name: &str) -> DbErr {
     DbErr::Migration(format!(
         "migration {name} is forward-only; recreate the disposable database instead"
@@ -377,6 +385,20 @@ fn render_unique_constraint(spec: &UniqueConstraintSpec) -> Result<String, DbErr
     ))
 }
 
+fn render_nulls_first_index(spec: &NullsFirstIndexSpec) -> String {
+    let mut sql = format!(
+        "CREATE INDEX {} ON {} ({} NULLS FIRST)",
+        spec.name.quoted(),
+        spec.table.quoted(),
+        spec.column.quoted(),
+    );
+    if let Some(predicate) = spec.predicate {
+        sql.push_str(" WHERE ");
+        sql.push_str(predicate);
+    }
+    sql
+}
+
 fn require_nonempty<T>(name: &str, values: &[T]) -> Result<(), DbErr> {
     if values.is_empty() {
         Err(DbErr::Custom(format!("{name} must not be empty")))
@@ -539,6 +561,13 @@ pub async fn add_unique_constraint(
     spec: &UniqueConstraintSpec,
 ) -> Result<(), DbErr> {
     execute_unprepared(manager, render_unique_constraint(spec)?).await
+}
+
+pub async fn create_nulls_first_index(
+    manager: &SchemaManager<'_>,
+    spec: &NullsFirstIndexSpec,
+) -> Result<(), DbErr> {
+    execute_unprepared(manager, render_nulls_first_index(spec)).await
 }
 
 #[cfg(test)]
