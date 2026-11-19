@@ -134,7 +134,7 @@ impl MigrationTrait for Migration {
                     .table(id("hostnames"))
                     .col(id("environment_id"))
                     .unique()
-                    .and_where(Expr::col(id("primary")).eq(true))
+                    .and_where(Expr::col(id("primary")).into())
                     .and_where(Expr::col(id("deleted_at")).is_null())
                     .to_owned(),
             )
