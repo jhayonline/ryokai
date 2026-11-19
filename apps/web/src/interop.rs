@@ -2,16 +2,6 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = r#"
 const HOME = { lat: 5.6, lon: -0.19, offset: [-6, -46] };
-const REGIONS = [
-  { lat: 6.52, lon: 3.38, offset: [96, 40] },
-  { lat: -1.29, lon: 36.82, offset: [84, 20] },
-  { lat: -26.2, lon: 28.05, offset: [78, 50] },
-  { lat: 51.5, lon: -0.13, offset: [-108, -26] },
-  { lat: 50.11, lon: 8.68, offset: [88, -34] },
-  { lat: 40.71, lon: -74.01, offset: [-112, -8] },
-  { lat: -23.55, lon: -46.63, offset: [-110, 36] },
-  { lat: 1.35, lon: 103.82, offset: [86, 30] },
-];
 
 let activeGeneration = 0;
 let teardown = null;
@@ -31,6 +21,15 @@ export async function initGlobe(mount = document.querySelector('[data-globe-host
   renderCount = 0;
   if (!mount) return;
   activeMount = mount;
+  const routeColour = getComputedStyle(mount).getPropertyValue('--rx-coffee-bright').trim() || '#d2a06f';
+  const initialLongitude = Number(mount.dataset.initialLongitude);
+  const routeLoopSeconds = Number(mount.dataset.routeLoopSeconds) || 5;
+  const regions = Array.from(mount.querySelectorAll('[data-region]'), element => ({
+    lat: Number(element.dataset.lat),
+    lon: Number(element.dataset.lon),
+    offset: [Number(element.dataset.offsetX), Number(element.dataset.offsetY)],
+    revealOrder: Number(element.dataset.revealOrder),
+  }));
 
   const THREE = threeModule ??= await import('/vendor/three.module.min.js');
   if (generation !== activeGeneration || !mount.isConnected) return;
@@ -47,7 +46,7 @@ export async function initGlobe(mount = document.querySelector('[data-globe-host
   camera.position.set(0, 0, 6.4);
   const world = new THREE.Group();
   world.rotation.x = 0.26;
-  world.rotation.y = -1.1;
+  world.rotation.y = -(90 + initialLongitude) * Math.PI / 180;
   scene.add(world);
 
   const body = new THREE.Mesh(
@@ -99,25 +98,29 @@ export async function initGlobe(mount = document.querySelector('[data-globe-host
 
   const arcs = new THREE.Group();
   const arcClocks = [];
+  const arcReveals = [];
   world.add(arcs);
-  REGIONS.forEach((region, index) => {
+  regions.forEach((region, index) => {
     const from = home.clone();
     const to = new THREE.Vector3(...toVector(region.lat, region.lon));
     const angle = from.angleTo(to);
     const mid = from.clone().add(to).normalize().multiplyScalar(1.16 + angle / Math.PI * 0.72);
     const curve = new THREE.QuadraticBezierCurve3(from.clone().multiplyScalar(1.004), mid, to.clone().multiplyScalar(1.004));
     const uTime = { value: index * 0.37 };
+    const uProgress = { value: reduced ? 1 : 0 };
+    const uCycleOpacity = { value: 1 };
     arcClocks.push(uTime);
+    arcReveals.push({ uniform: uProgress, visibility: uCycleOpacity, order: region.revealOrder });
     arcs.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 96, 0.005, 5, false), new THREE.ShaderMaterial({
       transparent: true, depthWrite: false,
-      uniforms: { uTime, uColour: { value: new THREE.Color('#b07a4a') } },
+      uniforms: { uTime, uProgress, uCycleOpacity, uColour: { value: new THREE.Color(routeColour) } },
       vertexShader: `varying float vT;void main(){vT=uv.x;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
-      fragmentShader: `uniform float uTime;uniform vec3 uColour;varying float vT;void main(){float ends=smoothstep(0.0,0.1,vT)*smoothstep(1.0,0.9,vT);float head=fract(uTime*0.16);float pulse=smoothstep(0.1,0.0,abs(fract(vT-head+0.5)-0.5));gl_FragColor=vec4(uColour,ends*(0.42+pulse*0.8));}`,
+      fragmentShader: `uniform float uTime;uniform float uProgress;uniform float uCycleOpacity;uniform vec3 uColour;varying float vT;void main(){float ends=smoothstep(0.0,0.1,vT)*smoothstep(1.0,0.9,vT);float reveal=1.0-smoothstep(uProgress,uProgress+0.045,vT);float front=smoothstep(0.085,0.0,abs(vT-uProgress));float head=fract(uTime*0.16);float pulse=smoothstep(0.1,0.0,abs(fract(vT-head+0.5)-0.5));gl_FragColor=vec4(uColour,ends*reveal*uCycleOpacity*(0.42+pulse*0.8+front*0.9));}`,
     })));
   });
 
-  const anchors = [new THREE.Vector3(...toVector(HOME.lat, HOME.lon)), ...REGIONS.map(r => new THREE.Vector3(...toVector(r.lat, r.lon)))];
-  const offsets = [HOME.offset, ...REGIONS.map(r => r.offset)];
+  const anchors = [new THREE.Vector3(...toVector(HOME.lat, HOME.lon)), ...regions.map(r => new THREE.Vector3(...toVector(r.lat, r.lon)))];
+  const offsets = [HOME.offset, ...regions.map(r => r.offset)];
   const chips = Array.from(mount.querySelectorAll('[data-pin]'));
   const dots2d = Array.from(mount.querySelectorAll('[data-dot]'));
   const leaders = Array.from(mount.querySelectorAll('[data-leader]'));
@@ -139,7 +142,7 @@ export async function initGlobe(mount = document.querySelector('[data-globe-host
   const visibility = () => { documentVisible = !document.hidden; };
   document.addEventListener('visibilitychange', visibility);
 
-  let velocity = 0.0016, dragging = false, lastX = 0, lastY = 0, pointer = null;
+  let velocity = 0, dragging = false, lastX = 0, lastY = 0, pointer = null;
   const element = renderer.domElement;
   const down = event => { dragging = true; pointer = event.pointerId; lastX = event.clientX; lastY = event.clientY; element.setPointerCapture(pointer); };
   const move = event => { if (!dragging || event.pointerId !== pointer) return; const sideways=(event.clientX-lastX)/width; lastX=event.clientX; world.rotation.y+=sideways*3.4; velocity=sideways*0.34; const upwards=(event.clientY-lastY)/height; lastY=event.clientY; world.rotation.x=Math.min(1.05,Math.max(-1.05,world.rotation.x+upwards*2.6)); };
@@ -149,12 +152,31 @@ export async function initGlobe(mount = document.querySelector('[data-globe-host
 
   const projected = new THREE.Vector3(), normal = new THREE.Vector3(), camDirection = new THREE.Vector3();
   let clock = 0, frame = 0;
+  const clamp01 = value => Math.min(1, Math.max(0, value));
+  const smoothstep = value => value * value * (3 - 2 * value);
+  const routeLeadIn = 0.18;
+  const routeStagger = 0.045;
+  const routeDuration = 1.05;
+  const introDuration = routeLeadIn + Math.max(0, regions.length - 1) * routeStagger + routeDuration;
+  const fadeDuration = 0.55;
+  const fadeStart = routeLoopSeconds - fadeDuration;
+  const routeProgress = (order, cycleClock) => {
+    if (reduced) return 1;
+    const elapsed = (cycleClock - routeLeadIn - order * routeStagger) / routeDuration;
+    return 1 - Math.pow(1 - clamp01(elapsed), 3);
+  };
   const tick = () => {
     frame = requestAnimationFrame(tick);
     if (!onScreen || !documentVisible) return;
     clock += 1/60;
-    if (!dragging) { const idle=reduced?0:0.0016; velocity+=(idle-velocity)*0.035; world.rotation.y+=velocity; }
+    if (!dragging) { const idle=reduced||clock<introDuration?0:0.0016; velocity+=(idle-velocity)*0.035; world.rotation.y+=velocity; }
     if (!reduced) arcClocks.forEach((uniform,i)=>uniform.value=clock+i*0.37);
+    const cycleClock=reduced?0:clock%routeLoopSeconds;
+    const cycleVisibility=reduced?1:1-smoothstep(clamp01((cycleClock-fadeStart)/fadeDuration));
+    arcReveals.forEach(reveal => {
+      reveal.uniform.value=routeProgress(reveal.order,cycleClock);
+      reveal.visibility.value=cycleVisibility;
+    });
     renderer.render(scene,camera); renderCount += 1; camera.getWorldDirection(camDirection);
     anchors.forEach((anchor,i)=>{
       normal.copy(anchor).applyQuaternion(world.quaternion).normalize();
@@ -162,9 +184,12 @@ export async function initGlobe(mount = document.querySelector('[data-globe-host
       projected.copy(anchor).applyMatrix4(world.matrixWorld).project(camera);
       const x=(projected.x*0.5+0.5)*width, y=(-projected.y*0.5+0.5)*height, offset=offsets[i];
       const chip=chips[i], dot=dots2d[i], leader=leaders[i];
-      if(chip){chip.style.transform=`translate(calc(-50% + ${x+offset[0]}px),calc(-50% + ${y+offset[1]}px))`;chip.style.opacity=facing?'1':'0';}
-      if(dot){dot.setAttribute('x',String(x-3));dot.setAttribute('y',String(y-3));dot.style.opacity=facing?'1':'0';}
-      if(leader){leader.setAttribute('x1',String(x));leader.setAttribute('y1',String(y));leader.setAttribute('x2',String(x+offset[0]));leader.setAttribute('y2',String(y+offset[1]));leader.style.opacity=facing?'1':'0';}
+      const progress=i===0?1:arcReveals[i-1].uniform.value;
+      const arrival=smoothstep(clamp01((progress-0.76)/0.24));
+      const visibility=i===0?1:cycleVisibility;
+      if(chip){chip.style.transform=`translate(calc(-50% + ${x+offset[0]}px),calc(-50% + ${y+offset[1]}px))`;chip.style.opacity=facing?String(arrival*visibility):'0';}
+      if(dot){dot.setAttribute('x',String(x-3));dot.setAttribute('y',String(y-3));dot.style.opacity=facing?String(arrival*visibility):'0';}
+      if(leader){leader.setAttribute('x1',String(x));leader.setAttribute('y1',String(y));leader.setAttribute('x2',String(x+offset[0]*arrival));leader.setAttribute('y2',String(y+offset[1]*arrival));leader.style.opacity=facing?String(arrival*visibility*0.86):'0';}
     });
     mount.dataset.ready = 'true';
   };

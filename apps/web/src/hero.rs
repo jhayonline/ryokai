@@ -10,70 +10,171 @@ pub struct Region {
     pub offset: (i32, i32),
 }
 
-pub const REGIONS: [Region; 8] = [
+pub const REGIONS: [Region; 20] = [
+    // ── WEST
+    Region {
+        mark: "DSS",
+        country: "SN",
+        city: "Dakar",
+        lat: 14.7167,
+        lon: -17.4677,
+        offset: (-120, 10),
+    },
+    Region {
+        mark: "ACC",
+        country: "GH",
+        city: "Accra",
+        lat: 5.6037,
+        lon: -0.1870,
+        offset: (-130, 40),
+    },
     Region {
         mark: "LOS",
         country: "NG",
         city: "Lagos",
-        lat: 6.52,
-        lon: 3.38,
-        offset: (96, 40),
+        lat: 6.5244,
+        lon: 3.3792,
+        offset: (-120, 80),
+    },
+    // ── NORTH
+    Region {
+        mark: "CMN",
+        country: "MA",
+        city: "Casablanca",
+        lat: 33.5731,
+        lon: -7.5898,
+        offset: (-110, -50),
+    },
+    Region {
+        mark: "CAI",
+        country: "EG",
+        city: "Cairo",
+        lat: 30.0444,
+        lon: 31.2357,
+        offset: (100, -50),
+    },
+    // ── EAST
+    Region {
+        mark: "ADD",
+        country: "ET",
+        city: "Addis Ababa",
+        lat: 9.0192,
+        lon: 38.7525,
+        offset: (110, -10),
     },
     Region {
         mark: "NBO",
         country: "KE",
         city: "Nairobi",
-        lat: -1.29,
-        lon: 36.82,
-        offset: (84, 20),
+        lat: -1.2921,
+        lon: 36.8219,
+        offset: (120, 30),
     },
+    Region {
+        mark: "DAR",
+        country: "TZ",
+        city: "Dar es Salaam",
+        lat: -6.7924,
+        lon: 39.2083,
+        offset: (120, 70),
+    },
+    // ── SOUTH
     Region {
         mark: "JNB",
         country: "ZA",
         city: "Johannesburg",
-        lat: -26.2,
-        lon: 28.05,
-        offset: (78, 50),
+        lat: -26.2041,
+        lon: 28.0473,
+        offset: (110, 80),
+    },
+    Region {
+        mark: "WDH",
+        country: "NA",
+        city: "Windhoek",
+        lat: -22.5609,
+        lon: 17.0658,
+        offset: (-120, 90),
+    },
+    // ── GLOBAL
+    Region {
+        mark: "GRU",
+        country: "BR",
+        city: "Sao Paulo",
+        lat: -23.5505,
+        lon: -46.6333,
+        offset: (-110, 36),
+    },
+    Region {
+        mark: "JFK",
+        country: "US",
+        city: "New York",
+        lat: 40.7128,
+        lon: -74.0060,
+        offset: (-112, -8),
+    },
+    Region {
+        mark: "SIN",
+        country: "SG",
+        city: "Singapore",
+        lat: 1.3521,
+        lon: 103.8198,
+        offset: (86, 30),
     },
     Region {
         mark: "LHR",
         country: "GB",
         city: "London",
-        lat: 51.5,
-        lon: -0.13,
+        lat: 51.5074,
+        lon: -0.1278,
         offset: (-108, -26),
     },
     Region {
         mark: "FRA",
         country: "DE",
         city: "Frankfurt",
-        lat: 50.11,
-        lon: 8.68,
+        lat: 50.1109,
+        lon: 8.6821,
         offset: (88, -34),
     },
     Region {
-        mark: "JFK",
-        country: "US",
-        city: "New York",
-        lat: 40.71,
-        lon: -74.01,
-        offset: (-112, -8),
+        mark: "YYZ",
+        country: "CA",
+        city: "Toronto",
+        lat: 43.6532,
+        lon: -79.3832,
+        offset: (-115, 32),
     },
     Region {
-        mark: "GRU",
-        country: "BR",
-        city: "Sao Paulo",
-        lat: -23.55,
-        lon: -46.63,
-        offset: (-110, 36),
+        mark: "NRT",
+        country: "JP",
+        city: "Tokyo",
+        lat: 35.6762,
+        lon: 139.6503,
+        offset: (96, -24),
     },
     Region {
-        mark: "SIN",
-        country: "SG",
-        city: "Singapore",
-        lat: 1.35,
-        lon: 103.82,
-        offset: (86, 30),
+        mark: "PVG",
+        country: "CN",
+        city: "Shanghai",
+        lat: 31.2304,
+        lon: 121.4737,
+        offset: (96, 12),
+    },
+    Region {
+        mark: "ICN",
+        country: "KR",
+        city: "Seoul",
+        lat: 37.5665,
+        lon: 126.9780,
+        offset: (96, 44),
+    },
+    Region {
+        mark: "SVO",
+        country: "RU",
+        city: "Moscow",
+        lat: 55.7558,
+        lon: 37.6173,
+        offset: (98, -56),
     },
 ];
 
@@ -114,12 +215,19 @@ fn Globe() -> impl IntoView {
     }
 
     view! {
-        <div class="rx-globe" data-globe-host node_ref=host>
+        <div
+            class="rx-globe"
+            data-globe-host
+            data-initial-longitude=20
+            data-route-loop-seconds=5
+            node_ref=host
+        >
             <svg class="rx-globe__overlay" aria-hidden="true">
                 {(0..=REGIONS.len()).map(|index| view! {
                     <line
                         data-leader
-                        stroke="rgba(255,255,255,0.3)"
+                        stroke="var(--rx-coffee-bright)"
+                        stroke-opacity="0.68"
                         stroke-width="1"
                         style="opacity:0"
                         visibility=move || (index == 0).then_some("hidden")
@@ -133,8 +241,19 @@ fn Globe() -> impl IntoView {
                 <span class="rx-pin__mark">"ACCRA"</span>
                 <span class="rx-pin__code">"region 1"</span>
             </span>
-            {REGIONS.into_iter().map(|region| view! {
-                <span class="rx-pin" data-pin style="opacity:0">
+            {REGIONS.into_iter().enumerate().map(|(reveal_order, region)| view! {
+                <span
+                    class="rx-pin"
+                    data-pin
+                    data-region
+                    data-reveal-order=reveal_order
+                    data-mark=region.mark
+                    data-lat=region.lat
+                    data-lon=region.lon
+                    data-offset-x=region.offset.0
+                    data-offset-y=region.offset.1
+                    style="opacity:0"
+                >
                     <span class="rx-pin__mark">{region.mark}</span>
                     <span class="rx-pin__code">{region.country}</span>
                 </span>

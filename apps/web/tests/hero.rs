@@ -25,12 +25,52 @@ fn hero_ssr_preserves_the_reference_copy_and_actions() {
 }
 
 #[test]
-fn hero_models_every_reference_region() {
-    let marks = REGIONS.iter().map(|region| region.mark).collect::<Vec<_>>();
+fn hero_models_ten_distinct_african_countries_across_all_four_regions() {
+    let african_regions = &REGIONS[..10];
+    let countries = african_regions
+        .iter()
+        .map(|region| region.country)
+        .collect::<std::collections::BTreeSet<_>>();
+    let marks = african_regions
+        .iter()
+        .map(|region| region.mark)
+        .collect::<Vec<_>>();
+
+    assert_eq!(countries.len(), 10);
     assert_eq!(
         marks,
-        ["LOS", "NBO", "JNB", "LHR", "FRA", "JFK", "GRU", "SIN"]
+        [
+            "DSS", "ACC", "LOS", "CMN", "CAI", "ADD", "NBO", "DAR", "JNB", "WDH"
+        ]
     );
+}
+
+#[test]
+fn hero_adds_the_requested_global_routes_after_africa() {
+    let marks = REGIONS[10..]
+        .iter()
+        .map(|region| region.mark)
+        .collect::<Vec<_>>();
+
+    assert_eq!(REGIONS.len(), 20);
+    assert_eq!(
+        marks,
+        [
+            "GRU", "JFK", "SIN", "LHR", "FRA", "YYZ", "NRT", "PVG", "ICN", "SVO"
+        ]
+    );
+}
+
+#[test]
+fn hero_exposes_rust_region_coordinates_to_the_globe() {
+    let html = render_hero();
+
+    assert_eq!(html.matches("data-region").count(), REGIONS.len());
+    for region in REGIONS {
+        assert!(html.contains(&format!("data-mark=\"{}\"", region.mark)));
+        assert!(html.contains(&format!("data-lat=\"{}\"", region.lat)));
+        assert!(html.contains(&format!("data-lon=\"{}\"", region.lon)));
+    }
 }
 
 #[test]
@@ -51,6 +91,29 @@ fn hero_ssr_hides_globe_overlays_until_the_first_projection() {
     assert_eq!(html.matches("data-dot").count(), REGIONS.len() + 1);
     assert!(html.matches("opacity:0").count() >= (REGIONS.len() + 1) * 3);
     assert!(!html.contains("rx-globe__fallback"));
+}
+
+#[test]
+fn hero_sequences_every_hidden_route_for_the_accra_reveal() {
+    let html = render_hero();
+
+    for index in 0..REGIONS.len() {
+        assert!(html.contains(&format!("data-reveal-order=\"{index}\"")));
+    }
+}
+
+#[test]
+fn hero_starts_the_globe_centered_on_africa() {
+    let html = render_hero();
+
+    assert!(html.contains("data-initial-longitude=\"20\""));
+}
+
+#[test]
+fn hero_replays_the_route_reveal_every_five_seconds() {
+    let html = render_hero();
+
+    assert!(html.contains("data-route-loop-seconds=\"5\""));
 }
 
 #[test]

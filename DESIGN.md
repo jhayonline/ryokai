@@ -41,6 +41,7 @@ The public tokens live in `apps/web/assets/globals.tailwind` under `.rx-page`.
 | `--rx-paper` | `#f7f7f8` | The light room |
 | `--rx-coffee` | `#6f4e37` | Live, selected, primary. Carries white text. |
 | `--rx-coffee-lift` | `#b07a4a` | The crema: the drawn stroke, and accents on dark |
+| `--rx-coffee-bright` | `#d2a06f` | High-visibility route and leader linework on dark surfaces |
 | `--rx-coffee-deep` | `#513726` | Pressed, under the fill |
 
 The console keeps its own set in `apps/web/assets/globals.tailwind` under `@theme`:
