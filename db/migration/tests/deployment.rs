@@ -6,7 +6,7 @@ use support::{apply_through, connect_owner, postgres};
 
 async fn count(database: &DatabaseConnection, query: &str) -> i64 {
     database
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DbBackend::Postgres,
             query.to_owned(),
         ))

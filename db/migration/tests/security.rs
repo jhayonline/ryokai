@@ -21,14 +21,14 @@ where
     C: ConnectionTrait,
 {
     connection
-        .execute(Statement::from_string(DbBackend::Postgres, sql.to_owned()))
+        .execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_owned()))
         .await
         .map(|_| ())
 }
 
 async fn count(database: &DatabaseConnection, query: &str) -> i64 {
     database
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DbBackend::Postgres,
             query.to_owned(),
         ))
@@ -203,7 +203,7 @@ async fn unscoped_application_role_fails_closed() {
         .await
         .expect("owner should assume the application role");
     let visible: i64 = transaction
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DbBackend::Postgres,
             "SELECT count(*)::bigint AS count FROM workspaces".to_owned(),
         ))

@@ -430,7 +430,7 @@ pub async fn ensure_role(manager: &SchemaManager<'_>, spec: &RoleSpec) -> Result
         "SELECT rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolinherit, rolcanlogin FROM pg_roles WHERE rolname = $1",
         [spec.name.as_str().into()],
     );
-    let observed = manager.get_connection().query_one(statement).await?;
+    let observed = manager.get_connection().query_one_raw(statement).await?;
 
     let Some(observed) = observed else {
         return execute_unprepared(manager, render_role(spec)).await;
@@ -462,7 +462,7 @@ pub async fn grant_database_connect(
     ensure_postgres(manager)?;
     let result = manager
         .get_connection()
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DbBackend::Postgres,
             "SELECT current_database() AS database_name".to_owned(),
         ))

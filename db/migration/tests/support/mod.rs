@@ -28,7 +28,7 @@ pub async fn connect_owner(database: &TestDatabase) -> DatabaseConnection {
         .await
         .expect("admin connection should succeed");
     admin
-        .execute(Statement::from_string(
+        .execute_raw(Statement::from_string(
             DbBackend::Postgres,
             "CREATE DATABASE ryokai".to_owned(),
         ))
@@ -78,7 +78,7 @@ pub struct CatalogSnapshot {
 
 async fn signatures(database: &DatabaseConnection, sql: &str) -> Result<Vec<String>, DbErr> {
     database
-        .query_all(Statement::from_string(DbBackend::Postgres, sql.to_owned()))
+        .query_all_raw(Statement::from_string(DbBackend::Postgres, sql.to_owned()))
         .await?
         .into_iter()
         .map(|row| row.try_get("", "signature"))
