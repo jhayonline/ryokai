@@ -165,6 +165,13 @@ pub struct CheckConstraintSpec {
     pub expression: &'static str,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UniqueConstraintSpec {
+    pub table: PgIdent,
+    pub name: PgIdent,
+    pub columns: Vec<PgIdent>,
+}
+
 pub fn forward_only(name: &str) -> DbErr {
     DbErr::Migration(format!(
         "migration {name} is forward-only; recreate the disposable database instead"
@@ -360,6 +367,16 @@ fn render_check_constraint(spec: &CheckConstraintSpec) -> String {
     )
 }
 
+fn render_unique_constraint(spec: &UniqueConstraintSpec) -> Result<String, DbErr> {
+    require_nonempty("columns", &spec.columns)?;
+    Ok(format!(
+        "ALTER TABLE {} ADD CONSTRAINT {} UNIQUE ({})",
+        spec.table.quoted(),
+        spec.name.quoted(),
+        comma_join(&spec.columns, PgIdent::quoted)
+    ))
+}
+
 fn require_nonempty<T>(name: &str, values: &[T]) -> Result<(), DbErr> {
     if values.is_empty() {
         Err(DbErr::Custom(format!("{name} must not be empty")))
@@ -515,6 +532,13 @@ pub async fn add_check_constraint(
     spec: &CheckConstraintSpec,
 ) -> Result<(), DbErr> {
     execute_unprepared(manager, render_check_constraint(spec)).await
+}
+
+pub async fn add_unique_constraint(
+    manager: &SchemaManager<'_>,
+    spec: &UniqueConstraintSpec,
+) -> Result<(), DbErr> {
+    execute_unprepared(manager, render_unique_constraint(spec)?).await
 }
 
 #[cfg(test)]
