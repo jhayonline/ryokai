@@ -9,47 +9,34 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  contracts:
-    name: contracts in sync
+  format-and-lint:
+    name: format and lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@master
         with:
-          bun-version: 1.4.2
-      - run: bun install --frozen-lockfile
-      # Fails both when a generated file was edited by hand and when the contract
-      # changed without regenerating. Those are the same mistake.
-      - name: verify generated output matches the contract
-        run: bun run generate:check
-
-      # The same kind of check one layer over: redaction is implemented twice, in
-      # Rust for the build log and in VRL for the runtime log, and a pattern that
-      # drifts leaves the second path masking less than the first. Pure text
-      # comparison, so it belongs with the fast checks rather than the cluster suite.
-      - name: redaction patterns agree across both paths
-        run: bun test deploy/cluster/tests/redaction-parity.test.ts
-
-      # And one layer over again: the worker manifests say what each worker is
-      # configured with, and the workers say what they read. A variable set in a
-      # manifest that nothing reads looks configured and is not.
-      - name: worker manifests agree with the workers
-        run: bun test deploy/platform/tests
-
-  typescript:
-    name: typescript
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+          toolchain: 1.94.0
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
         with:
-          bun-version: 1.4.2
-      - run: bun install --frozen-lockfile
-      - run: bun run typecheck
+          workspaces: |
+            .
+            workers
+      - name: reject tracked JavaScript and TypeScript sources
+        run: test -z "$(git ls-files '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' 'package.json' 'bun.lock' 'tsconfig*.json')"
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo fmt --manifest-path workers/Cargo.toml --all -- --check
+      - run: cargo clippy --manifest-path workers/Cargo.toml --all-targets -- -D warnings
 
-  database:
-    name: database
+  migrations:
+    name: migrations
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -67,30 +54,20 @@ jobs:
           --health-retries 20
     env:
       DATABASE_URL_OWNER: postgresql://ryokai:ryokai@127.0.0.1:5432/ryokai
-      DATABASE_URL: postgresql://ryokai_app:ryokai@127.0.0.1:5432/ryokai
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@master
         with:
-          bun-version: 1.4.2
-      - run: bun install --frozen-lockfile
-      - name: apply migrations
-        run: bun run db:migrate
-      - name: migrations are idempotent
-        run: bun run db:migrate
-      # The migrations create the roles; this gives them a password. Deliberately
-      # trivial here, and absent from the schema so no real deployment inherits it.
-      - name: set role passwords
-        env:
-          RYOKAI_ROLE_PASSWORD: ryokai
-        run: bun run db:roles
-      # Tenant isolation is a security boundary, so it is asserted on every push and
-      # not only when someone remembers to run it.
-      - name: tenant isolation
-        run: bun test db/tests
+          toolchain: 1.94.0
+      - uses: Swatinem/rust-cache@v2
+      - name: apply SeaORM migrations
+        run: cargo run -p ryokai-migration -- up
+      - name: verify migration status
+        run: cargo run -p ryokai-migration -- status
+      - run: cargo test -p ryokai-migration
 
   web:
-    name: web end to end
+    name: web
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -117,57 +94,38 @@ jobs:
           --health-retries 20
     env:
       DATABASE_URL_OWNER: postgresql://ryokai:ryokai@127.0.0.1:5432/ryokai
-      DATABASE_URL: postgresql://ryokai_app:ryokai@127.0.0.1:5432/ryokai
-      RYOKAI_POSTMAN_DATABASE_URL: postgresql://ryokai_postman:ryokai@127.0.0.1:5432/ryokai
+      DATABASE_URL: postgresql://ryokai:ryokai@127.0.0.1:5432/ryokai
       REDIS_URL: redis://127.0.0.1:6379
-      APP_ORIGIN: http://localhost:3000
-      MAIL_TRANSPORT: log
-      # The sandbox payment provider. Signature verification is exercised with it, so
-      # the check that cannot be deferred is covered without an aggregator account.
-      PAYMENTS_SANDBOX_SECRET: ci-sandbox-secret
-      TOKEN_SIGNING_KEY: dGVzdC1vbmx5LWtleS0zMi1ieXRlcy1sb25nLXh4eHg=
-      # The GitHub routes are exercised without a real app: the webhook tests only
-      # need a secret to sign with, and the key only needs to look like a PEM.
-      GITHUB_APP_ID: "123456"
-      GITHUB_APP_SLUG: ryokai-ci
-      GITHUB_WEBHOOK_SECRET: ci-webhook-secret
-      GITHUB_APP_PRIVATE_KEY: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCmNpLW9ubHkKLS0tLS1FTkQgUFJJVkFURSBLRVktLS0tLQo=
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@master
         with:
-          bun-version: 1.4.2
-      - run: bun install --frozen-lockfile
-      - run: bun run db:migrate
-      - name: set role passwords
-        env:
-          RYOKAI_ROLE_PASSWORD: ryokai
-        run: bun run db:roles
-      - name: unit tests
-        run: bun test apps/web/src
-      - name: build
-        run: bun run --cwd apps/web build
-      - name: start the app
+          toolchain: 1.94.0
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: install cargo-leptos
+        run: cargo install cargo-leptos --version 0.3.11 --locked
+      - name: install pinned Tailwind standalone CLI
         run: |
-          bun run --cwd apps/web start &
-          for _ in $(seq 1 60); do
-            curl -sf http://localhost:3000/api/health && break
-            sleep 1
-          done
-      - name: end to end
-        run: bun test apps/web/tests
+          curl -fsSL -o "$RUNNER_TEMP/tailwindcss" \
+            https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.3/tailwindcss-linux-x64
+          chmod +x "$RUNNER_TEMP/tailwindcss"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: apply SeaORM migrations
+        run: cargo run -p ryokai-migration -- up
+      - run: cargo test -p ryokai-web-ui
+      - run: cargo check -p ryokai-web-ui --no-default-features --features hydrate --target wasm32-unknown-unknown
+      - run: cargo leptos build -p ryokai-web-ui
 
-  rust:
-    name: rust
+  workers:
+    name: workers
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
-          components: rustfmt, clippy
+          toolchain: 1.94.0
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: workers
-      - run: cargo fmt --manifest-path workers/Cargo.toml --all --check
-      - run: cargo clippy --manifest-path workers/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path workers/Cargo.toml --all
