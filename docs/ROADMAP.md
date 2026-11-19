@@ -27,8 +27,8 @@ Four decisions are load-bearing and cheap now, expensive in month four:
 
 The monorepo, the schema and the parts of the product that have nothing to do with Kubernetes. Build this first because it is the part where mistakes are cheapest to fix and because everything else needs it.
 
-- Monorepo per ARCHITECTURE.md §11, with shared Rust types in `workers/shared` kept aligned with the SQL schema from the first commit.
-- PostgreSQL schema, forward-only migrations: Workspace, Member, Wallet, Project, Environment, GitSource. Row-level security policies and **tests that assert them** (§5).
+- Monorepo per ARCHITECTURE.md §11, with shared Rust types in `workers/shared` kept aligned with the database schema from the first commit.
+- PostgreSQL schema, forward-only SeaORM migrations: Workspace, Member, Wallet, Project, Environment, GitSource. PostgreSQL-specific DDL is centralized behind typed helpers, with row-level security policies and **tests that assert them** (§5).
 - Auth: signup, login, email verification, password reset, short-lived access tokens, rotating refresh tokens with reuse detection. Rate limits in Redis.
 - Workspace and team management with the four roles.
 - Leptos app shell: marketing page, dashboard layout, settings, empty states.

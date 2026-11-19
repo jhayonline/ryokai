@@ -5,7 +5,6 @@ use sea_orm_migration::{
     MigratorTrait,
     sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement},
 };
-use std::path::Path;
 use testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner};
 use testcontainers_modules::postgres::Postgres;
 
@@ -39,7 +38,10 @@ pub async fn connect_owner(database: &TestDatabase) -> DatabaseConnection {
     .await
     .expect("admin connection should succeed");
     admin
-        .execute_unprepared("CREATE DATABASE ryokai")
+        .execute(Statement::from_string(
+            DbBackend::Postgres,
+            "CREATE DATABASE ryokai".to_owned(),
+        ))
         .await
         .expect("isolated test database should be created");
     Database::connect(format!("postgres://postgres:postgres@{host}:{port}/ryokai"))
@@ -51,34 +53,6 @@ pub async fn apply_through(database: &DatabaseConnection, count: u32) {
     Migrator::up(database, Some(count))
         .await
         .expect("migrations should apply");
-}
-
-pub async fn apply_legacy_sql(
-    database: &DatabaseConnection,
-    migration_dir: &Path,
-) -> Result<(), DbErr> {
-    let mut migrations = std::fs::read_dir(migration_dir)
-        .map_err(|error| DbErr::Custom(format!("read {}: {error}", migration_dir.display())))?
-        .map(|entry| {
-            entry
-                .map(|entry| entry.path())
-                .map_err(|error| DbErr::Custom(format!("read migration entry: {error}")))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    migrations.retain(|path| path.extension().is_some_and(|extension| extension == "sql"));
-    migrations.sort();
-
-    for path in migrations {
-        let sql = std::fs::read_to_string(&path)
-            .map_err(|error| DbErr::Custom(format!("read {}: {error}", path.display())))?;
-        database.execute_unprepared(&sql).await.map_err(|error| {
-            DbErr::Custom(format!(
-                "apply legacy migration {}: {error}",
-                path.display()
-            ))
-        })?;
-    }
-    Ok(())
 }
 
 #[derive(Debug, Eq, PartialEq)]

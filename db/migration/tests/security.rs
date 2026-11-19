@@ -13,6 +13,16 @@ use sea_orm_migration::{
 
 use support::{catalog_snapshot, connect_owner, postgres};
 
+async fn execute_sql<C>(connection: &C, sql: &str) -> Result<(), DbErr>
+where
+    C: ConnectionTrait,
+{
+    connection
+        .execute(Statement::from_string(DbBackend::Postgres, sql.to_owned()))
+        .await
+        .map(|_| ())
+}
+
 async fn count(database: &DatabaseConnection, query: &str) -> i64 {
     database
         .query_one(Statement::from_string(
@@ -50,10 +60,7 @@ impl MigrationTrait for BrokenMigration {
                     .to_owned(),
             )
             .await?;
-        manager
-            .get_connection()
-            .execute_unprepared("CREATE TABL deliberately_invalid")
-            .await?;
+        execute_sql(manager.get_connection(), "CREATE TABL deliberately_invalid").await?;
         Ok(())
     }
 
@@ -75,8 +82,7 @@ impl MigratorTrait for BrokenMigrator {
 async fn existing_role_with_wrong_attributes_fails_closed() {
     let container = postgres().await;
     let database = connect_owner(&container).await;
-    database
-        .execute_unprepared("CREATE ROLE ryokai_app SUPERUSER LOGIN")
+    execute_sql(&database, "CREATE ROLE ryokai_app SUPERUSER LOGIN")
         .await
         .expect("unsafe pre-existing role should be created for the test");
 
@@ -152,16 +158,15 @@ async fn unscoped_application_role_fails_closed() {
     Migrator::up(&database, None)
         .await
         .expect("migrations should apply");
-    database
-        .execute_unprepared(
-            "INSERT INTO workspaces (id, name, slug) VALUES ('00000000-0000-0000-0000-000000000001', 'Visible only when scoped', 'scoped')",
-        )
+    execute_sql(
+        &database,
+        "INSERT INTO workspaces (id, name, slug) VALUES ('00000000-0000-0000-0000-000000000001', 'Visible only when scoped', 'scoped')",
+    )
         .await
         .expect("owner should create the fixture workspace");
 
     let transaction = database.begin().await.expect("transaction should begin");
-    transaction
-        .execute_unprepared("SET ROLE ryokai_app")
+    execute_sql(&transaction, "SET ROLE ryokai_app")
         .await
         .expect("owner should assume the application role");
     let visible: i64 = transaction
@@ -176,10 +181,10 @@ async fn unscoped_application_role_fails_closed() {
         .expect("count should be an integer");
     assert_eq!(visible, 0);
 
-    let insert_error = transaction
-        .execute_unprepared(
-            "INSERT INTO workspaces (id, name, slug) VALUES ('00000000-0000-0000-0000-000000000002', 'Must fail', 'must-fail')",
-        )
+    let insert_error = execute_sql(
+        &transaction,
+        "INSERT INTO workspaces (id, name, slug) VALUES ('00000000-0000-0000-0000-000000000002', 'Must fail', 'must-fail')",
+    )
         .await
         .expect_err("unscoped application writes must fail");
     assert!(

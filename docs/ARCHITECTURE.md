@@ -480,7 +480,8 @@ ryokai/
 │   ├── relay/            logs, metrics, live tail
 │   └── shared/           domain types, database access, queue client
 ├── db/
-│   └── migrations/       SQL, forward-only
+│   ├── migration/        SeaORM, forward-only; includes the migration CLI
+│   └── SCHEMA.md         generated database contract reference
 ├── deploy/
 │   ├── cluster/          k3s, Cilium, cert-manager, CloudNativePG, KEDA
 │   └── platform/         Helm charts for Ryokai's own services

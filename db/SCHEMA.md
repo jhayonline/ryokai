@@ -1,6 +1,6 @@
 # Schema reference
 
-The column shape every migration in `db/migrations` is expected to produce. Keep this reference aligned with the shared Rust domain definitions and the API contract.
+The column shape the SeaORM history in `db/migration` is expected to produce. Keep this reference aligned with the shared Rust domain definitions and the API contract. PostgreSQL-specific roles, grants, policies, functions, triggers, comments, and constraints are expressed through typed helpers in `db/migration/src/postgres.rs`; migration modules do not execute arbitrary SQL directly.
 
 ## Enum types
 

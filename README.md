@@ -91,6 +91,9 @@ Needs Docker, a Rust toolchain, `wasm32-unknown-unknown`, and `cargo-leptos`.
 ```sh
 cp .env.example .env                                  # defaults match the compose file
 docker compose -f deploy/local/compose.yaml up -d     # postgres on 55432, valkey on 56379
+export DATABASE_URL_OWNER=postgres://ryokai:ryokai@localhost:55432/ryokai
+cargo run -p ryokai-migration -- up                  # apply the SeaORM history
+cargo run -p ryokai-migration -- status              # inspect applied/pending versions
 cargo leptos watch -p ryokai-web-ui                   # Leptos UI on http://localhost:3001
 ```
 
@@ -104,6 +107,7 @@ another project's containers on the same machine.
 
 ```sh
 cargo check -p ryokai-web-ui
+cargo test -p ryokai-migration
 cargo test --manifest-path workers/Cargo.toml
 ```
 
@@ -122,7 +126,8 @@ See [deploy/cluster/README.md](./deploy/cluster/README.md).
 ```
 apps/web/          Rust/Leptos — marketing, auth and dashboard UI
 workers/           Rust cargo workspace: shared types, and the five workers
-db/                Forward-only SQL migrations and schema reference
+db/migration/      Forward-only SeaORM migrations and PostgreSQL extension boundary
+db/SCHEMA.md       Generated schema reference
 deploy/            Local compose file, and the cluster: k3d config, bootstrap, manifests
 docs/              Architecture and roadmap
 ```
