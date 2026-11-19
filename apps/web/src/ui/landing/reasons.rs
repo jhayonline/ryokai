@@ -195,10 +195,7 @@ pub(super) fn Reasons() -> impl IntoView {
                                             aria-selected=move || if active.get() == index { "true" } else { "false" }
                                             aria-controls=format!("rx-panel-{}", tab.key)
                                             id=format!("rx-tab-{}", tab.key)
-                                            on:click={
-                                                let show = show.clone();
-                                                move |_| show(index)
-                                            }
+                                            on:click=move |_| show(index)
                                         >
                                             <b>{format!("{:02}", index + 1)}</b>
                                             {tab.tab}
