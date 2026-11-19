@@ -18,6 +18,8 @@ server:
       enable: true
     secure_headers:
       enable: true
+    fallback:
+      enable: false
 
 workers:
   mode: BackgroundQueue

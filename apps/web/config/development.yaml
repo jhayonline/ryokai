@@ -16,6 +16,8 @@ server:
       enable: true
     logger:
       enable: true
+    fallback:
+      enable: false
 
 workers:
   mode: BackgroundQueue

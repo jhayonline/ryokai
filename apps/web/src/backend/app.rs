@@ -12,7 +12,7 @@ use loco_rs::{
     task::Tasks,
 };
 
-use super::controllers;
+use super::{controllers, leptos_host};
 
 #[derive(Debug)]
 pub struct RyokaiApp;
@@ -22,8 +22,16 @@ impl RyokaiApp {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("config")
     }
 
-    pub fn safe_boot_error(_error: &loco_rs::Error) -> String {
-        "database connection failed during application boot".to_owned()
+    pub fn safe_boot_error(error: &loco_rs::Error) -> String {
+        match error {
+            loco_rs::Error::DB(_) => "database connection failed during application boot",
+            loco_rs::Error::Redis(_) | loco_rs::Error::Worker(_) => {
+                "background queue connection failed during application boot"
+            }
+            loco_rs::Error::WithBacktrace { inner, .. } => return Self::safe_boot_error(inner),
+            _ => "application dependency failed during application boot",
+        }
+        .to_owned()
     }
 }
 
@@ -52,6 +60,13 @@ impl Hooks for RyokaiApp {
 
     fn routes(_ctx: &AppContext) -> AppRoutes {
         AppRoutes::with_default_routes().add_route(controllers::health::routes())
+    }
+
+    async fn after_routes(
+        router: axum::Router,
+        ctx: &AppContext,
+    ) -> Result<axum::Router> {
+        Ok(router.merge(leptos_host::router(ctx).with_state(ctx.clone())))
     }
 
     async fn connect_workers(_ctx: &AppContext, _queue: &Queue) -> Result<()> {

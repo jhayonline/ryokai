@@ -1,9 +1,9 @@
 use leptos::prelude::*;
 use ryokai_web_ui::{
-    app::UI_ROUTES,
     hero::{Hero, REGIONS},
     style::tailwind_input,
     ui::landing::LandingPage,
+    ui_app::UI_ROUTES,
 };
 
 fn render_hero() -> String {

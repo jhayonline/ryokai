@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use loco_rs::{
     TestServer, app::Hooks, boot::StartMode, config::WorkerMode, environment::Environment,
 };
@@ -8,6 +10,7 @@ use testcontainers_modules::postgres::Postgres;
 pub struct TestResponse {
     status: u16,
     body: String,
+    headers: axum::http::HeaderMap,
 }
 
 impl TestResponse {
@@ -17,6 +20,14 @@ impl TestResponse {
 
     pub fn json(&self) -> serde_json::Value {
         serde_json::from_str(&self.body).expect("response body should contain JSON")
+    }
+
+    pub fn text(&self) -> &str {
+        &self.body
+    }
+
+    pub fn headers(&self) -> &axum::http::HeaderMap {
+        &self.headers
     }
 }
 
@@ -79,6 +90,7 @@ impl TestApp {
         let response = self.server.get(path).await;
         TestResponse {
             status: response.status_code().as_u16(),
+            headers: response.headers().clone(),
             body: response.text(),
         }
     }

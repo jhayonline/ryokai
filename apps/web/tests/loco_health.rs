@@ -1,6 +1,7 @@
 mod support;
 
 #[tokio::test]
+#[serial_test::serial]
 async fn loco_exposes_liveness_and_compatibility_health() {
     let app = support::TestApp::boot().await;
     assert_eq!(app.get("/_ping").await.status(), 200);
@@ -10,6 +11,7 @@ async fn loco_exposes_liveness_and_compatibility_health() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn readiness_fails_cleanly_when_database_is_unavailable() {
     let response =
         support::TestApp::boot_with_database_url("postgres://ryokai:secret@127.0.0.1:1/ryokai")
