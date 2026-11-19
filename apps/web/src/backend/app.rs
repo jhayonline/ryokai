@@ -62,10 +62,7 @@ impl Hooks for RyokaiApp {
         AppRoutes::with_default_routes().add_route(controllers::health::routes())
     }
 
-    async fn after_routes(
-        router: axum::Router,
-        ctx: &AppContext,
-    ) -> Result<axum::Router> {
+    async fn after_routes(router: axum::Router, ctx: &AppContext) -> Result<axum::Router> {
         Ok(router.merge(leptos_host::router(ctx).with_state(ctx.clone())))
     }
 

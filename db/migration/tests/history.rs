@@ -9,10 +9,7 @@ fn migration_history_keeps_all_versions_in_order() {
         .collect::<Vec<_>>();
 
     assert_eq!(names.len(), 39);
-    assert_eq!(
-        names.first().map(String::as_str),
-        Some("m0001_foundations")
-    );
+    assert_eq!(names.first().map(String::as_str), Some("m0001_foundations"));
     assert_eq!(
         names.last().map(String::as_str),
         Some("m0039_preview_environments")
