@@ -20,6 +20,18 @@ mod m0017_relay_role;
 mod m0018_usage;
 mod m0019_meter_role;
 mod m0020_build_timing;
+mod m0021_wallet;
+mod m0022_treasury_role;
+mod m0023_payment_events;
+mod m0024_notifications;
+mod m0025_postman_role;
+mod m0026_bank_channel;
+mod m0027_sleep;
+mod m0028_warden_role;
+mod m0029_sleep_blocker;
+mod m0030_reserved_capacity;
+mod m0031_one_charge_per_replica_minute;
+mod m0032_wake_latency_published;
 mod migration_support;
 pub mod postgres;
 
@@ -51,6 +63,18 @@ impl MigratorTrait for Migrator {
             Box::new(m0018_usage::Migration),
             Box::new(m0019_meter_role::Migration),
             Box::new(m0020_build_timing::Migration),
+            Box::new(m0021_wallet::Migration),
+            Box::new(m0022_treasury_role::Migration),
+            Box::new(m0023_payment_events::Migration),
+            Box::new(m0024_notifications::Migration),
+            Box::new(m0025_postman_role::Migration),
+            Box::new(m0026_bank_channel::Migration),
+            Box::new(m0027_sleep::Migration),
+            Box::new(m0028_warden_role::Migration),
+            Box::new(m0029_sleep_blocker::Migration),
+            Box::new(m0030_reserved_capacity::Migration),
+            Box::new(m0031_one_charge_per_replica_minute::Migration),
+            Box::new(m0032_wake_latency_published::Migration),
         ]
     }
 }
