@@ -2,10 +2,13 @@
 
 //! Ryokai's Rust web interface, including its hydrated landing-page interactions.
 
-pub mod app;
 pub mod hero;
 pub mod style;
 pub mod ui;
+pub mod ui_app;
+
+#[cfg(feature = "ssr")]
+pub mod backend;
 
 #[cfg(feature = "hydrate")]
 mod interop;
@@ -13,6 +16,6 @@ mod interop;
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn hydrate() {
-    use app::App;
+    use ui_app::App;
     leptos::mount::hydrate_body(App);
 }

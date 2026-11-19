@@ -1,0 +1,67 @@
+logger:
+  enable: true
+  pretty_backtrace: true
+  level: debug
+  format: compact
+  override_filter:
+  file_appender:
+
+server:
+  binding: <%= get_env(name="HOST", default="127.0.0.1") %>
+  port: <%= get_env(name="PORT", default="3001") %>
+  host: <%= get_env(name="APP_ORIGIN", default="http://localhost:3001") %>
+  ident: Ryokai
+  middlewares:
+    compression:
+      enable: true
+    logger:
+      enable: true
+
+workers:
+  mode: BackgroundQueue
+
+mailer:
+  stub: true
+  smtp:
+    enable: false
+    host: <%= get_env(name="MAILER_HOST", default="127.0.0.1") %>
+    port: <%= get_env(name="MAILER_PORT", default="1025") %>
+    secure: false
+
+database:
+  uri: <%= get_env(name="DATABASE_URL", default="postgresql://ryokai_app:ryokai@127.0.0.1:55432/ryokai") %>
+  enable_logging: false
+  connect_timeout: 1000
+  idle_timeout: 300000
+  acquire_timeout: 1000
+  min_connections: 1
+  max_connections: 10
+  auto_migrate: false
+  dangerously_truncate: false
+  dangerously_recreate: false
+
+queue:
+  kind: Redis
+  uri: <%= get_env(name="REDIS_URL", default="redis://127.0.0.1:56379") %>
+  dangerously_flush: false
+  queues:
+    - default
+    - mailer
+  num_workers: 2
+
+auth:
+  jwt:
+    secret: <%= get_env(name="TOKEN_SIGNING_KEY", default="development-only-token-signing-key") %>
+    expiration: 604800
+  session:
+    secret: <%= get_env(name="SESSION_SECRET", default="development-only-session-secret-change-me") %>
+
+cache:
+  kind: "Null"
+
+storage:
+  kind: "Null"
+
+initializers:
+settings:
+scheduler:

@@ -1,0 +1,85 @@
+use loco_rs::{
+    TestServer, app::Hooks, boot::StartMode, config::WorkerMode, environment::Environment,
+};
+use ryokai_web_ui::backend::app::RyokaiApp;
+use testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner};
+use testcontainers_modules::postgres::Postgres;
+
+pub struct TestResponse {
+    status: u16,
+    body: String,
+}
+
+impl TestResponse {
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.body).expect("response body should contain JSON")
+    }
+}
+
+pub struct BootFailure {
+    pub stderr: String,
+}
+
+pub struct TestApp {
+    _postgres: ContainerAsync<Postgres>,
+    server: TestServer,
+}
+
+impl TestApp {
+    pub async fn boot() -> Self {
+        let postgres = Postgres::default()
+            .with_tag("18-alpine")
+            .start()
+            .await
+            .expect("PostgreSQL test container should start");
+        let host = postgres.get_host().await.expect("container host");
+        let port = postgres
+            .get_host_port_ipv4(5432)
+            .await
+            .expect("PostgreSQL port");
+        let database_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+        let mut config = RyokaiApp::load_config(&Environment::Test)
+            .await
+            .expect("test configuration should load");
+        config.database.uri = database_url;
+        config.queue = None;
+        config.workers.mode = WorkerMode::ForegroundBlocking;
+        let boot = RyokaiApp::boot(StartMode::ServerOnly, &Environment::Test, config)
+            .await
+            .expect("test application should boot");
+        let server = TestServer::new(boot.router.expect("server router should exist"))
+            .expect("test server should start");
+        Self {
+            _postgres: postgres,
+            server,
+        }
+    }
+
+    pub async fn boot_with_database_url(database_url: &str) -> BootFailure {
+        let mut config = RyokaiApp::load_config(&Environment::Test)
+            .await
+            .expect("test configuration should load");
+        config.database.uri = database_url.to_owned();
+        config.queue = None;
+        config.workers.mode = WorkerMode::ForegroundBlocking;
+        let error = match RyokaiApp::boot(StartMode::ServerOnly, &Environment::Test, config).await {
+            Ok(_) => panic!("invalid database URL should prevent boot"),
+            Err(error) => error,
+        };
+        BootFailure {
+            stderr: RyokaiApp::safe_boot_error(&error),
+        }
+    }
+
+    pub async fn get(&self, path: &str) -> TestResponse {
+        let response = self.server.get(path).await;
+        TestResponse {
+            status: response.status_code().as_u16(),
+            body: response.text(),
+        }
+    }
+}

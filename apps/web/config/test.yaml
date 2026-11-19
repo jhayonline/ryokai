@@ -1,0 +1,65 @@
+logger:
+  enable: false
+  pretty_backtrace: false
+  level: debug
+  format: json
+  override_filter:
+  file_appender:
+
+server:
+  binding: 127.0.0.1
+  port: 0
+  host: http://localhost
+  ident: Ryokai
+  middlewares:
+    compression:
+      enable: true
+
+workers:
+  mode: BackgroundQueue
+
+mailer:
+  stub: true
+  smtp:
+    enable: false
+    host: 127.0.0.1
+    port: 1025
+    secure: false
+
+database:
+  uri: <%= get_env(name="DATABASE_URL", default="postgresql://ryokai_app:ryokai@127.0.0.1:55432/ryokai") %>
+  enable_logging: false
+  connect_timeout: 250
+  idle_timeout: 500
+  acquire_timeout: 250
+  min_connections: 1
+  max_connections: 2
+  auto_migrate: false
+  dangerously_truncate: false
+  dangerously_recreate: false
+
+queue:
+  kind: Redis
+  uri: <%= get_env(name="REDIS_URL", default="redis://127.0.0.1:56379") %>
+  dangerously_flush: false
+  queues:
+    - default
+    - mailer
+  num_workers: 1
+
+auth:
+  jwt:
+    secret: test-token-signing-key
+    expiration: 60
+  session:
+    secret: test-session-secret
+
+cache:
+  kind: "Null"
+
+storage:
+  kind: "Null"
+
+initializers:
+settings:
+scheduler:

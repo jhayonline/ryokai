@@ -1,0 +1,70 @@
+use std::path::{Path, PathBuf};
+
+use loco_rs::prelude::async_trait;
+use loco_rs::{
+    Result,
+    app::{AppContext, Hooks},
+    bgworker::Queue,
+    boot::{BootResult, StartMode, create_app},
+    config::Config,
+    controller::AppRoutes,
+    environment::Environment,
+    task::Tasks,
+};
+
+use super::controllers;
+
+#[derive(Debug)]
+pub struct RyokaiApp;
+
+impl RyokaiApp {
+    fn config_folder() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("config")
+    }
+
+    pub fn safe_boot_error(_error: &loco_rs::Error) -> String {
+        "database connection failed during application boot".to_owned()
+    }
+}
+
+#[async_trait]
+impl Hooks for RyokaiApp {
+    fn app_name() -> &'static str {
+        env!("CARGO_CRATE_NAME")
+    }
+
+    async fn load_config(environment: &Environment) -> Result<Config> {
+        Config::from_folder(environment, &Self::config_folder())
+    }
+
+    async fn boot(
+        mode: StartMode,
+        environment: &Environment,
+        config: Config,
+    ) -> Result<BootResult> {
+        Box::pin(create_app::<Self, ryokai_migration::Migrator>(
+            mode,
+            environment,
+            config,
+        ))
+        .await
+    }
+
+    fn routes(_ctx: &AppContext) -> AppRoutes {
+        AppRoutes::with_default_routes().add_route(controllers::health::routes())
+    }
+
+    async fn connect_workers(_ctx: &AppContext, _queue: &Queue) -> Result<()> {
+        Ok(())
+    }
+
+    fn register_tasks(_tasks: &mut Tasks) {}
+
+    async fn truncate(_ctx: &AppContext) -> Result<()> {
+        Ok(())
+    }
+
+    async fn seed(_ctx: &AppContext, _path: &Path) -> Result<()> {
+        Ok(())
+    }
+}
