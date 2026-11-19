@@ -13,6 +13,9 @@ leptos = { workspace = true }
 leptos_axum = { workspace = true, optional = true }
 leptos_meta = { workspace = true }
 leptos_router = { workspace = true }
+loco-rs = { workspace = true, optional = true }
+ryokai-migration = { path = "../../db/migration", optional = true }
+sea-orm = { workspace = true, optional = true }
 serde = { workspace = true }
 tokio = { workspace = true, optional = true }
 tower-http = { workspace = true, optional = true }
@@ -30,6 +33,9 @@ ssr = [
   "leptos/ssr",
   "leptos_axum",
   "dep:axum",
+  "dep:loco-rs",
+  "dep:ryokai-migration",
+  "dep:sea-orm",
   "dep:tokio",
   "dep:tower-http",
 ]
