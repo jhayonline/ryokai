@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/web"]
+members = ["apps/web", "db/migration"]
 exclude = ["workers"]
 resolver = "2"
 
