@@ -14,7 +14,7 @@ use loco_rs::{
 
 use std::sync::Arc;
 
-use super::{controllers, integrations::rate_limit::RateLimiter, leptos_host};
+use super::{auth, controllers, integrations::rate_limit::RateLimiter, leptos_host};
 
 #[derive(Debug)]
 pub struct RyokaiApp;
@@ -68,11 +68,20 @@ impl Hooks for RyokaiApp {
     }
 
     fn routes(_ctx: &AppContext) -> AppRoutes {
-        AppRoutes::with_default_routes().add_route(controllers::health::routes())
+        AppRoutes::with_default_routes()
+            .add_route(controllers::health::routes())
+            .add_route(controllers::auth::routes())
     }
 
     async fn after_routes(router: axum::Router, ctx: &AppContext) -> Result<axum::Router> {
-        Ok(router.merge(leptos_host::router(ctx).with_state(ctx.clone())))
+        // The origin check wraps everything, Leptos server functions included, so
+        // no state-changing route can be reached cross-site.
+        Ok(router
+            .merge(leptos_host::router(ctx).with_state(ctx.clone()))
+            .layer(axum::middleware::from_fn_with_state(
+                ctx.clone(),
+                auth::origin::require_same_origin,
+            )))
     }
 
     async fn connect_workers(_ctx: &AppContext, _queue: &Queue) -> Result<()> {
