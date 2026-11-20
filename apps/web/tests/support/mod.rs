@@ -1,9 +1,16 @@
 #![allow(dead_code)]
 
 use loco_rs::{
-    TestServer, app::Hooks, boot::StartMode, config::WorkerMode, environment::Environment,
+    TestServer,
+    app::{AppContext, Hooks},
+    boot::StartMode,
+    config::WorkerMode,
+    environment::Environment,
 };
+use ryokai_migration::Migrator;
 use ryokai_web_ui::backend::app::RyokaiApp;
+use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
+use sea_orm_migration::MigratorTrait;
 use testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner};
 use testcontainers_modules::postgres::Postgres;
 
@@ -35,8 +42,18 @@ pub struct BootFailure {
     pub stderr: String,
 }
 
+/// The password given to `ryokai_app` inside the throwaway test container. The
+/// migrations deliberately create the role without one; production supplies it from
+/// the secret store.
+const APP_ROLE_PASSWORD: &str = "ryokai-app-test-password";
+
+/// A booted application whose web process connects as `ryokai_app`, exactly as in
+/// production. Booting as `postgres` would bypass row-level security and make every
+/// isolation test pass without proving anything.
 pub struct TestApp {
     _postgres: ContainerAsync<Postgres>,
+    owner: DatabaseConnection,
+    app: AppContext,
     server: TestServer,
 }
 
@@ -52,11 +69,27 @@ impl TestApp {
             .get_host_port_ipv4(5432)
             .await
             .expect("PostgreSQL port");
-        let database_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
+
+        let owner = Database::connect(format!(
+            "postgres://postgres:postgres@{host}:{port}/postgres"
+        ))
+        .await
+        .expect("owner connection should succeed");
+        Migrator::up(&owner, None)
+            .await
+            .expect("migrations should apply as the owner");
+        owner
+            .execute_unprepared(&format!(
+                "ALTER ROLE ryokai_app PASSWORD '{APP_ROLE_PASSWORD}'"
+            ))
+            .await
+            .expect("owner should set the application role password");
+
         let mut config = RyokaiApp::load_config(&Environment::Test)
             .await
             .expect("test configuration should load");
-        config.database.uri = database_url;
+        config.database.uri =
+            format!("postgres://ryokai_app:{APP_ROLE_PASSWORD}@{host}:{port}/postgres");
         config.queue = None;
         config.workers.mode = WorkerMode::ForegroundBlocking;
         let boot = RyokaiApp::boot(StartMode::ServerOnly, &Environment::Test, config)
@@ -66,8 +99,25 @@ impl TestApp {
             .expect("test server should start");
         Self {
             _postgres: postgres,
+            owner,
+            app: boot.app_context,
             server,
         }
+    }
+
+    /// The migration owner. For fixtures and assertions only; application code never
+    /// receives this connection.
+    pub fn owner(&self) -> &DatabaseConnection {
+        &self.owner
+    }
+
+    /// The booted application's own pool, connected as `ryokai_app`.
+    pub fn app_db(&self) -> &DatabaseConnection {
+        &self.app.db
+    }
+
+    pub fn ctx(&self) -> &AppContext {
+        &self.app
     }
 
     pub async fn boot_with_database_url(database_url: &str) -> BootFailure {
