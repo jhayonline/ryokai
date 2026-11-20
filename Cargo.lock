@@ -4143,6 +4143,7 @@ dependencies = [
  "leptos_router",
  "loco-rs",
  "rand 0.9.5",
+ "redis",
  "ryokai-migration",
  "sea-orm",
  "sea-orm-migration",
