@@ -1,18 +1,79 @@
 use leptos::prelude::*;
+use leptos_router::hooks::use_query_map;
 
+use super::actions::{
+    ForgotPassword, FormState, ResetPassword, SignIn, SignOut, SignUp, VerifyEmail,
+};
 use super::field::{Field, Submit};
 use super::shell::AuthShell;
 
+/// The state a form shows for its last submission.
+fn state_of(result: Option<Result<FormState, ServerFnError>>) -> FormState {
+    match result {
+        None => FormState::default(),
+        Some(Ok(state)) => state,
+        Some(Err(_)) => FormState {
+            problems: vec![(
+                String::new(),
+                "Something went wrong on our side. Try again in a moment.".to_owned(),
+            )],
+            notice: None,
+        },
+    }
+}
+
+/// A problem about the whole form rather than one field.
+#[component]
+fn FormProblem(state: Signal<FormState>) -> impl IntoView {
+    move || {
+        state
+            .get()
+            .problem("")
+            .map(|message| view! { <p class="rx-alert" role="alert">{message}</p> })
+    }
+}
+
+fn field_problem(state: Signal<FormState>, field: &'static str) -> Signal<Option<String>> {
+    Signal::derive(move || state.get().problem(field))
+}
+
+/// A query-string value from the current URL.
+fn query(name: &'static str) -> Signal<Option<String>> {
+    let query = use_query_map();
+    Signal::derive(move || query.read().get(name))
+}
+
 #[component]
 pub fn SignInPage() -> impl IntoView {
+    let action = ServerAction::<SignIn>::new();
+    let state = Signal::derive(move || state_of(action.value().get()));
+    let next = query("next");
+    let reset = query("reset");
+
     view! {
         <AuthShell title="Sign in">
-            <form class="rx-auth__form" novalidate>
+            {move || {
+                reset
+                    .get()
+                    .map(|_| {
+                        view! {
+                            <p class="rx-auth__said" role="status">
+                                "Your password is changed and every other device is signed out. Sign in with the new one."
+                            </p>
+                        }
+                    })
+            }}
+            <ActionForm action=action attr:class="rx-auth__form" attr:novalidate=true>
+                {move || {
+                    next.get()
+                        .map(|next| view! { <input type="hidden" name="next" value=next/> })
+                }}
                 <Field
                     label="Email"
                     name="email"
                     input_type="email"
                     autocomplete="email"
+                    problem=field_problem(state, "email")
                     required=true
                 />
                 <Field
@@ -20,15 +81,17 @@ pub fn SignInPage() -> impl IntoView {
                     name="password"
                     input_type="password"
                     autocomplete="current-password"
+                    problem=field_problem(state, "password")
                     required=true
                 />
 
-                <Submit label="Sign in"/>
+                <FormProblem state/>
+                <Submit label="Sign in" pending=action.pending()/>
 
                 <p class="rx-auth__aside">
                     <a href="/forgot-password">"Forgotten your password?"</a>
                 </p>
-            </form>
+            </ActionForm>
 
             <div class="rx-auth__aside">
                 <p>
@@ -42,24 +105,35 @@ pub fn SignInPage() -> impl IntoView {
 
 #[component]
 pub fn SignUpPage() -> impl IntoView {
+    let action = ServerAction::<SignUp>::new();
+    let state = Signal::derive(move || state_of(action.value().get()));
+
     view! {
         <AuthShell
             title="Create an account"
             intro="One account, one workspace to start. You can add people to it afterwards."
         >
-            <form class="rx-auth__form" novalidate>
-                <Field label="Your name" name="name" autocomplete="name" required=true/>
+            <ActionForm action=action attr:class="rx-auth__form" attr:novalidate=true>
+                <Field
+                    label="Your name"
+                    name="name"
+                    autocomplete="name"
+                    problem=field_problem(state, "name")
+                    required=true
+                />
                 <Field
                     label="Email"
                     name="email"
                     input_type="email"
                     autocomplete="email"
+                    problem=field_problem(state, "email")
                     required=true
                 />
                 <Field
                     label="Workspace name"
-                    name="workspaceName"
+                    name="workspace_name"
                     hint="Your company or project. It becomes part of your app URLs."
+                    problem=field_problem(state, "workspace_name")
                     required=true
                 />
                 <Field
@@ -68,11 +142,13 @@ pub fn SignUpPage() -> impl IntoView {
                     input_type="password"
                     autocomplete="new-password"
                     hint="At least 12 characters. A phrase you can remember beats a word with symbols in it."
+                    problem=field_problem(state, "password")
                     required=true
                 />
 
-                <Submit label="Create account"/>
-            </form>
+                <FormProblem state/>
+                <Submit label="Create account" pending=action.pending()/>
+            </ActionForm>
 
             <div class="rx-auth__aside">
                 <p>
@@ -86,21 +162,32 @@ pub fn SignUpPage() -> impl IntoView {
 
 #[component]
 pub fn ForgotPasswordPage() -> impl IntoView {
+    let action = ServerAction::<ForgotPassword>::new();
+    let state = Signal::derive(move || state_of(action.value().get()));
+
     view! {
         <AuthShell
             title="Reset your password"
             intro="Give us the address on your account and we will send a link to set a new password."
         >
-            <form class="rx-auth__form" novalidate>
+            {move || {
+                state
+                    .get()
+                    .notice
+                    .map(|notice| view! { <p class="rx-auth__said" role="status">{notice}</p> })
+            }}
+            <ActionForm action=action attr:class="rx-auth__form" attr:novalidate=true>
                 <Field
                     label="Email"
                     name="email"
                     input_type="email"
                     autocomplete="email"
+                    problem=field_problem(state, "email")
                     required=true
                 />
-                <Submit label="Send the link"/>
-            </form>
+                <FormProblem state/>
+                <Submit label="Send the link" pending=action.pending()/>
+            </ActionForm>
         </AuthShell>
     }
 }
@@ -119,9 +206,39 @@ pub fn ResetPasswordPage() -> impl IntoView {
 
 #[component]
 pub fn VerifyEmailPage() -> impl IntoView {
+    let action = ServerAction::<VerifyEmail>::new();
+    let state = Signal::derive(move || state_of(action.value().get()));
+    let token = query("token");
+
+    // Confirmed from the browser after the page loads, never by the GET itself: mail
+    // scanners fetch links in advance and would otherwise spend the token before the
+    // person clicks it.
+    Effect::new(move |already: Option<()>| {
+        if already.is_none()
+            && let Some(token) = token.get_untracked()
+        {
+            action.dispatch(VerifyEmail { token });
+        }
+    });
+
     view! {
         <AuthShell title="Verifying your email">
-            <p class="rx-auth__intro">"One moment."</p>
+            {move || {
+                let state = state.get();
+                if let Some(notice) = state.notice {
+                    view! { <p class="rx-auth__said" role="status">{notice}</p> }.into_any()
+                } else if let Some(problem) = state.problem("") {
+                    view! { <p class="rx-alert" role="alert">{problem}</p> }.into_any()
+                } else {
+                    view! { <p class="rx-auth__intro">"One moment."</p> }.into_any()
+                }
+            }}
+            <noscript>
+                <ActionForm action=action attr:class="rx-auth__form">
+                    <input type="hidden" name="token" value=move || token.get().unwrap_or_default()/>
+                    <Submit label="Confirm my email"/>
+                </ActionForm>
+            </noscript>
         </AuthShell>
     }
 }
@@ -140,33 +257,42 @@ pub fn AcceptInvitationPage() -> impl IntoView {
 
 #[component]
 pub fn NoWorkspacePage() -> impl IntoView {
+    let action = ServerAction::<SignOut>::new();
+
     view! {
         <AuthShell
             title="You are not in a workspace"
             intro="owner@example.com has an account, but no workspace. Someone with an invitation can add you to theirs, or you can start a new one."
         >
-            <div class="mt-7">
+            <ActionForm action=action attr:class="mt-7">
                 <button
-                    type="button"
+                    type="submit"
                     class="text-base text-ink-soft underline decoration-rule hover:text-ink disabled:text-ink-faint"
+                    disabled=move || action.pending().get()
                 >
                     "Sign out"
                 </button>
-            </div>
+            </ActionForm>
         </AuthShell>
     }
 }
 
 #[component]
 fn SetPasswordForm(submit_label: &'static str) -> impl IntoView {
+    let action = ServerAction::<ResetPassword>::new();
+    let state = Signal::derive(move || state_of(action.value().get()));
+    let token = query("token");
+
     view! {
-        <form class="rx-auth__form" novalidate>
+        <ActionForm action=action attr:class="rx-auth__form" attr:novalidate=true>
+            <input type="hidden" name="token" value=move || token.get().unwrap_or_default()/>
             <Field
                 label="New password"
                 name="password"
                 input_type="password"
                 autocomplete="new-password"
                 hint="At least 12 characters."
+                problem=field_problem(state, "password")
                 required=true
             />
             <Field
@@ -174,10 +300,12 @@ fn SetPasswordForm(submit_label: &'static str) -> impl IntoView {
                 name="confirmation"
                 input_type="password"
                 autocomplete="new-password"
+                problem=field_problem(state, "confirmation")
                 required=true
             />
 
-            <Submit label=submit_label/>
-        </form>
+            <FormProblem state/>
+            <Submit label=submit_label pending=action.pending()/>
+        </ActionForm>
     }
 }
