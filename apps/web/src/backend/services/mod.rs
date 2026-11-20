@@ -3,6 +3,7 @@
 
 pub mod accounts;
 pub mod audit;
+pub mod memberships;
 pub mod sessions;
 pub mod slug;
 
