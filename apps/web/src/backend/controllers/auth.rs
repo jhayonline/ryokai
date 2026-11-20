@@ -1,8 +1,8 @@
 //! `/api/auth/**` and `/api/me`.
 //!
-//! Handlers stay thin: parse, rate-limit, call a service, map the outcome to a stable
-//! response. Every error body is `{"error": "<code>"}` so clients branch on a code,
-//! never on prose.
+//! Handlers stay thin: parse, call a flow, map the outcome to a stable response.
+//! Every error body is `{"error": "<code>"}` so clients branch on a code, never on
+//! prose.
 
 use axum::{
     Json,
@@ -18,19 +18,10 @@ use serde_json::{Value, json};
 use crate::backend::{
     auth::{
         cookies::{self, REFRESH},
-        extract::{CurrentUser, request_context, signer},
+        extract::{CurrentUser, request_context},
     },
-    db::{Scope, scope},
-    integrations::rate_limit::{Decision, Policy, RateLimiter},
-    mailers::auth::{self as auth_mail, AuthMail, AuthMailKind},
-    models::enums::SessionRevocationReason,
-    services::{
-        accounts::{self, FieldError, SignUp, SignUpInput, normalise_email},
-        audit::{self, AuditAction, UserEvent},
-        sessions::{self, IssuedTokens, Rotation},
-        verification::{self, EmailVerification, PasswordReset},
-        workspaces,
-    },
+    flows::{self, Refusal, SignUpForm, Started, UserView},
+    services::{accounts::FieldError, sessions::IssuedTokens, workspaces},
 };
 
 type Result<T> = std::result::Result<T, ApiError>;
@@ -102,52 +93,25 @@ async fn sign_up(
     headers: HeaderMap,
     Json(body): Json<SignUpRequest>,
 ) -> Result<Response> {
-    let request = request_context(&headers);
-    let ip = request.ip_address.clone().unwrap_or_default();
-    limit(&ctx, Policy::SignUp, &ip).await?;
-
-    let email = normalise_email(&body.email);
-    let outcome = accounts::sign_up(
-        &ctx.db,
-        SignUpInput {
-            email: body.email,
-            name: body.name.clone(),
-            password: body.password,
-            workspace_name: body.workspace_name,
-            request: request.clone(),
-        },
-    )
-    .await?;
-    let created = match outcome {
-        SignUp::Created(created) => created,
-        SignUp::EmailTaken => return Err(ApiError::new(StatusCode::CONFLICT, "email_taken")),
-        SignUp::Invalid(fields) => return Err(ApiError::invalid(fields)),
-    };
-
-    let tokens = sessions::create(&ctx.db, &signer(&ctx)?, created.user_id, &request).await?;
-    send_mail(
+    let started = flows::sign_up(
         &ctx,
-        AuthMail {
-            kind: AuthMailKind::Verification,
-            to: email.clone(),
-            name: body.name.trim().to_owned(),
-            token: created.verification_token,
+        SignUpForm {
+            name: body.name,
+            email: body.email,
+            workspace_name: body.workspace_name,
+            password: body.password,
         },
+        request_context(&headers),
     )
-    .await;
-
+    .await??;
+    let workspace = started
+        .workspace
+        .as_ref()
+        .map(|workspace| json!({ "id": workspace.id, "slug": workspace.slug }));
     Ok((
         StatusCode::CREATED,
-        with_session(&ctx, jar, &tokens),
-        Json(json!({
-            "user": {
-                "id": created.user_id,
-                "name": body.name.trim(),
-                "email": email,
-                "emailVerified": false,
-            },
-            "workspace": { "id": created.workspace_id, "slug": created.workspace_slug },
-        })),
+        with_session(&ctx, jar, &started.tokens),
+        Json(json!({ "user": user_json(&started.user), "workspace": workspace })),
     )
         .into_response())
 }
@@ -158,37 +122,11 @@ async fn sign_in(
     headers: HeaderMap,
     Json(body): Json<SignInRequest>,
 ) -> Result<Response> {
-    let email = normalise_email(&body.email);
-    limit(&ctx, Policy::SignIn, &email).await?;
-
-    let Some(signed_in) = accounts::verify_credentials(&ctx.db, &email, &body.password).await?
-    else {
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "invalid_credentials",
-        ));
-    };
-    RateLimiter::from_context(&ctx)
-        .reset(Policy::SignIn, &email)
-        .await;
-    let tokens = sessions::create(
-        &ctx.db,
-        &signer(&ctx)?,
-        signed_in.user_id,
-        &request_context(&headers),
-    )
-    .await?;
-
+    let Started { tokens, user, .. } =
+        flows::sign_in(&ctx, &body.email, &body.password, request_context(&headers)).await??;
     Ok((
         with_session(&ctx, jar, &tokens),
-        Json(json!({
-            "user": {
-                "id": signed_in.user_id,
-                "name": signed_in.name,
-                "email": email,
-                "emailVerified": signed_in.email_verified,
-            },
-        })),
+        Json(json!({ "user": user_json(&user) })),
     )
         .into_response())
 }
@@ -198,36 +136,16 @@ async fn refresh(
     jar: CookieJar,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let ip = request_context(&headers).ip_address.unwrap_or_default();
-    limit(&ctx, Policy::Refresh, &ip).await?;
-
-    let Some(presented) = jar.get(REFRESH).map(|cookie| cookie.value().to_owned()) else {
-        return Err(session_ended(&ctx, jar));
-    };
-    match sessions::rotate(&ctx.db, &signer(&ctx)?, &presented).await? {
-        Rotation::Rotated(tokens) => Ok((
+    let presented = jar.get(REFRESH).map(|cookie| cookie.value().to_owned());
+    match flows::refresh(&ctx, presented.as_deref(), request_context(&headers)).await? {
+        Ok(tokens) => Ok((
             with_session(&ctx, jar, &tokens),
             Json(json!({ "status": "refreshed" })),
         )
             .into_response()),
-        Rotation::Rejected => Err(session_ended(&ctx, jar)),
-        Rotation::ReuseDetected { user_id, .. } => {
-            // A refresh token was presented twice, so two parties hold it. The
-            // session is already revoked; make the event visible to every workspace
-            // the user belongs to.
-            let tx = scope::begin(&ctx.db, Scope::none()).await?;
-            audit::record_across_user_workspaces(
-                &tx,
-                user_id,
-                UserEvent {
-                    action: AuditAction::SessionRevoked,
-                    request: Some(request_context(&headers)),
-                },
-            )
-            .await?;
-            tx.commit().await?;
-            Err(session_ended(&ctx, jar))
-        }
+        Err(Refusal::SessionEnded) => Err(ApiError::from(Refusal::SessionEnded)
+            .with_cookies(cookies::clear(jar, cookies::secure(&ctx)))),
+        Err(refusal) => Err(refusal.into()),
     }
 }
 
@@ -236,12 +154,9 @@ async fn sign_out(
     jar: CookieJar,
     headers: HeaderMap,
 ) -> Result<Response> {
-    if let Some(user) = CurrentUser::resolve(&ctx, &headers).await? {
-        sessions::revoke(&ctx.db, user.session_id, SessionRevocationReason::SignedOut).await?;
-    } else if let Some(refresh) = jar.get(REFRESH).map(|cookie| cookie.value().to_owned()) {
-        sessions::revoke_by_refresh_token(&ctx.db, &refresh, SessionRevocationReason::SignedOut)
-            .await?;
-    }
+    let user = CurrentUser::resolve(&ctx, &headers).await?;
+    let refresh = jar.get(REFRESH).map(|cookie| cookie.value().to_owned());
+    flows::sign_out(&ctx, user.as_ref(), refresh.as_deref()).await?;
     Ok((
         StatusCode::NO_CONTENT,
         cookies::clear(jar, cookies::secure(&ctx)),
@@ -254,13 +169,7 @@ async fn sign_out_everywhere(
     jar: CookieJar,
     user: CurrentUser,
 ) -> Result<Response> {
-    sessions::revoke_all(
-        &ctx.db,
-        user.user_id,
-        SessionRevocationReason::SignedOut,
-        None,
-    )
-    .await?;
+    flows::sign_out_everywhere(&ctx, &user).await?;
     Ok((
         StatusCode::NO_CONTENT,
         cookies::clear(jar, cookies::secure(&ctx)),
@@ -272,30 +181,12 @@ async fn verify_email(
     State(ctx): State<AppContext>,
     Json(body): Json<TokenRequest>,
 ) -> Result<Response> {
-    let status = match verification::verify_email(&ctx.db, &body.token).await? {
-        EmailVerification::Verified { .. } => "verified",
-        EmailVerification::AlreadyVerified { .. } => "already_verified",
-        EmailVerification::Invalid => {
-            return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid_token"));
-        }
-    };
+    let status = flows::verify_email(&ctx, &body.token).await??;
     Ok(Json(json!({ "status": status })).into_response())
 }
 
 async fn resend_verification(State(ctx): State<AppContext>, user: CurrentUser) -> Result<Response> {
-    limit(&ctx, Policy::EmailVerification, &user.user_id.to_string()).await?;
-    if let Some(token) = verification::issue_email_verification(&ctx.db, user.user_id).await? {
-        send_mail(
-            &ctx,
-            AuthMail {
-                kind: AuthMailKind::Verification,
-                to: user.email,
-                name: user.name,
-                token,
-            },
-        )
-        .await;
-    }
+    flows::resend_verification(&ctx, &user).await??;
     Ok(accepted())
 }
 
@@ -303,22 +194,7 @@ async fn forgot_password(
     State(ctx): State<AppContext>,
     Json(body): Json<EmailRequest>,
 ) -> Result<Response> {
-    let email = normalise_email(&body.email);
-    limit(&ctx, Policy::PasswordReset, &email).await?;
-    if let Some(reset) = verification::request_password_reset(&ctx.db, &email).await? {
-        send_mail(
-            &ctx,
-            AuthMail {
-                kind: AuthMailKind::PasswordReset,
-                to: email,
-                name: reset.name.clone(),
-                token: reset.token,
-            },
-        )
-        .await;
-    }
-    // Identical for known and unknown addresses: the form must not reveal who has
-    // an account.
+    flows::forgot_password(&ctx, &body.email).await??;
     Ok(accepted())
 }
 
@@ -328,25 +204,12 @@ async fn reset_password(
     headers: HeaderMap,
     Json(body): Json<ResetRequest>,
 ) -> Result<Response> {
-    match verification::reset_password(
-        &ctx.db,
-        &body.token,
-        body.password,
-        request_context(&headers),
+    flows::reset_password(&ctx, &body.token, body.password, request_context(&headers)).await??;
+    Ok((
+        cookies::clear(jar, cookies::secure(&ctx)),
+        Json(json!({ "status": "reset" })),
     )
-    .await?
-    {
-        PasswordReset::Reset { .. } => Ok((
-            cookies::clear(jar, cookies::secure(&ctx)),
-            Json(json!({ "status": "reset" })),
-        )
-            .into_response()),
-        PasswordReset::WeakPassword(message) => Err(ApiError::invalid(vec![FieldError {
-            field: "password",
-            message,
-        }])),
-        PasswordReset::Invalid => Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid_token")),
-    }
+        .into_response())
 }
 
 async fn me(State(ctx): State<AppContext>, user: CurrentUser) -> Result<Response> {
@@ -365,6 +228,15 @@ async fn me(State(ctx): State<AppContext>, user: CurrentUser) -> Result<Response
 
 // --- helpers -----------------------------------------------------------------
 
+fn user_json(user: &UserView) -> Value {
+    json!({
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "emailVerified": user.email_verified,
+    })
+}
+
 fn with_session(ctx: &AppContext, jar: CookieJar, tokens: &IssuedTokens) -> CookieJar {
     cookies::set_session(
         jar,
@@ -374,34 +246,8 @@ fn with_session(ctx: &AppContext, jar: CookieJar, tokens: &IssuedTokens) -> Cook
     )
 }
 
-fn session_ended(ctx: &AppContext, jar: CookieJar) -> ApiError {
-    ApiError::new(StatusCode::UNAUTHORIZED, "session_ended")
-        .with_cookies(cookies::clear(jar, cookies::secure(ctx)))
-}
-
 fn accepted() -> Response {
     (StatusCode::ACCEPTED, Json(json!({ "status": "accepted" }))).into_response()
-}
-
-async fn limit(ctx: &AppContext, policy: Policy, identity: &str) -> Result<()> {
-    let decision = RateLimiter::from_context(ctx)
-        .consume(policy, identity)
-        .await;
-    if decision.allowed {
-        Ok(())
-    } else {
-        Err(ApiError::rate_limited(decision))
-    }
-}
-
-/// Mail is sent after the change it reports has committed. A failure to queue it is
-/// logged rather than failing the request: the account exists, and the person can
-/// ask for the message again.
-async fn send_mail(ctx: &AppContext, mail: AuthMail) {
-    let kind = mail.kind;
-    if let Err(error) = auth_mail::send(ctx, mail).await {
-        tracing::error!(?kind, %error, "could not send auth mail");
-    }
 }
 
 // --- errors ------------------------------------------------------------------
@@ -437,18 +283,29 @@ impl ApiError {
         }
     }
 
-    fn rate_limited(decision: Decision) -> Self {
-        Self {
-            status: StatusCode::TOO_MANY_REQUESTS,
-            body: json!({ "error": "rate_limited", "retryAfter": decision.retry_after_seconds }),
-            retry_after: Some(decision.retry_after_seconds),
-            cookies: None,
-        }
-    }
-
     fn with_cookies(mut self, jar: CookieJar) -> Self {
         self.cookies = Some(jar);
         self
+    }
+}
+
+impl From<Refusal> for ApiError {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::RateLimited(decision) => Self {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                body: json!({ "error": "rate_limited", "retryAfter": decision.retry_after_seconds }),
+                retry_after: Some(decision.retry_after_seconds),
+                cookies: None,
+            },
+            Refusal::Invalid(fields) => Self::invalid(fields),
+            Refusal::EmailTaken => Self::new(StatusCode::CONFLICT, "email_taken"),
+            Refusal::InvalidCredentials => {
+                Self::new(StatusCode::UNAUTHORIZED, "invalid_credentials")
+            }
+            Refusal::InvalidToken => Self::new(StatusCode::BAD_REQUEST, "invalid_token"),
+            Refusal::SessionEnded => Self::new(StatusCode::UNAUTHORIZED, "session_ended"),
+        }
     }
 }
 
@@ -456,12 +313,6 @@ impl From<loco_rs::Error> for ApiError {
     fn from(error: loco_rs::Error) -> Self {
         tracing::error!(%error, "auth request failed");
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal")
-    }
-}
-
-impl From<sea_orm::DbErr> for ApiError {
-    fn from(error: sea_orm::DbErr) -> Self {
-        loco_rs::Error::from(error).into()
     }
 }
 

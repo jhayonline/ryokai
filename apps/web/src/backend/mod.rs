@@ -3,6 +3,7 @@ pub mod auth;
 pub mod controllers;
 pub mod db;
 pub mod entrypoint;
+pub mod flows;
 pub mod integrations;
 pub mod leptos_host;
 pub mod mailers;
