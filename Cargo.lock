@@ -4154,6 +4154,7 @@ dependencies = [
  "testcontainers-modules",
  "tokio",
  "tower-http",
+ "unicode-normalization",
  "wasm-bindgen",
  "web-sys",
 ]
