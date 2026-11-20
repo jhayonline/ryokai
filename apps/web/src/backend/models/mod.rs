@@ -1,0 +1,7 @@
+//! SeaORM entities for the identity and tenancy tables.
+//!
+//! Hand-written rather than generated: `db/migration` is the schema's only source of
+//! truth, and `tests/entity_schema.rs` fails when an entity drifts from it. Entities
+//! are persistence shapes only; they never reach Leptos components or API responses.
+
+pub mod enums;
