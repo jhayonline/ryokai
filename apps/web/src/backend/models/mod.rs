@@ -8,3 +8,5 @@ pub mod enums;
 pub mod workspaces;
 pub mod members;
 pub mod wallets;
+pub mod users;
+pub mod user_credentials;
