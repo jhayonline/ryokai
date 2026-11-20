@@ -15,6 +15,7 @@
 //! never a bare `DatabaseConnection`, so the path a query takes is visible in its
 //! signature.
 
+pub mod identity;
 pub mod scope;
 
 pub use scope::Scope;
