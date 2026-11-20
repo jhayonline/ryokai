@@ -5,3 +5,6 @@
 //! are persistence shapes only; they never reach Leptos components or API responses.
 
 pub mod enums;
+pub mod workspaces;
+pub mod members;
+pub mod wallets;
