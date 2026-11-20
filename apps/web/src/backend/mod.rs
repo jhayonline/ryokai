@@ -5,3 +5,4 @@ pub mod db;
 pub mod entrypoint;
 pub mod leptos_host;
 pub mod models;
+pub mod services;
