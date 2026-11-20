@@ -182,6 +182,35 @@ pub async fn revoke(
     Ok(())
 }
 
+/// Ends the session a refresh token belongs to. Used at sign-out when the access
+/// token has already expired but the refresh cookie is still present. Returns the
+/// session that was ended, if the token was known.
+///
+/// # Errors
+///
+/// Returns the database error if the update fails.
+pub async fn revoke_by_refresh_token(
+    db: &DatabaseConnection,
+    presented: &str,
+    reason: SessionRevocationReason,
+) -> loco_rs::Result<Option<Uuid>> {
+    let tx = identity::begin(db).await?;
+    let session = tx
+        .conn()
+        .query_one_raw(statement(
+            "SELECT session_id FROM refresh_tokens WHERE token_hash = $1",
+            vec![tokens::hash_opaque(presented).to_vec().into()],
+        ))
+        .await?
+        .map(|row| row.try_get::<Uuid>("", "session_id"))
+        .transpose()?;
+    if let Some(session_id) = session {
+        revoke_in(&tx, session_id, reason).await?;
+    }
+    tx.commit().await?;
+    Ok(session)
+}
+
 /// Ends every live session of a user, optionally sparing the one making the
 /// request. Returns how many were revoked.
 ///
