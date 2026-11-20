@@ -8,4 +8,5 @@ pub mod integrations;
 pub mod leptos_host;
 pub mod mailers;
 pub mod models;
+pub mod page_guard;
 pub mod services;

@@ -35,7 +35,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
     }
 }
 
-pub fn router(_ctx: &AppContext) -> AxumRouter<AppContext> {
+pub fn router(ctx: &AppContext) -> AxumRouter<AppContext> {
     let manifest = format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR"));
     let configuration = leptos::config::get_configuration(Some(&manifest))
         .expect("apps/web/Cargo.toml should contain valid Leptos configuration");
@@ -61,6 +61,12 @@ pub fn router(_ctx: &AppContext) -> AxumRouter<AppContext> {
     for route in generate_route_list(App) {
         router = router.route(route.path(), get(page_renderer.clone()));
     }
+    // Access is decided before a page renders. `route_layer` covers the page routes
+    // only; the 404 fallback below is left alone.
+    router = router.route_layer(axum::middleware::from_fn_with_state(
+        ctx.clone(),
+        super::page_guard::guard,
+    ));
 
     let fallback_renderer = page_renderer.clone();
     router.fallback(move |request: Request<Body>| {
