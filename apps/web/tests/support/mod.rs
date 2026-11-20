@@ -12,7 +12,7 @@ use ryokai_web_ui::backend::app::RyokaiApp;
 use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
 use sea_orm_migration::MigratorTrait;
 use testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner};
-use testcontainers_modules::postgres::Postgres;
+use testcontainers_modules::{postgres::Postgres, redis::Redis};
 
 pub struct TestResponse {
     status: u16,
@@ -36,6 +36,101 @@ impl TestResponse {
     pub fn headers(&self) -> &axum::http::HeaderMap {
         &self.headers
     }
+
+    /// Every `Set-Cookie` header, verbatim.
+    pub fn set_cookies(&self) -> Vec<String> {
+        self.headers
+            .get_all("set-cookie")
+            .iter()
+            .map(|value| value.to_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// The `Set-Cookie` header for one cookie name, if the response set it.
+    pub fn set_cookie(&self, name: &str) -> Option<String> {
+        self.set_cookies()
+            .into_iter()
+            .find(|cookie| cookie.starts_with(&format!("{name}=")))
+    }
+
+    /// The value a response gave a cookie: `Some("")` when it was cleared.
+    pub fn cookie_value(&self, name: &str) -> Option<String> {
+        self.set_cookie(name).map(|cookie| {
+            cookie
+                .split(';')
+                .next()
+                .unwrap()
+                .split_once('=')
+                .unwrap()
+                .1
+                .to_owned()
+        })
+    }
+}
+
+/// The origin browsers send for this application in tests (`server.host`).
+pub const ORIGIN: &str = "http://localhost";
+
+/// How a test request presents itself.
+#[derive(Clone, Debug, Default)]
+pub struct Req {
+    pub cookies: Vec<(String, String)>,
+    pub origin: Option<String>,
+    pub forwarded_for: Option<String>,
+}
+
+impl Req {
+    /// A same-origin browser request.
+    pub fn browser() -> Self {
+        Self {
+            origin: Some(ORIGIN.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    pub fn cookie(mut self, name: &str, value: &str) -> Self {
+        self.cookies.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    pub fn origin(mut self, origin: &str) -> Self {
+        self.origin = Some(origin.to_owned());
+        self
+    }
+
+    pub fn from_ip(mut self, ip: &str) -> Self {
+        self.forwarded_for = Some(ip.to_owned());
+        self
+    }
+
+    fn apply(&self, mut request: axum_test::TestRequest) -> axum_test::TestRequest {
+        use axum::http::{HeaderName, HeaderValue};
+        if !self.cookies.is_empty() {
+            let header = self
+                .cookies
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            request = request.add_header(
+                HeaderName::from_static("cookie"),
+                HeaderValue::from_str(&header).unwrap(),
+            );
+        }
+        if let Some(origin) = &self.origin {
+            request = request.add_header(
+                HeaderName::from_static("origin"),
+                HeaderValue::from_str(origin).unwrap(),
+            );
+        }
+        if let Some(ip) = &self.forwarded_for {
+            request = request.add_header(
+                HeaderName::from_static("x-forwarded-for"),
+                HeaderValue::from_str(ip).unwrap(),
+            );
+        }
+        request
+    }
 }
 
 pub struct BootFailure {
@@ -52,6 +147,7 @@ const APP_ROLE_PASSWORD: &str = "ryokai-app-test-password";
 /// isolation test pass without proving anything.
 pub struct TestApp {
     _postgres: ContainerAsync<Postgres>,
+    _valkey: Option<ContainerAsync<Redis>>,
     owner: DatabaseConnection,
     app: AppContext,
     app_role_url: String,
@@ -59,7 +155,17 @@ pub struct TestApp {
 }
 
 impl TestApp {
+    /// Boots without Valkey: rate limits behave as during an outage.
     pub async fn boot() -> Self {
+        Self::boot_inner(false).await
+    }
+
+    /// Boots with a Valkey container, so rate limits and the job queue are real.
+    pub async fn boot_with_valkey() -> Self {
+        Self::boot_inner(true).await
+    }
+
+    async fn boot_inner(with_valkey: bool) -> Self {
         let postgres = Postgres::default()
             .with_tag("18-alpine")
             .start()
@@ -92,7 +198,29 @@ impl TestApp {
         let app_role_url =
             format!("postgres://ryokai_app:{APP_ROLE_PASSWORD}@{host}:{port}/postgres");
         config.database.uri = app_role_url.clone();
-        config.queue = None;
+        let valkey = if with_valkey {
+            let valkey = Redis::default()
+                .with_name("valkey/valkey")
+                .with_tag("8-alpine")
+                .start()
+                .await
+                .expect("Valkey test container should start");
+            let valkey_host = valkey.get_host().await.expect("Valkey host");
+            let valkey_port = valkey.get_host_port_ipv4(6379).await.expect("Valkey port");
+            config.queue = Some(loco_rs::config::QueueConfig::Redis(
+                loco_rs::config::RedisQueueConfig {
+                    uri: format!("redis://{valkey_host}:{valkey_port}"),
+                    dangerously_flush: false,
+                    queues: Some(vec!["default".to_owned(), "mailer".to_owned()]),
+                    num_workers: 1,
+                    reaper: None,
+                },
+            ));
+            Some(valkey)
+        } else {
+            config.queue = None;
+            None
+        };
         config.workers.mode = WorkerMode::ForegroundBlocking;
         let boot = RyokaiApp::boot(StartMode::ServerOnly, &Environment::Test, config)
             .await
@@ -101,6 +229,7 @@ impl TestApp {
             .expect("test server should start");
         Self {
             _postgres: postgres,
+            _valkey: valkey,
             owner,
             app: boot.app_context,
             app_role_url,
@@ -158,11 +287,36 @@ impl TestApp {
     }
 
     pub async fn get(&self, path: &str) -> TestResponse {
-        let response = self.server.get(path).await;
-        TestResponse {
-            status: response.status_code().as_u16(),
-            headers: response.headers().clone(),
-            body: response.text(),
-        }
+        self.get_as(path, &Req::default()).await
+    }
+
+    pub async fn get_as(&self, path: &str, req: &Req) -> TestResponse {
+        respond(req.apply(self.server.get(path)).await)
+    }
+
+    pub async fn post_json(&self, path: &str, body: serde_json::Value, req: &Req) -> TestResponse {
+        respond(req.apply(self.server.post(path)).json(&body).await)
+    }
+
+    /// The verification and reset messages delivered so far, unwrapped from
+    /// quoted-printable so links can be searched.
+    pub fn delivered_mail(&self) -> Vec<String> {
+        self.app
+            .mailer
+            .as_ref()
+            .expect("the test mailer is a stub")
+            .deliveries()
+            .messages
+            .into_iter()
+            .map(|message| message.replace("=\r\n", "").replace("=3D", "="))
+            .collect()
+    }
+}
+
+fn respond(response: axum_test::TestResponse) -> TestResponse {
+    TestResponse {
+        status: response.status_code().as_u16(),
+        headers: response.headers().clone(),
+        body: response.text(),
     }
 }
