@@ -68,6 +68,24 @@ pub fn router(ctx: &AppContext) -> AxumRouter<AppContext> {
         super::page_guard::guard,
     ));
 
+    // Server functions behind the account forms. Added after the page guard's
+    // `route_layer`, so they are not page-guarded; each checks what it needs, and the
+    // origin check in `app.rs` covers them like every other state change.
+    let server_fn_ctx = ctx.clone();
+    router = router.route(
+        "/_fn/{*fn_name}",
+        axum::routing::post(move |request: Request<Body>| {
+            let ctx = server_fn_ctx.clone();
+            async move {
+                leptos_axum::handle_server_fns_with_context(
+                    move || provide_context(ctx.clone()),
+                    request,
+                )
+                .await
+            }
+        }),
+    );
+
     let fallback_renderer = page_renderer.clone();
     router.fallback(move |request: Request<Body>| {
         let fallback_renderer = fallback_renderer.clone();
