@@ -128,6 +128,19 @@ impl TestApp {
         &self.app
     }
 
+    /// The token signer configured for the booted application.
+    pub fn jwt(&self) -> loco_rs::auth::jwt::JWT {
+        let secret = &self
+            .app
+            .config
+            .auth
+            .as_ref()
+            .and_then(|auth| auth.jwt.as_ref())
+            .expect("test config should define a JWT secret")
+            .secret;
+        loco_rs::auth::jwt::JWT::new(secret)
+    }
+
     pub async fn boot_with_database_url(database_url: &str) -> BootFailure {
         let mut config = RyokaiApp::load_config(&Environment::Test)
             .await
