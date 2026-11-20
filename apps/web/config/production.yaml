@@ -59,7 +59,7 @@ queue:
 auth:
   jwt:
     secret: <%= get_env(name="TOKEN_SIGNING_KEY") %>
-    expiration: 604800
+    expiration: 900
   session:
     secret: <%= get_env(name="SESSION_SECRET") %>
     secure: true
