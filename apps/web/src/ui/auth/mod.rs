@@ -1,3 +1,4 @@
+pub mod actions;
 mod field;
 mod pages;
 mod shell;
