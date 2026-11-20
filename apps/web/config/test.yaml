@@ -51,8 +51,8 @@ queue:
 
 auth:
   jwt:
-    secret: test-token-signing-key
-    expiration: 60
+    secret: cnlva2FpLXRlc3Qtb25seS1zaWduaW5nLWtleS11c2VkLWJ5LXRoZS10ZXN0LXN1aXRlLW5ldmVyLXNoaXAtMDE=
+    expiration: 900
   session:
     secret: test-session-secret
 

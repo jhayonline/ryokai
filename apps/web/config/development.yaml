@@ -53,8 +53,8 @@ queue:
 
 auth:
   jwt:
-    secret: <%= get_env(name="TOKEN_SIGNING_KEY", default="development-only-token-signing-key") %>
-    expiration: 604800
+    secret: <%= get_env(name="TOKEN_SIGNING_KEY", default="cnlva2FpLWRldmVsb3BtZW50LW9ubHktc2lnbmluZy1rZXktbmV2ZXItdXNlLWluLXByb2R1Y3Rpb24tMDAwMQ==") %>
+    expiration: 900
   session:
     secret: <%= get_env(name="SESSION_SECRET", default="development-only-session-secret-change-me") %>
 
