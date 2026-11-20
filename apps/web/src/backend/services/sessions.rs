@@ -15,18 +15,12 @@ use sea_orm::{
     prelude::{DateTimeWithTimeZone, Uuid},
 };
 
+use super::RequestContext;
 use crate::backend::{
     auth::tokens::{self, REFRESH_TOKEN_TTL_SECONDS},
     db::identity::{self, IdentityTx},
     models::enums::SessionRevocationReason,
 };
-
-/// Where a session was started from. Shown to the user in their session list.
-#[derive(Clone, Debug, Default)]
-pub struct SessionContext {
-    pub ip_address: Option<String>,
-    pub user_agent: Option<String>,
-}
 
 pub struct IssuedTokens {
     pub session_id: Uuid,
@@ -66,7 +60,7 @@ pub async fn create(
     db: &DatabaseConnection,
     jwt: &JWT,
     user_id: Uuid,
-    context: &SessionContext,
+    context: &RequestContext,
 ) -> loco_rs::Result<IssuedTokens> {
     let tx = identity::begin(db).await?;
     let session_id: Uuid = tx

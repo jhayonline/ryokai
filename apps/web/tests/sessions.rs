@@ -6,7 +6,10 @@ use loco_rs::auth::jwt::JWT;
 use ryokai_web_ui::backend::{
     auth::tokens,
     models::enums::SessionRevocationReason,
-    services::sessions::{self, Rotation, SessionContext},
+    services::{
+        RequestContext,
+        sessions::{self, Rotation},
+    },
 };
 use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait, prelude::Uuid};
 
@@ -35,8 +38,8 @@ fn jwt_secret(app: &support::TestApp) -> String {
         .clone()
 }
 
-fn context() -> SessionContext {
-    SessionContext {
+fn context() -> RequestContext {
+    RequestContext {
         ip_address: Some("203.0.113.7".to_owned()),
         user_agent: Some("tests".to_owned()),
     }
