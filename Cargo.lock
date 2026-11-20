@@ -4136,7 +4136,10 @@ name = "ryokai-web-ui"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "axum-extra",
+ "axum-test",
  "base64 0.22.1",
+ "cookie",
  "include_dir",
  "leptos",
  "leptos_axum",
