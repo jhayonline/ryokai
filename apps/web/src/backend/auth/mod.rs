@@ -5,4 +5,5 @@ pub mod extract;
 pub mod origin;
 pub mod password;
 pub mod rbac;
+pub mod redirect;
 pub mod tokens;
