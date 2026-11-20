@@ -6,9 +6,9 @@
 
 use axum::{
     Json,
-    extract::State,
+    extract::{Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
 };
 use axum_extra::extract::cookie::CookieJar;
 use loco_rs::{app::AppContext, controller::Routes};
@@ -19,6 +19,7 @@ use crate::backend::{
     auth::{
         cookies::{self, REFRESH},
         extract::{CurrentUser, request_context},
+        redirect::safe_next,
     },
     flows::{self, Refusal, SignUpForm, Started, UserView},
     services::{accounts::FieldError, sessions::IssuedTokens, workspaces},
@@ -31,6 +32,7 @@ pub fn routes() -> Routes {
         .add("/api/auth/sign-up", axum::routing::post(sign_up))
         .add("/api/auth/sign-in", axum::routing::post(sign_in))
         .add("/api/auth/refresh", axum::routing::post(refresh))
+        .add("/api/auth/resume", axum::routing::get(resume))
         .add("/api/auth/sign-out", axum::routing::post(sign_out))
         .add(
             "/api/auth/sign-out-everywhere",
@@ -83,6 +85,11 @@ struct EmailRequest {
 struct ResetRequest {
     token: String,
     password: String,
+}
+
+#[derive(Deserialize)]
+struct ResumeQuery {
+    next: Option<String>,
 }
 
 // --- handlers ----------------------------------------------------------------
@@ -146,6 +153,32 @@ async fn refresh(
         Err(Refusal::SessionEnded) => Err(ApiError::from(Refusal::SessionEnded)
             .with_cookies(cookies::clear(jar, cookies::secure(&ctx)))),
         Err(refusal) => Err(refusal.into()),
+    }
+}
+
+/// Resumes a session for a page load whose access token has expired.
+///
+/// Pages never see the refresh cookie, which is scoped to `/api/auth`, so the page
+/// guard sends a signed-out request here first. A live refresh token is rotated and
+/// the browser returns to `next` signed in; otherwise it goes to sign-in.
+///
+/// Safe as a `GET`: the refresh cookie is `SameSite=Strict`, so a request started by
+/// another site carries no cookie and changes nothing.
+async fn resume(
+    State(ctx): State<AppContext>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Query(query): Query<ResumeQuery>,
+) -> Result<Response> {
+    let next = safe_next(query.next.as_deref());
+    let presented = jar.get(REFRESH).map(|cookie| cookie.value().to_owned());
+    match flows::refresh(&ctx, presented.as_deref(), request_context(&headers)).await? {
+        Ok(tokens) => Ok((with_session(&ctx, jar, &tokens), Redirect::to(&next)).into_response()),
+        Err(_) => Ok((
+            cookies::clear(jar, cookies::secure(&ctx)),
+            Redirect::to(&format!("/sign-in?next={}", encode(&next))),
+        )
+            .into_response()),
     }
 }
 
@@ -248,6 +281,19 @@ fn with_session(ctx: &AppContext, jar: CookieJar, tokens: &IssuedTokens) -> Cook
 
 fn accepted() -> Response {
     (StatusCode::ACCEPTED, Json(json!({ "status": "accepted" }))).into_response()
+}
+
+/// Percent-encodes everything outside the unreserved set.
+fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(byte).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
 }
 
 // --- errors ------------------------------------------------------------------
