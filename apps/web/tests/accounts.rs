@@ -170,3 +170,36 @@ async fn invalid_input_is_reported_per_field_and_writes_nothing() {
     assert_eq!(fields, ["name", "email", "workspaceName", "password"]);
     assert_eq!(count(&app, "users").await, 0);
 }
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn credentials_verify_only_for_the_right_password() {
+    let app = support::TestApp::boot().await;
+    accounts::sign_up(app.app_db(), input("ama@example.com", "Ama Studio"))
+        .await
+        .unwrap();
+
+    let signed_in = accounts::verify_credentials(
+        app.app_db(),
+        " Ama@Example.COM ",
+        "a long enough passphrase",
+    )
+    .await
+    .unwrap()
+    .expect("the right password should verify");
+    assert_eq!(signed_in.name, "Ama Mensah");
+    assert!(!signed_in.email_verified);
+
+    assert!(
+        accounts::verify_credentials(app.app_db(), "ama@example.com", "the wrong passphrase")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        accounts::verify_credentials(app.app_db(), "nobody@example.com", "any passphrase at all")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
