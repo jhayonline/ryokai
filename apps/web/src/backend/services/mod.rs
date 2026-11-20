@@ -3,6 +3,7 @@
 
 pub mod audit;
 pub mod sessions;
+pub mod slug;
 
 /// Where a request came from. Recorded on sessions, shown in the user's session
 /// list, and written to audit entries.
