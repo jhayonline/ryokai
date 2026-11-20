@@ -14,3 +14,4 @@ pub mod sessions;
 pub mod refresh_tokens;
 pub mod email_verification_tokens;
 pub mod password_reset_tokens;
+pub mod audit_log_entries;
