@@ -12,3 +12,5 @@ pub mod users;
 pub mod user_credentials;
 pub mod sessions;
 pub mod refresh_tokens;
+pub mod email_verification_tokens;
+pub mod password_reset_tokens;
