@@ -1,6 +1,7 @@
 //! Application services. Each owns its transactions and business rules; controllers
 //! stay thin and call into these.
 
+pub mod audit;
 pub mod sessions;
 
 /// Where a request came from. Recorded on sessions, shown in the user's session
