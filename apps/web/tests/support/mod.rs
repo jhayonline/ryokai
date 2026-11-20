@@ -298,6 +298,25 @@ impl TestApp {
         respond(req.apply(self.server.post(path)).json(&body).await)
     }
 
+    /// Posts a form as a browser does. `html` sets `Accept: text/html`, which is what
+    /// a plain form submission sends when the page's script has not loaded.
+    pub async fn post_form(
+        &self,
+        path: &str,
+        fields: &[(&str, &str)],
+        req: &Req,
+        html: bool,
+    ) -> TestResponse {
+        let mut request = req.apply(self.server.post(path)).form(&fields);
+        if html {
+            request = request.add_header(
+                axum::http::HeaderName::from_static("accept"),
+                axum::http::HeaderValue::from_static("text/html"),
+            );
+        }
+        respond(request.await)
+    }
+
     /// The verification and reset messages delivered so far, unwrapped from
     /// quoted-printable so links can be searched.
     pub fn delivered_mail(&self) -> Vec<String> {
