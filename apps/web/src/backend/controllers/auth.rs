@@ -19,7 +19,7 @@ use crate::backend::{
     auth::{
         cookies::{self, REFRESH},
         extract::{CurrentUser, request_context},
-        redirect::safe_next,
+        redirect::{encode, safe_next},
     },
     flows::{self, Refusal, SignUpForm, Started, UserView},
     services::{accounts::FieldError, sessions::IssuedTokens, workspaces},
@@ -281,19 +281,6 @@ fn with_session(ctx: &AppContext, jar: CookieJar, tokens: &IssuedTokens) -> Cook
 
 fn accepted() -> Response {
     (StatusCode::ACCEPTED, Json(json!({ "status": "accepted" }))).into_response()
-}
-
-/// Percent-encodes everything outside the unreserved set.
-fn encode(value: &str) -> String {
-    value
-        .bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                char::from(byte).to_string()
-            }
-            other => format!("%{other:02X}"),
-        })
-        .collect()
 }
 
 // --- errors ------------------------------------------------------------------

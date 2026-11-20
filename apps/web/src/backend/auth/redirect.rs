@@ -20,3 +20,18 @@ pub fn safe_next(next: Option<&str>) -> String {
         _ => "/dashboard".to_owned(),
     }
 }
+
+/// Percent-encodes everything outside the URL unreserved set, for placing a path in
+/// a query string.
+#[must_use]
+pub fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(byte).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
