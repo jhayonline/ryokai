@@ -54,6 +54,7 @@ pub struct TestApp {
     _postgres: ContainerAsync<Postgres>,
     owner: DatabaseConnection,
     app: AppContext,
+    app_role_url: String,
     server: TestServer,
 }
 
@@ -88,8 +89,9 @@ impl TestApp {
         let mut config = RyokaiApp::load_config(&Environment::Test)
             .await
             .expect("test configuration should load");
-        config.database.uri =
+        let app_role_url =
             format!("postgres://ryokai_app:{APP_ROLE_PASSWORD}@{host}:{port}/postgres");
+        config.database.uri = app_role_url.clone();
         config.queue = None;
         config.workers.mode = WorkerMode::ForegroundBlocking;
         let boot = RyokaiApp::boot(StartMode::ServerOnly, &Environment::Test, config)
@@ -101,6 +103,7 @@ impl TestApp {
             _postgres: postgres,
             owner,
             app: boot.app_context,
+            app_role_url,
             server,
         }
     }
@@ -114,6 +117,11 @@ impl TestApp {
     /// The booted application's own pool, connected as `ryokai_app`.
     pub fn app_db(&self) -> &DatabaseConnection {
         &self.app.db
+    }
+
+    /// A connection string for `ryokai_app`, for tests that need their own pool shape.
+    pub fn app_role_url(&self) -> &str {
+        &self.app_role_url
     }
 
     pub fn ctx(&self) -> &AppContext {
