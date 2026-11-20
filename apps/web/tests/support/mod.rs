@@ -98,7 +98,7 @@ impl Req {
         self
     }
 
-    pub fn from_ip(mut self, ip: &str) -> Self {
+    pub fn client_ip(mut self, ip: &str) -> Self {
         self.forwarded_for = Some(ip.to_owned());
         self
     }
