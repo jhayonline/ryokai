@@ -7,6 +7,7 @@ pub mod memberships;
 pub mod sessions;
 pub mod slug;
 pub mod verification;
+pub mod workspaces;
 
 /// Where a request came from. Recorded on sessions, shown in the user's session
 /// list, and written to audit entries.
