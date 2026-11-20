@@ -482,3 +482,53 @@ async fn protected_routes_require_a_live_session() {
     let missing = app.get("/api/auth/does-not-exist").await;
     assert_eq!(missing.status(), 404);
 }
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn resume_rotates_a_live_session_and_returns_to_the_page() {
+    let app = TestApp::boot_with_valkey().await;
+    let mut browser = Browser::new();
+    browser
+        .post(&app, "/api/auth/sign-up", sign_up_body("ama@example.com"))
+        .await;
+    browser.access = None;
+
+    let resumed = browser
+        .get(&app, "/api/auth/resume?next=%2Fama-studio%2Fusage")
+        .await;
+    assert_eq!(resumed.status(), 303, "{}", resumed.text());
+    assert_eq!(resumed.headers()["location"], "/ama-studio/usage");
+    assert!(browser.access.is_some(), "a fresh access cookie was set");
+    assert_eq!(browser.get(&app, "/api/me").await.status(), 200);
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn resume_without_a_session_sends_the_visitor_to_sign_in() {
+    let app = TestApp::boot_with_valkey().await;
+    let response = app
+        .get_as("/api/auth/resume?next=%2Fdashboard", &Req::browser())
+        .await;
+    assert_eq!(response.status(), 303);
+    assert_eq!(response.headers()["location"], "/sign-in?next=%2Fdashboard");
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn resume_never_redirects_off_site() {
+    let app = TestApp::boot_with_valkey().await;
+    for next in [
+        "%2F%2Fevil.example",
+        "https%3A%2F%2Fevil.example",
+        "%2F%5Cevil.example",
+    ] {
+        let response = app
+            .get_as(&format!("/api/auth/resume?next={next}"), &Req::browser())
+            .await;
+        assert_eq!(
+            response.headers()["location"],
+            "/sign-in?next=%2Fdashboard",
+            "{next}"
+        );
+    }
+}
