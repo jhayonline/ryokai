@@ -4143,6 +4143,7 @@ dependencies = [
  "loco-rs",
  "ryokai-migration",
  "sea-orm",
+ "sea-orm-migration",
  "serde",
  "serde_json",
  "serial_test",
