@@ -8,7 +8,7 @@ use ryokai_web_ui::backend::{
     models::enums::SessionRevocationReason,
     services::sessions::{self, Rotation, SessionContext},
 };
-use sea_orm::{ConnectionTrait, DbBackend, Statement, prelude::Uuid};
+use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait, prelude::Uuid};
 
 const USER: Uuid = Uuid::from_u128(0x5E55);
 
@@ -220,6 +220,59 @@ async fn unknown_expired_and_revoked_tokens_are_rejected() {
             .unwrap(),
         Rotation::Rejected
     ));
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn two_concurrent_refreshes_with_one_token_cannot_both_succeed() {
+    let (app, jwt) = boot().await;
+    let issued = sessions::create(app.app_db(), &jwt, USER, &context())
+        .await
+        .unwrap();
+
+    // Hold the token row from another transaction so both refreshes are guaranteed to
+    // be in flight at once. Without this, one may finish before the other starts and
+    // the test would pass even with no locking at all.
+    let blocker = app.owner().begin().await.unwrap();
+    blocker
+        .execute_unprepared("SELECT 1 FROM refresh_tokens FOR UPDATE")
+        .await
+        .unwrap();
+
+    let refresh = |token: String| {
+        let db = app.app_db().clone();
+        let jwt = JWT::new(&jwt_secret(&app));
+        tokio::spawn(async move { sessions::rotate(&db, &jwt, &token).await })
+    };
+    let left = refresh(issued.refresh_token.clone());
+    let right = refresh(issued.refresh_token.clone());
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
+        !left.is_finished() && !right.is_finished(),
+        "both refreshes should be waiting on the held row"
+    );
+    blocker.commit().await.unwrap();
+
+    let outcomes = [left.await.unwrap().unwrap(), right.await.unwrap().unwrap()];
+    let successes = outcomes
+        .iter()
+        .filter(|outcome| matches!(outcome, Rotation::Rotated(_)))
+        .count();
+    let reuses = outcomes
+        .iter()
+        .filter(|outcome| matches!(outcome, Rotation::ReuseDetected { .. }))
+        .count();
+    assert_eq!((successes, reuses), (1, 1), "{outcomes:?}");
+    assert_eq!(
+        scalar(
+            &app,
+            "SELECT count(*)::text FROM refresh_tokens WHERE consumed_at IS NULL"
+        )
+        .await
+        .as_deref(),
+        Some("1"),
+        "exactly one live token may descend from one presented token"
+    );
 }
 
 #[tokio::test]
