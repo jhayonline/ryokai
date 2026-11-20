@@ -12,7 +12,9 @@ use loco_rs::{
     task::Tasks,
 };
 
-use super::{controllers, leptos_host};
+use std::sync::Arc;
+
+use super::{controllers, integrations::rate_limit::RateLimiter, leptos_host};
 
 #[derive(Debug)]
 pub struct RyokaiApp;
@@ -56,6 +58,13 @@ impl Hooks for RyokaiApp {
             config,
         ))
         .await
+    }
+
+    async fn after_context(ctx: AppContext) -> Result<AppContext> {
+        ctx.shared_store.insert(Arc::new(RateLimiter::from_config(
+            ctx.config.queue.as_ref(),
+        )));
+        Ok(ctx)
     }
 
     fn routes(_ctx: &AppContext) -> AppRoutes {
