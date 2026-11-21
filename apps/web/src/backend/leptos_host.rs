@@ -41,9 +41,15 @@ pub fn router(ctx: &AppContext) -> AxumRouter<AppContext> {
         .expect("apps/web/Cargo.toml should contain valid Leptos configuration");
     let options = configuration.leptos_options;
 
+    // Pages get the application context too, so server functions that resources call
+    // during SSR can reach the database.
     let page_renderer = {
         let options = options.clone();
-        leptos_axum::render_app_to_stream(move || shell(options.clone()))
+        let ctx = ctx.clone();
+        leptos_axum::render_app_to_stream_with_context(
+            move || provide_context(ctx.clone()),
+            move || shell(options.clone()),
+        )
     };
 
     let mut router = AxumRouter::new()
