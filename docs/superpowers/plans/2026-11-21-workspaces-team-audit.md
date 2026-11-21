@@ -44,14 +44,14 @@
 - `workspaces::create_for(db, user_id, name) -> Result<NewWorkspace, Vec<FieldError>>`: a transaction around `create`, with the name validation sign-up uses.
 - `workspaces::rename(db, access: &WorkspaceAccess, actor: Uuid, name) -> Result<WorkspaceSummary, Refusal-like>`: requires `WorkspaceUpdate` and writes `workspace.updated` with `before`/`after` names. The slug is untouched.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - sign-up still creates exactly one workspace, owner membership, wallet and audit entry (the existing `accounts.rs` tests must stay green, unchanged);
   - `create_for` gives a second workspace with a distinct slug, and `list_for` returns both, oldest first;
   - rename as a maintainer changes the name, keeps the slug, and writes one `workspace.updated` entry with both names;
   - rename as an engineer is `Forbidden(WorkspaceUpdate)` and changes nothing;
   - rename of workspace B while scoped to A affects nothing (RLS, not only the service check).
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `refactor(web): share workspace creation between sign-up and the console`, then `feat(web): rename workspaces and create more of them`.
+- [x] **Step 2: Implement.**
+- [x] **Step 3: Commit** `refactor(web): share workspace creation between sign-up and the console`, then `feat(web): rename workspaces and create more of them`.
 
 ### Task 2: Members: list, role change, removal and the owner invariant
 

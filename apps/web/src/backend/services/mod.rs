@@ -16,3 +16,14 @@ pub struct RequestContext {
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,
 }
+
+/// Why a workspace action was not carried out. Expected outcomes, not failures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The actor's role does not hold the capability.
+    Forbidden(crate::backend::auth::rbac::Capability),
+    Invalid(Vec<accounts::FieldError>),
+    /// The workspace, or the thing in it, does not exist or is not visible to the
+    /// actor. The two are deliberately indistinguishable.
+    NotFound,
+}

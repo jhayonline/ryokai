@@ -5,8 +5,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::{
-    RequestContext,
-    accounts::execute,
+    Refused, RequestContext,
+    accounts::{FieldError, execute, name_complaint},
     audit::{self, AuditAction, AuditEntry},
     slug,
 };
@@ -195,4 +195,134 @@ async fn insert_workspace<C: ConnectionTrait>(
     Err(loco_rs::Error::string(
         "could not find an available workspace slug",
     ))
+}
+
+/// Creates another workspace owned by `user_id`.
+///
+/// # Errors
+///
+/// Returns an error for database failures. An invalid name is a refusal.
+pub async fn create_for(
+    db: &DatabaseConnection,
+    user_id: Uuid,
+    name: &str,
+    request: Option<RequestContext>,
+) -> loco_rs::Result<Result<NewWorkspace, Refused>> {
+    let name = match valid_name(name) {
+        Ok(name) => name,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    let tx = scope::begin(db, Scope::user(user_id)).await?;
+    let workspace = create(&tx, user_id, name, request).await?;
+    tx.commit().await?;
+    Ok(Ok(workspace))
+}
+
+/// Renames a workspace. The slug stays as it is: it appears in hostnames and in
+/// customers' own DNS records, so a rename must not silently move every URL the
+/// workspace owns.
+///
+/// The actor's role is read inside the same transaction as the update, so a role
+/// changed a moment ago is the one that counts.
+///
+/// # Errors
+///
+/// Returns an error for database failures. A refused rename writes nothing.
+pub async fn rename(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    name: &str,
+    request: Option<RequestContext>,
+) -> loco_rs::Result<Result<WorkspaceSummary, Refused>> {
+    let tx = scope::begin(db, Scope::workspace(workspace_id, actor)).await?;
+    let Some(role) = role_in(&tx, workspace_id, actor).await? else {
+        return Ok(Err(Refused::NotFound));
+    };
+    if let Err(forbidden) = rbac::require(role, Capability::WorkspaceUpdate) {
+        return Ok(Err(Refused::Forbidden(forbidden.0)));
+    }
+    let name = match valid_name(name) {
+        Ok(name) => name,
+        Err(refused) => return Ok(Err(refused)),
+    };
+
+    let Some(before) = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT name FROM workspaces WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+            [workspace_id.into()],
+        ))
+        .await?
+    else {
+        return Ok(Err(Refused::NotFound));
+    };
+    let before: String = before.try_get("", "name")?;
+    let row = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE workspaces SET name = $2 WHERE id = $1 RETURNING id, slug, name",
+            [workspace_id.into(), name.into()],
+        ))
+        .await?
+        .ok_or_else(|| loco_rs::Error::string("workspace update returned no row"))?;
+
+    audit::record(
+        &tx,
+        AuditEntry {
+            workspace_id,
+            actor_user_id: Some(actor),
+            action: AuditAction::WorkspaceUpdated,
+            subject_type: "Workspace",
+            subject_id: Some(workspace_id),
+            before: Some(json!({ "name": before })),
+            after: Some(json!({ "name": name })),
+            request,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(Ok(WorkspaceSummary {
+        id: row.try_get("", "id")?,
+        slug: row.try_get("", "slug")?,
+        name: row.try_get("", "name")?,
+        role,
+    }))
+}
+
+/// The actor's accepted role in a live workspace, read in the caller's transaction.
+/// `None` for a non-member, a pending invitation, or a deleted workspace.
+///
+/// # Errors
+///
+/// Returns the database error if the query fails.
+pub async fn role_in(
+    tx: &ScopedTx,
+    workspace_id: Uuid,
+    user_id: Uuid,
+) -> loco_rs::Result<Option<MemberRole>> {
+    let row = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT m.role FROM members m JOIN workspaces w ON w.id = m.workspace_id
+             WHERE m.workspace_id = $1 AND m.user_id = $2
+               AND m.accepted_at IS NOT NULL AND w.deleted_at IS NULL",
+            [workspace_id.into(), user_id.into()],
+        ))
+        .await?;
+    Ok(row.map(|row| row.try_get("", "role")).transpose()?)
+}
+
+fn valid_name(name: &str) -> Result<&str, Refused> {
+    match name_complaint(name, "a workspace name") {
+        Some(message) => Err(Refused::Invalid(vec![FieldError {
+            field: "name",
+            message,
+        }])),
+        None => Ok(name.trim()),
+    }
 }
