@@ -156,14 +156,14 @@ A redelivery is therefore a 204, not a 500 (the old bug that made GitHub redeliv
 
 ### Task 7: Local GitHub App and acceptance gate
 
-- [ ] **Step 1: Document local setup** in the README:
-  - registering a development GitHub App: Contents and Metadata read permissions; push and pull_request events; Setup URL `http://localhost:3001/dashboard/github/setup` with "Request user authorization during installation" on; Callback URL the same;
+- [x] **Step 1: Document local setup** in the README:
+  - registering a development GitHub App: Contents and Metadata read permissions; push and pull_request events; Callback URL `http://localhost:3001/dashboard/github/setup` with "Request user authorization during installation" on (GitHub then disables the separate Setup URL and returns to the Callback URL);
   - forwarding webhooks with `gh webhook forward` or smee.io;
   - the `GITHUB_*` variables in `.env.example`.
 - [ ] **Step 2: Manual smoke:** connect the development app to a test account, pick a public repository, create the project, and see a `queued` deployment in the database. Then push to the branch and see a `git_events` row; with `forge` running, a second deployment is queued from it.
-- [ ] **Step 3: Full suite and boundary checks** as in the previous plan's Task 8.
-- [ ] **Step 4: Docs.** README status, ROADMAP progress note under phase 3, tick this plan.
-- [ ] **Step 5: Commit** `docs: record projects and GitHub completion`.
+- [x] **Step 3: Full suite and boundary checks** as in the previous plan's Task 8.
+- [x] **Step 4: Docs.** README status, ROADMAP progress note under phase 3, tick this plan.
+- [x] **Step 5: Commit** `docs: record projects and GitHub completion`.
 
 ## Done when
 

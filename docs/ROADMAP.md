@@ -72,6 +72,8 @@ This milestone is worth the discipline it takes to stop there. It proves the har
 
 **Done when:** Next.js, Laravel, Django and a static site each build from a real repository and produce a digest-pinned Artifact. Laravel is the one to get working first — it is the inspiration for the product, it is common locally, and php-fpm plus nginx plus a queue worker plus a scheduler is the fiddliest of the four. If Laravel works, the others are easier.
 
+**Progress.** The GitHub App half is in the Rust web app ([plan](./superpowers/plans/2026-11-21-projects-github.md)). A workspace connects an installation that GitHub confirms the person can see, lists its repositories, creates a project with a production environment and a queued first deployment, and receives pushes and pull requests through a signed webhook into `git_events`, which `forge` matches to environments. Private repositories wait on `forge` minting installation tokens for its clone; until then it builds public ones.
+
 ---
 
 ## Phase 4 — The walking skeleton

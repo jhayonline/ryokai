@@ -45,9 +45,14 @@ under concurrent changes. Every change is in the workspace's audit log page, and
 the overview lists the workspace's real projects. All of it is available through
 the console pages and the JSON `/api/workspaces/**` API.
 
-This completes phase 1 of the [roadmap](./docs/ROADMAP.md). The remaining
-dashboard pages (deployments, project detail, usage and billing) still show
-fixtures; their data arrives with phases 4 to 7.
+This completes phase 1 of the [roadmap](./docs/ROADMAP.md).
+
+Repositories connect through a GitHub App. A workspace connects an installation
+(checked with GitHub, so nobody can attach someone else's), picks a repository, and
+gets a project with a production environment and a queued first deployment for the
+`forge` worker to build. Pushes and pull requests arrive through a signed webhook
+and are recorded for `forge`. The remaining dashboard pages (deployments, project
+detail, usage and billing) still show fixtures; their data comes next.
 
 ## Running locally
 
@@ -80,6 +85,50 @@ those ports. `MAIL_TRANSPORT=log` keeps development email local and prints its l
 to the terminal; without it the development mailer discards messages. Leave the
 signing secrets commented out locally: an empty value overrides the development
 default and the server fails to start.
+
+### Connecting GitHub locally
+
+Without GitHub settings the app runs and the New project page says GitHub is not set
+up. To connect real repositories, register a GitHub App of your own for development:
+
+1. On GitHub, open **Settings → Developer settings → GitHub Apps → New GitHub App**.
+2. Name it something unique, such as `ryokai-dev-<you>`. Homepage URL:
+   `http://localhost:3001`.
+3. **Callback URL:** `http://localhost:3001/dashboard/github/setup`, and tick
+   **Request user authorization (OAuth) during installation**. Ryokai uses that
+   authorization to confirm, with GitHub, that the person connecting an installation
+   can actually see it. GitHub then disables the separate Setup URL; that is expected.
+4. **Webhook:** active. GitHub cannot reach `localhost`, so create a channel at
+   <https://smee.io> and use its URL here. Set a **webhook secret** (any long random
+   string) and keep it.
+5. **Repository permissions:** Contents, read-only; Metadata, read-only; Pull
+   requests, read-only. **Subscribe to events:** Push, Pull request.
+6. **Where can this GitHub App be installed:** only on this account.
+7. Create the app. On its page, note the **App ID** and the **slug** (the last part
+   of `github.com/apps/<slug>`), **generate a client secret**, and **generate a
+   private key** (a `.pem` file downloads).
+
+Then set these in `.env` and load it again:
+
+```sh
+GITHUB_APP_ID="123456"
+GITHUB_APP_SLUG="ryokai-dev-you"
+GITHUB_APP_PRIVATE_KEY_PATH="/path/to/ryokai-dev-you.private-key.pem"
+GITHUB_WEBHOOK_SECRET="the secret from step 4"
+GITHUB_CLIENT_ID="Iv1..."
+GITHUB_CLIENT_SECRET="the secret from step 7"
+```
+
+Forward the webhooks to the dev server in another terminal:
+
+```sh
+npx smee-client --url https://smee.io/<your-channel> \
+  --target http://localhost:3001/api/webhooks/github
+```
+
+Pushes then appear in the `git_events` table. Turning them into builds is `forge`'s
+job; see `workers/forge/README.md`. Until `forge` mints installation tokens for
+cloning, it builds public repositories only.
 
 ## Checks
 
