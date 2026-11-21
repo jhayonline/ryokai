@@ -1,6 +1,7 @@
 use leptos::prelude::*;
 
-use super::shell::{ConsolePage, ConsoleSection, ConsoleShell, Status};
+use super::actions::{ProjectLine, load_projects};
+use super::shell::{ConsolePage, ConsoleSection, ConsoleShell, workspace_slug};
 
 #[component]
 pub fn DashboardPage() -> impl IntoView {
@@ -9,114 +10,61 @@ pub fn DashboardPage() -> impl IntoView {
 
 #[component]
 pub fn WorkspaceOverviewPage() -> impl IntoView {
+    let slug = workspace_slug();
+    let projects = Resource::new_blocking(move || slug.get(), load_projects);
+
     view! {
         <ConsoleShell active=ConsoleSection::Projects>
-            <div class="console__bar">
-                <h1 class="text-[1.0625rem] font-semibold">"Projects"</h1>
-                <span class="text-[0.875rem] text-ink-faint">"3 projects"</span>
-                <a href="/northstar/new" class="btn btn--solid ml-auto h-9">
-                    "Add new project"
-                </a>
-            </div>
-
-            <div class="console__body">
-                <div class="max-w-6xl">
-                    <div class="flex flex-wrap items-center gap-3">
-                        <label class="relative min-w-0 flex-1 sm:max-w-sm">
-                            <span class="sr-only">"Search projects"</span>
-                            <SearchGlyph/>
-                            <input
-                                type="search"
-                                placeholder="Search projects"
-                                class="control w-full pl-9"
-                            />
-                        </label>
-
-                        <div class="ml-auto flex items-center gap-1 rounded-lg border border-rule p-0.5">
-                            <button
-                                type="button"
-                                aria-pressed="true"
-                                title="List view"
-                                class="grid size-8 place-items-center rounded-md bg-paper-sunk text-ink transition-colors"
-                            >
-                                <span class="sr-only">"List view"</span>
-                                <svg
-                                    viewBox="0 0 16 16"
-                                    aria-hidden="true"
-                                    class="size-4"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="1.4"
-                                    stroke-linecap="round"
-                                    stroke-linejoin="round"
-                                >
-                                    <path d="M2 4h12M2 8h12M2 12h12"/>
-                                </svg>
-                            </button>
-                            <button
-                                type="button"
-                                aria-pressed="false"
-                                title="Grid view"
-                                class="grid size-8 place-items-center rounded-md text-ink-faint transition-colors hover:text-ink"
-                            >
-                                <span class="sr-only">"Grid view"</span>
-                                <svg
-                                    viewBox="0 0 16 16"
-                                    aria-hidden="true"
-                                    class="size-4"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="1.4"
-                                    stroke-linecap="round"
-                                    stroke-linejoin="round"
-                                >
-                                    <rect x="2" y="2" width="5" height="5" rx="1"/>
-                                    <rect x="9" y="2" width="5" height="5" rx="1"/>
-                                    <rect x="2" y="9" width="5" height="5" rx="1"/>
-                                    <rect x="9" y="9" width="5" height="5" rx="1"/>
-                                </svg>
-                            </button>
+            <Suspense>
+                {move || Suspend::new(async move {
+                    let projects = projects.await.ok().flatten().unwrap_or_default();
+                    let slug = slug.get_untracked();
+                    let count = match projects.len() {
+                        1 => "1 project".to_owned(),
+                        n => format!("{n} projects"),
+                    };
+                    let new_project = format!("/{slug}/new");
+                    view! {
+                        <div class="console__bar">
+                            <h1 class="text-[1.0625rem] font-semibold">"Projects"</h1>
+                            <span class="text-[0.875rem] text-ink-faint">{count}</span>
+                            <a href=new_project.clone() class="btn btn--solid ml-auto h-9">
+                                "Add new project"
+                            </a>
                         </div>
-                    </div>
 
-                    <div class="row-list mt-5">
-                        <ProjectRow
-                            name="Storefront"
-                            project="storefront"
-                            hostname="storefront.ryokai.app"
-                            message="Polish checkout summary"
-                            repository="northstar/storefront"
-                            branch="main"
-                            when="8 minutes ago"
-                            status="live"
-                            framework="nextjs"
-                        />
-                        <ProjectRow
-                            name="Payments API"
-                            project="payments-api"
-                            hostname="payments-api.ryokai.app"
-                            message="Add settlement reconciliation"
-                            repository="northstar/payments-api"
-                            branch="main"
-                            when="42 minutes ago"
-                            status="building"
-                            framework="node"
-                        />
-                        <ProjectRow
-                            name="Docs"
-                            project="docs"
-                            hostname="docs.ryokai.app"
-                            message="Refresh quickstart"
-                            repository="northstar/docs"
-                            branch="main"
-                            when="yesterday"
-                            status="sleeping"
-                            framework="astro"
-                        />
-                    </div>
-                </div>
-            </div>
+                        <div class="console__body">
+                            <div class="max-w-6xl">
+                                {if projects.is_empty() {
+                                    view! { <EmptyProjects href=new_project/> }.into_any()
+                                } else {
+                                    view! {
+                                        <div class="row-list">
+                                            {projects.into_iter().map(|project| view! {
+                                                <ProjectRow workspace=slug.clone() project/>
+                                            }).collect_view()}
+                                        </div>
+                                    }.into_any()
+                                }}
+                            </div>
+                        </div>
+                    }
+                })}
+            </Suspense>
         </ConsoleShell>
+    }
+}
+
+#[component]
+fn EmptyProjects(href: String) -> impl IntoView {
+    view! {
+        <div class="plate bg-paper p-8">
+            <h2 class="text-lg">"No projects yet"</h2>
+            <p class="mt-2 max-w-[56ch] text-base leading-relaxed text-ink-soft">
+                "A project is one repository. Connect it and every push builds, deploys, and gets its own address."
+            </p>
+            <a href=href class="btn btn--solid mt-6">"Add your first project"</a>
+        </div>
     }
 }
 
@@ -139,37 +87,23 @@ fn SearchGlyph() -> impl IntoView {
 }
 
 #[component]
-fn ProjectRow(
-    name: &'static str,
-    project: &'static str,
-    hostname: &'static str,
-    message: &'static str,
-    repository: &'static str,
-    branch: &'static str,
-    when: &'static str,
-    status: &'static str,
-    framework: &'static str,
-) -> impl IntoView {
-    let href = format!("/northstar/projects/{project}");
-    let glyph = name.chars().next().unwrap_or('P').to_string();
+fn ProjectRow(workspace: String, project: ProjectLine) -> impl IntoView {
+    let href = format!("/{workspace}/projects/{}", project.slug);
+    let glyph = project
+        .name
+        .chars()
+        .next()
+        .map(|first| first.to_uppercase().collect::<String>())
+        .unwrap_or_default();
 
     view! {
         <a href=href class="row">
             <span class="row__glyph" aria-hidden="true">{glyph}</span>
             <span class="min-w-0 flex-1">
-                <span class="block truncate text-[0.9375rem] font-semibold text-ink">{name}</span>
+                <span class="block truncate text-[0.9375rem] font-semibold text-ink">{project.name}</span>
                 <span class="mt-0.5 block truncate font-mono text-[0.8125rem] text-ink-soft">
-                    {hostname}
+                    {project.slug}
                 </span>
-            </span>
-            <span class="hidden min-w-0 flex-1 md:block">
-                <span class="block truncate text-[0.875rem] text-ink-soft">{message}</span>
-                <span class="mt-0.5 block truncate text-[0.8125rem] text-ink-faint">
-                    {repository}" · "{branch}" · "{when}
-                </span>
-            </span>
-            <span class="hidden shrink-0 sm:block">
-                <Status status=status framework=framework/>
             </span>
             <svg
                 viewBox="0 0 16 16"

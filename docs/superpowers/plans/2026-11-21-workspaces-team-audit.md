@@ -163,9 +163,9 @@ Errors: 404 for an unknown or invisible slug or member; 403 `{ code: "forbidden"
 - Switcher: the shell's workspace name becomes a `<details>` menu listing `list_for` with the current one marked, and a "New workspace" entry leading to a small form (`create_workspace`) that redirects to the new slug.
 - Overview: the project list comes from `projects::list`. Empty, it shows a new empty state (one sentence saying what a project is, and the existing "New project" link), built from the page's existing classes. The fixture rows are deleted.
 
-- [ ] **Step 1: Tests:** SSR audit page as maintainer lists the sign-up's `workspace.created` entry; as engineer the nav has no Audit link and the page shows the refusal; the switcher lists two workspaces after `create_workspace`; a fresh workspace's overview shows the empty state and no fixture project names.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): add the audit log page`, `feat(web): switch and create workspaces from the console`, `feat(web): show the workspace's real project list`.
+- [x] **Step 1: Tests:** SSR audit page as maintainer lists the sign-up's `workspace.created` entry; as engineer the nav has no Audit link and the page shows the refusal; the switcher lists two workspaces after `create_workspace`; a fresh workspace's overview shows the empty state and no fixture project names.
+- [x] **Step 2: Implement.**
+- [x] **Step 3: Commit** `feat(web): add the audit log page`, `feat(web): switch and create workspaces from the console`, `feat(web): show the workspace's real project list`.
 
 ### Task 8: Acceptance gate
 

@@ -1,0 +1,166 @@
+//! The console around the pages: the audit log page, the workspace switcher and the
+//! project list on the overview.
+
+mod support;
+
+use ryokai_web_ui::ui::auth::actions::FormState;
+use sea_orm::ConnectionTrait;
+use serde_json::json;
+use support::{Req, TestApp, TestResponse};
+
+const PASSWORD: &str = "a long enough passphrase";
+
+struct Person {
+    access: String,
+    slug: String,
+}
+
+impl Person {
+    async fn sign_up(app: &TestApp, email: &str, workspace: &str) -> Self {
+        let response = app
+            .post_json(
+                "/api/auth/sign-up",
+                json!({
+                    "name": email.split('@').next().unwrap(),
+                    "email": email,
+                    "workspaceName": workspace,
+                    "password": PASSWORD,
+                }),
+                &Req::browser().client_ip(email),
+            )
+            .await;
+        assert_eq!(response.status(), 201, "{}", response.text());
+        Self {
+            access: response.cookie_value("ryokai_access").unwrap(),
+            slug: response.json()["workspace"]["slug"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        }
+    }
+
+    fn req(&self) -> Req {
+        Req::browser().cookie("ryokai_access", &self.access)
+    }
+
+    async fn page(&self, app: &TestApp, path: &str) -> String {
+        let response = app.get_as(path, &self.req()).await;
+        assert_eq!(response.status(), 200, "{path}: {}", response.text());
+        response.text().to_owned()
+    }
+
+    async fn invite(&self, app: &TestApp, email: &str, role: &str) {
+        let response = app
+            .post_json(
+                &format!("/api/workspaces/{}/members", self.slug),
+                json!({ "email": email, "role": role }),
+                &self.req(),
+            )
+            .await;
+        assert_eq!(response.status(), 201, "{}", response.text());
+    }
+}
+
+fn location(response: &TestResponse) -> &str {
+    response.headers()["location"].to_str().unwrap()
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn an_owner_reads_the_audit_log_from_the_console() {
+    let app = TestApp::boot_with_valkey().await;
+    let ama = Person::sign_up(&app, "ama@example.com", "Ama Studio").await;
+    Person::sign_up(&app, "kojo@example.com", "Kojo Labs").await;
+    ama.invite(&app, "kojo@example.com", "engineer").await;
+
+    let team = ama.page(&app, &format!("/{}/team", ama.slug)).await;
+    assert!(
+        team.contains(&format!("href=\"/{}/audit\"", ama.slug)),
+        "{team}"
+    );
+
+    let log = ama.page(&app, &format!("/{}/audit", ama.slug)).await;
+    assert!(log.contains("workspace.created"), "{log}");
+    assert!(log.contains("member.invited"));
+    assert!(log.contains("email: kojo@example.com"), "{log}");
+    assert!(log.contains("ama (ama@example.com)"), "{log}");
+    assert!(!log.contains("Older entries"), "one page only");
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn an_engineer_has_no_audit_link_and_is_told_why_on_a_direct_visit() {
+    let app = TestApp::boot_with_valkey().await;
+    let ama = Person::sign_up(&app, "ama@example.com", "Ama Studio").await;
+    let kojo = Person::sign_up(&app, "kojo@example.com", "Kojo Labs").await;
+    ama.invite(&app, "kojo@example.com", "engineer").await;
+
+    let team = kojo.page(&app, &format!("/{}/team", ama.slug)).await;
+    assert!(!team.contains(&format!("/{}/audit", ama.slug)), "{team}");
+
+    let log = kojo.page(&app, &format!("/{}/audit", ama.slug)).await;
+    assert!(log.contains("for maintainers and owners"), "{log}");
+    assert!(log.contains("engineer"));
+    assert!(!log.contains("workspace.created"));
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn the_switcher_lists_workspaces_and_starts_new_ones() {
+    let app = TestApp::boot_with_valkey().await;
+    let ama = Person::sign_up(&app, "ama@example.com", "Ama Studio").await;
+
+    let created = app
+        .post_form(
+            "/_fn/create-workspace",
+            &[("name", "Side Project")],
+            &ama.req(),
+            true,
+        )
+        .await;
+    assert_eq!(created.status(), 302, "{}", created.text());
+    assert_eq!(location(&created), "/side-project");
+
+    let page = ama.page(&app, "/side-project").await;
+    assert!(page.contains("href=\"/ama-studio\""), "{page}");
+    assert!(page.contains("href=\"/side-project\""), "{page}");
+    assert!(page.contains("Ama Studio") && page.contains("Side Project"));
+    assert!(page.contains("New workspace"));
+
+    let empty = app
+        .post_form("/_fn/create-workspace", &[("name", " ")], &ama.req(), false)
+        .await;
+    let state: FormState = serde_json::from_str(empty.text()).unwrap();
+    assert!(state.problem("name").is_some(), "{state:?}");
+
+    let lonely = ama.page(&app, "/dashboard/no-workspace").await;
+    assert!(lonely.contains("Start a workspace"), "{lonely}");
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn the_overview_lists_real_projects_or_says_there_are_none() {
+    let app = TestApp::boot_with_valkey().await;
+    let ama = Person::sign_up(&app, "ama@example.com", "Ama Studio").await;
+
+    let page = ama.page(&app, &format!("/{}", ama.slug)).await;
+    assert!(page.contains("No projects yet"), "{page}");
+    assert!(page.contains("0 projects"));
+    assert!(page.contains(&format!("href=\"/{}/new\"", ama.slug)));
+    for fixture in ["Storefront", "Payments API", "northstar"] {
+        assert!(!page.contains(fixture), "fixture {fixture} must be gone");
+    }
+
+    app.owner()
+        .execute_unprepared(&format!(
+            "INSERT INTO projects (workspace_id, name, slug)
+             SELECT id, 'Storefront', 'storefront' FROM workspaces WHERE slug = '{}'",
+            ama.slug
+        ))
+        .await
+        .unwrap();
+    let page = ama.page(&app, &format!("/{}", ama.slug)).await;
+    assert!(page.contains("1 project<"), "{page}");
+    assert!(page.contains(&format!("href=\"/{}/projects/storefront\"", ama.slug)));
+    assert!(!page.contains("No projects yet"));
+}
