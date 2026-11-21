@@ -36,7 +36,9 @@ The monorepo, the schema and the parts of the product that have nothing to do wi
 
 **Done when:** a user can sign up, create a workspace, invite a member, and see an empty project list — with every action audit-logged and tenant isolation proven by a test that tries to read another workspace's rows.
 
-**Progress.** Auth is done: sign-up, sign-in, email verification, password reset, rotating refresh tokens with reuse detection and Valkey rate limits, with audit entries written in the changing transaction and RLS isolation proven by tests running as `ryokai_app` ([plan](./superpowers/plans/2026-11-20-identity-sessions-rls.md)). Workspace and team management, invitations and the audit log page remain.
+**Done.** Auth ([plan](./superpowers/plans/2026-11-20-identity-sessions-rls.md)) and workspaces, teams and the audit log ([plan](./superpowers/plans/2026-11-21-workspaces-team-audit.md)) are built, with every privileged action audited in the transaction that makes it and tenant isolation proven by tests running as `ryokai_app`.
+
+**What building it taught.** The rules that matter most here span rows, so no constraint can hold them: a workspace keeps an accepted owner, and nobody grants more than they hold. The first test of the owner rule passed with the protecting lock removed, because two short transactions simply ran one after the other. The test now holds the member rows itself until both changes are in flight, and it fails without the lock. A concurrency test that cannot fail is worth checking for before it is trusted.
 
 ---
 

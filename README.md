@@ -36,9 +36,18 @@ connects as the non-owner `ryokai_app` role, and every tenant read and write goe
 through a transaction-local row-level security scope, which the test suite proves
 by running as that role.
 
-Workspaces and teams come next: the workspace switcher, invitations, role changes,
-the audit log page and real dashboard data. Until then the dashboard pages show
-fixtures inside a shell that carries the real user and workspace.
+Workspaces and teams are real too. A user can create and switch between
+workspaces, rename one, invite people by email (an existing account joins at once;
+a new address gets a week-long link to set a password, and holds nothing until it
+is used), change roles, remove members or leave. Nobody can grant or remove
+authority above their own role, and a workspace never loses its last owner, even
+under concurrent changes. Every change is in the workspace's audit log page, and
+the overview lists the workspace's real projects. All of it is available through
+the console pages and the JSON `/api/workspaces/**` API.
+
+This completes phase 1 of the [roadmap](./docs/ROADMAP.md). The remaining
+dashboard pages (deployments, project detail, usage and billing) still show
+fixtures; their data arrives with phases 4 to 7.
 
 ## Running locally
 

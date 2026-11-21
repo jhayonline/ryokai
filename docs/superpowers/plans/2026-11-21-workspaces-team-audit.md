@@ -169,10 +169,10 @@ Errors: 404 for an unknown or invisible slug or member; 403 `{ code: "forbidden"
 
 ### Task 8: Acceptance gate
 
-- [ ] **Step 1: Run the full suite** (same commands as the identity plan's Task 13, with `DOCKER_HOST` pointed at Colima).
-- [ ] **Step 2: Check the boundaries:** no `DatabaseConnection` queried directly outside `db/`; every new mutation path has a refused-case test that asserts no audit entry was written; the hydrate `cargo tree` is still free of server crates.
-- [ ] **Step 3: Update the docs.** ROADMAP phase 1 gets marked done, with a one-paragraph note of anything the build taught. README "Current status": workspaces and team are real; the remaining dashboard fixtures (deployments, usage, billing) belong to phases 4–7. Tick this plan's boxes.
-- [ ] **Step 4: Commit** `docs: record phase 1 completion`.
+- [x] **Step 1: Run the full suite** (same commands as the identity plan's Task 13, with `DOCKER_HOST` pointed at Colima).
+- [x] **Step 2: Check the boundaries:** no `DatabaseConnection` queried directly outside `db/`; every new mutation path has a refused-case test that asserts no audit entry was written; the hydrate `cargo tree` is still free of server crates.
+- [x] **Step 3: Update the docs.** ROADMAP phase 1 gets marked done, with a one-paragraph note of anything the build taught. README "Current status": workspaces and team are real; the remaining dashboard fixtures (deployments, usage, billing) belong to phases 4–7. Tick this plan's boxes.
+- [x] **Step 4: Commit** `docs: record phase 1 completion`.
 
 ## Done when
 
