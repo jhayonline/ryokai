@@ -6,6 +6,7 @@ use super::actions::{
 };
 use super::field::{Field, Submit};
 use super::shell::AuthShell;
+use crate::ui::console::actions::CreateWorkspace;
 
 /// The state a form shows for its last submission.
 fn state_of(result: Option<Result<FormState, ServerFnError>>) -> FormState {
@@ -258,6 +259,8 @@ pub fn AcceptInvitationPage() -> impl IntoView {
 #[component]
 pub fn NoWorkspacePage() -> impl IntoView {
     let action = ServerAction::<SignOut>::new();
+    let create = ServerAction::<CreateWorkspace>::new();
+    let create_state = Signal::derive(move || state_of(create.value().get()));
     let viewer = Resource::new_blocking(|| (), |()| current_viewer(None));
 
     view! {
@@ -277,6 +280,19 @@ pub fn NoWorkspacePage() -> impl IntoView {
                     }
                 })}
             </Suspense>
+            <ActionForm action=create attr:class="rx-auth__form" attr:novalidate=true>
+                <Field
+                    label="Workspace name"
+                    name="name"
+                    hint="Your team or company. You can rename it later."
+                    problem=Signal::derive(move || {
+                        let state = create_state.get();
+                        state.problem("name").or_else(|| state.problem(""))
+                    })
+                    required=true
+                />
+                <Submit label="Start a workspace" pending=create.pending()/>
+            </ActionForm>
             <ActionForm action=action attr:class="mt-7">
                 <button
                     type="submit"

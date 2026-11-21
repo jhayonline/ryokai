@@ -1,7 +1,8 @@
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 
-use crate::ui::auth::actions::{SignOut, Viewer, current_viewer};
+use super::actions::CreateWorkspace;
+use crate::ui::auth::actions::{SignOut, Viewer, WorkspaceLink, current_viewer};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleSection {
@@ -10,6 +11,7 @@ pub enum ConsoleSection {
     Usage,
     Billing,
     Team,
+    Audit,
     Settings,
 }
 
@@ -71,14 +73,16 @@ fn ConsoleSide(
         .as_ref()
         .map(|viewer| viewer.email.clone())
         .unwrap_or_default();
-    let workspace = viewer.and_then(|viewer| viewer.workspace);
-    let (name, role) = workspace
-        .map(|workspace| (workspace.name, workspace.role))
+    let joined = viewer
+        .as_ref()
+        .map(|viewer| viewer.workspaces.clone())
         .unwrap_or_default();
-    let glyph = name
-        .chars()
-        .next()
-        .map(|first| first.to_uppercase().collect::<String>())
+    let workspace = viewer.and_then(|viewer| viewer.workspace);
+    let show_audit = workspace
+        .as_ref()
+        .is_some_and(|workspace| workspace.can("audit.read"));
+    let (name, role, current) = workspace
+        .map(|workspace| (workspace.name, workspace.role, workspace.slug))
         .unwrap_or_default();
 
     view! {
@@ -88,18 +92,10 @@ fn ConsoleSide(
             </a>
 
             <div class="min-w-0 flex-1 lg:flex-none">
-                <div class="switcher switcher--static">
-                    <span class="switcher__glyph" aria-hidden="true">{glyph}</span>
-                    <span class="min-w-0 flex-1 text-left">
-                        <span class="block truncate text-[0.9375rem] font-semibold text-ink">
-                            {name}
-                        </span>
-                        <span class="block text-[0.75rem] text-ink-faint">{role}</span>
-                    </span>
-                </div>
+                <WorkspaceSwitcher name role current joined/>
             </div>
 
-            <WorkspaceNav active=active/>
+            <WorkspaceNav active=active show_audit=show_audit/>
 
             <div class="ml-auto lg:ml-0 lg:mt-auto lg:w-full lg:border-t lg:border-rule lg:pt-3">
                 <p
@@ -122,23 +118,108 @@ fn ConsoleSide(
     }
 }
 
-const SECTIONS: [(ConsoleSection, &str, &str); 6] = [
+const SECTIONS: [(ConsoleSection, &str, &str); 7] = [
     (ConsoleSection::Projects, "", "Projects"),
     (ConsoleSection::Deployments, "/deployments", "Deployments"),
     (ConsoleSection::Usage, "/usage", "Usage"),
     (ConsoleSection::Billing, "/billing", "Billing"),
     (ConsoleSection::Team, "/team", "Team"),
+    (ConsoleSection::Audit, "/audit", "Audit log"),
     (ConsoleSection::Settings, "/settings", "Settings"),
 ];
 
+/// The workspace's name and the viewer's role; opens a menu of every workspace they
+/// belong to, and a form to start another.
+///
+/// A `<details>` element rather than a scripted menu, so it opens before the page's
+/// script has loaded, and without it.
 #[component]
-pub fn WorkspaceNav(active: ConsoleSection) -> impl IntoView {
+fn WorkspaceSwitcher(
+    name: String,
+    role: String,
+    current: String,
+    joined: Vec<WorkspaceLink>,
+) -> impl IntoView {
+    let create = ServerAction::<CreateWorkspace>::new();
+    let problem = move || {
+        create
+            .value()
+            .get()
+            .and_then(Result::ok)
+            .and_then(|state| state.problem("name").or_else(|| state.problem("")))
+    };
+    let glyph = name
+        .chars()
+        .next()
+        .map(|first| first.to_uppercase().collect::<String>())
+        .unwrap_or_default();
+
+    view! {
+        <details class="relative">
+            <summary class="switcher cursor-pointer list-none">
+                <span class="switcher__glyph" aria-hidden="true">{glyph}</span>
+                <span class="min-w-0 flex-1 text-left">
+                    <span class="block truncate text-[0.9375rem] font-semibold text-ink">
+                        {name}
+                    </span>
+                    <span class="block text-[0.75rem] text-ink-faint">{role}</span>
+                </span>
+                <span class="sr-only">"Switch workspace"</span>
+            </summary>
+            <div class="switcher__menu">
+                <nav aria-label="Your workspaces">
+                    {joined
+                        .into_iter()
+                        .map(|workspace| {
+                            let here = workspace.slug == current;
+                            view! {
+                                <a
+                                    href=format!("/{}", workspace.slug)
+                                    class="switcher__option"
+                                    aria-current=here.then_some("page")
+                                >
+                                    <span class="min-w-0 flex-1 truncate">{workspace.name}</span>
+                                    {here.then(|| view! {
+                                        <span class="text-[0.75rem] text-ink-faint">"current"</span>
+                                    })}
+                                </a>
+                            }
+                        })
+                        .collect_view()}
+                </nav>
+                <ActionForm action=create attr:novalidate=true attr:class="mt-1 border-t border-rule p-1.5 pt-2.5">
+                    <label for="new-workspace-name" class="block text-[0.8125rem] text-ink-soft">
+                        "New workspace"
+                    </label>
+                    <div class="mt-1.5 flex gap-2">
+                        <input
+                            id="new-workspace-name"
+                            name="name"
+                            placeholder="Name"
+                            class="control h-8 min-w-0 flex-1 text-[0.875rem]"
+                        />
+                        <button type="submit" class="btn btn--solid h-8 px-3 text-[0.875rem]">
+                            "Create"
+                        </button>
+                    </div>
+                    {move || problem().map(|message| view! {
+                        <p class="mt-1.5 text-[0.8125rem] text-fail" role="alert">{message}</p>
+                    })}
+                </ActionForm>
+            </div>
+        </details>
+    }
+}
+
+#[component]
+pub fn WorkspaceNav(active: ConsoleSection, #[prop(optional)] show_audit: bool) -> impl IntoView {
     let slug = workspace_slug();
 
     view! {
         <nav class="side-nav" aria-label="Workspace">
             {SECTIONS
                 .into_iter()
+                .filter(move |(section, _, _)| show_audit || *section != ConsoleSection::Audit)
                 .map(|(section, path, label)| view! {
                     <NavItem
                         href=Signal::derive(move || format!("/{}{path}", slug.get()))
@@ -224,6 +305,12 @@ fn NavGlyph(glyph: ConsoleSection) -> impl IntoView {
                         <path d="M12.1 10.5c1 .5 1.8 1.6 2.1 3.1"/>
                     </g>
                 }.into_any(),
+                ConsoleSection::Audit => view! {
+                    <g>
+                        <rect x="2.6" y="1.8" width="10.8" height="12.4" rx="1.4"/>
+                        <path d="M5.2 5.4h5.6M5.2 8h5.6M5.2 10.6h3.4"/>
+                    </g>
+                }.into_any(),
                 ConsoleSection::Settings => view! {
                     <g>
                         <circle cx="8" cy="8" r="2.1"/>
@@ -243,7 +330,9 @@ pub fn WorkspaceTabs(active: ConsoleSection) -> impl IntoView {
         <nav class="flex gap-6" aria-label="Workspace pages">
             {SECTIONS
                 .into_iter()
-                .filter(|(section, _, _)| *section != ConsoleSection::Billing)
+                .filter(|(section, _, _)| {
+                    !matches!(section, ConsoleSection::Billing | ConsoleSection::Audit)
+                })
                 .map(|(section, path, label)| view! {
                     <Tab
                         href=Signal::derive(move || format!("/{}{path}", slug.get()))
