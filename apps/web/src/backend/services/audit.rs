@@ -30,10 +30,12 @@ pub enum AuditAction {
     PasswordReset,
     EmailVerified,
     SessionRevoked,
+    GithubConnected,
+    ProjectConnected,
 }
 
 impl AuditAction {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::WorkspaceCreated,
         Self::WorkspaceUpdated,
         Self::MemberInvited,
@@ -43,6 +45,8 @@ impl AuditAction {
         Self::PasswordReset,
         Self::EmailVerified,
         Self::SessionRevoked,
+        Self::GithubConnected,
+        Self::ProjectConnected,
     ];
 
     #[must_use]
@@ -57,6 +61,8 @@ impl AuditAction {
             Self::PasswordReset => "password.reset",
             Self::EmailVerified => "email.verified",
             Self::SessionRevoked => "session.revoked",
+            Self::GithubConnected => "github.connected",
+            Self::ProjectConnected => "project.connected",
         }
     }
 }

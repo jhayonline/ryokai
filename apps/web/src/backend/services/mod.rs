@@ -3,6 +3,7 @@
 
 pub mod accounts;
 pub mod audit;
+pub mod github;
 pub mod memberships;
 pub mod projects;
 pub mod sessions;
@@ -36,7 +37,26 @@ pub enum Refused {
     LastOwner,
     /// The invited person already has a membership here, accepted or pending.
     AlreadyMember,
+    /// Something about GitHub stood in the way.
+    Github(GithubProblem),
     /// The workspace, or the thing in it, does not exist or is not visible to the
     /// actor. The two are deliberately indistinguishable.
     NotFound,
+}
+
+/// Why a GitHub step was refused, in terms a person can act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GithubProblem {
+    /// This deployment of Ryokai has no GitHub App configured.
+    NotConfigured,
+    /// GitHub could not be reached or answered with an error.
+    Unavailable,
+    /// The installation link was not issued for this workspace, was altered, or has
+    /// expired.
+    BadState,
+    /// GitHub refused the authorization code: used already, expired or forged.
+    CodeRejected,
+    /// GitHub says the signed-in GitHub user cannot see that installation, or the
+    /// installation cannot see that repository.
+    NotVisible,
 }

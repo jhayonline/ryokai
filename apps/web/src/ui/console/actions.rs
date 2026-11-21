@@ -436,6 +436,27 @@ mod server {
             .join(", ")
     }
 
+    /// What a GitHub refusal means for the person looking at the page.
+    pub(super) fn github_message(problem: crate::backend::services::GithubProblem) -> &'static str {
+        use crate::backend::services::GithubProblem;
+
+        match problem {
+            GithubProblem::NotConfigured => {
+                "GitHub is not set up for this Ryokai yet, so repositories cannot be connected."
+            }
+            GithubProblem::Unavailable => "GitHub could not be reached. Try again in a moment.",
+            GithubProblem::BadState => {
+                "That installation link was not issued for this workspace, or it has expired. Start again from the New project page."
+            }
+            GithubProblem::CodeRejected => {
+                "GitHub did not accept that sign-in. Start again from the New project page."
+            }
+            GithubProblem::NotVisible => {
+                "Your GitHub account cannot see that installation or repository, so it was not connected."
+            }
+        }
+    }
+
     pub(super) fn gone() -> FormState {
         FormState::form_problem("That is no longer here. Reload the page.")
     }
@@ -491,6 +512,7 @@ mod server {
                 "A workspace must keep at least one owner. Make someone else an owner first.",
             ),
             Refused::NotFound => gone(),
+            Refused::Github(problem) => FormState::form_problem(github_message(problem)),
         }
     }
 }

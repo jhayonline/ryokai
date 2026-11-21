@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::backend::{
     flows::{Refusal, WorkspaceRefusal},
     integrations::rate_limit::Decision,
-    services::{Refused, accounts::FieldError},
+    services::{GithubProblem, Refused, accounts::FieldError},
 };
 
 pub type Result<T> = std::result::Result<T, ApiError>;
@@ -133,6 +133,18 @@ impl From<Refused> for ApiError {
             Refused::AlreadyMember => Self::new(StatusCode::CONFLICT, "already_member"),
             Refused::NotFound => Self::new(StatusCode::NOT_FOUND, "not_found"),
             Refused::Invalid(fields) => Self::invalid(fields),
+            Refused::Github(problem) => {
+                let (status, code) = match problem {
+                    GithubProblem::NotConfigured => {
+                        (StatusCode::SERVICE_UNAVAILABLE, "github_not_configured")
+                    }
+                    GithubProblem::Unavailable => (StatusCode::BAD_GATEWAY, "github_unavailable"),
+                    GithubProblem::BadState => (StatusCode::FORBIDDEN, "github_bad_state"),
+                    GithubProblem::CodeRejected => (StatusCode::FORBIDDEN, "github_code_rejected"),
+                    GithubProblem::NotVisible => (StatusCode::FORBIDDEN, "github_not_visible"),
+                };
+                Self::new(status, code)
+            }
         }
     }
 }

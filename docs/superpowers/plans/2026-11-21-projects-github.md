@@ -77,15 +77,15 @@
   - writes `github.connected`.
 - `github::installations(db, workspace_id, actor)` requires `project.view` and lists live installations.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - a valid setup records the installation with GitHub's account name, even when the browser sent another;
   - an installation the user cannot see on GitHub is refused and writes nothing;
   - a state for another workspace, a tampered state and an expired state are each refused;
   - a repeated callback for the same installation is idempotent, with one row and one more audit entry;
   - an engineer can connect; an observer cannot;
   - another workspace never sees the installation.
-- [ ] **Step 2: Implement.** GitHub calls happen before the transaction opens.
-- [ ] **Step 3: Commit** `feat(web): connect a workspace to GitHub`.
+- [x] **Step 2: Implement.** GitHub calls happen before the transaction opens.
+- [x] **Step 3: Commit** `feat(web): connect a workspace to GitHub`.
 
 ### Task 4: Listing repositories and creating a project
 
