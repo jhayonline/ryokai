@@ -71,6 +71,7 @@ impl Hooks for RyokaiApp {
         AppRoutes::with_default_routes()
             .add_route(controllers::health::routes())
             .add_route(controllers::auth::routes())
+            .add_route(controllers::workspaces::routes())
     }
 
     async fn after_routes(router: axum::Router, ctx: &AppContext) -> Result<axum::Router> {

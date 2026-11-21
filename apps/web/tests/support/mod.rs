@@ -298,6 +298,14 @@ impl TestApp {
         respond(req.apply(self.server.post(path)).json(&body).await)
     }
 
+    pub async fn patch_json(&self, path: &str, body: serde_json::Value, req: &Req) -> TestResponse {
+        respond(req.apply(self.server.patch(path)).json(&body).await)
+    }
+
+    pub async fn delete_as(&self, path: &str, req: &Req) -> TestResponse {
+        respond(req.apply(self.server.delete(path)).await)
+    }
+
     /// Posts a form as a browser does. `html` sets `Accept: text/html`, which is what
     /// a plain form submission sends when the page's script has not loaded.
     pub async fn post_form(

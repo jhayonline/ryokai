@@ -10,7 +10,7 @@ use crate::backend::{
     integrations::rate_limit::{Decision, Policy},
     mailers::team::{self as team_mail, TeamMail, TeamMailKind},
     models::enums::MemberRole,
-    services::{Refused, RequestContext, memberships},
+    services::{Refused, RequestContext, memberships, workspaces},
 };
 
 /// Why a workspace flow did not complete.
@@ -86,4 +86,104 @@ pub async fn invite_member(
         tracing::error!(%error, "could not send team mail");
     }
     Ok(Ok(sent))
+}
+
+/// Applies the general mutation limit for one user. It fails open: losing Valkey
+/// must not stop a team from managing itself.
+async fn mutation_allowed(ctx: &AppContext, actor: Uuid) -> Result<(), WorkspaceRefusal> {
+    match limit(ctx, Policy::Mutation, &actor.to_string()).await {
+        Err(Refusal::RateLimited(decision)) => Err(WorkspaceRefusal::RateLimited(decision)),
+        _ => Ok(()),
+    }
+}
+
+fn refused<T>(outcome: Result<T, Refused>) -> Result<T, WorkspaceRefusal> {
+    outcome.map_err(WorkspaceRefusal::Refused)
+}
+
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+pub async fn create_workspace(
+    ctx: &AppContext,
+    actor: &CurrentUser,
+    name: &str,
+    request: RequestContext,
+) -> loco_rs::Result<Result<workspaces::NewWorkspace, WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    Ok(refused(
+        workspaces::create_for(&ctx.db, actor.user_id, name, Some(request)).await?,
+    ))
+}
+
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+pub async fn rename_workspace(
+    ctx: &AppContext,
+    workspace_id: Uuid,
+    actor: &CurrentUser,
+    name: &str,
+    request: RequestContext,
+) -> loco_rs::Result<Result<workspaces::WorkspaceSummary, WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    Ok(refused(
+        workspaces::rename(&ctx.db, workspace_id, actor.user_id, name, Some(request)).await?,
+    ))
+}
+
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+pub async fn change_member_role(
+    ctx: &AppContext,
+    workspace_id: Uuid,
+    actor: &CurrentUser,
+    member_id: Uuid,
+    role: MemberRole,
+    request: RequestContext,
+) -> loco_rs::Result<Result<(), WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    Ok(refused(
+        memberships::change_role(
+            &ctx.db,
+            workspace_id,
+            actor.user_id,
+            member_id,
+            role,
+            Some(request),
+        )
+        .await?,
+    ))
+}
+
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+pub async fn remove_member(
+    ctx: &AppContext,
+    workspace_id: Uuid,
+    actor: &CurrentUser,
+    member_id: Uuid,
+    request: RequestContext,
+) -> loco_rs::Result<Result<memberships::Removed, WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    Ok(refused(
+        memberships::remove(
+            &ctx.db,
+            workspace_id,
+            actor.user_id,
+            member_id,
+            Some(request),
+        )
+        .await?,
+    ))
 }

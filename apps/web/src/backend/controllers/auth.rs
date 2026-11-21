@@ -7,7 +7,7 @@
 use axum::{
     Json,
     extract::{Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
 use axum_extra::extract::cookie::CookieJar;
@@ -22,10 +22,10 @@ use crate::backend::{
         redirect::{encode, safe_next},
     },
     flows::{self, Refusal, SignUpForm, Started, UserView},
-    services::{accounts::FieldError, sessions::IssuedTokens, workspaces},
+    services::{sessions::IssuedTokens, workspaces},
 };
 
-type Result<T> = std::result::Result<T, ApiError>;
+use super::error::{ApiError, Result};
 
 pub fn routes() -> Routes {
     Routes::new()
@@ -281,85 +281,4 @@ fn with_session(ctx: &AppContext, jar: CookieJar, tokens: &IssuedTokens) -> Cook
 
 fn accepted() -> Response {
     (StatusCode::ACCEPTED, Json(json!({ "status": "accepted" }))).into_response()
-}
-
-// --- errors ------------------------------------------------------------------
-
-/// An API failure with a stable machine-readable code.
-pub struct ApiError {
-    status: StatusCode,
-    body: Value,
-    retry_after: Option<u64>,
-    cookies: Option<CookieJar>,
-}
-
-impl ApiError {
-    fn new(status: StatusCode, code: &'static str) -> Self {
-        Self {
-            status,
-            body: json!({ "error": code }),
-            retry_after: None,
-            cookies: None,
-        }
-    }
-
-    fn invalid(fields: Vec<FieldError>) -> Self {
-        let fields: Vec<Value> = fields
-            .into_iter()
-            .map(|error| json!({ "field": error.field, "message": error.message }))
-            .collect();
-        Self {
-            status: StatusCode::UNPROCESSABLE_ENTITY,
-            body: json!({ "error": "invalid", "fields": fields }),
-            retry_after: None,
-            cookies: None,
-        }
-    }
-
-    fn with_cookies(mut self, jar: CookieJar) -> Self {
-        self.cookies = Some(jar);
-        self
-    }
-}
-
-impl From<Refusal> for ApiError {
-    fn from(refusal: Refusal) -> Self {
-        match refusal {
-            Refusal::RateLimited(decision) => Self {
-                status: StatusCode::TOO_MANY_REQUESTS,
-                body: json!({ "error": "rate_limited", "retryAfter": decision.retry_after_seconds }),
-                retry_after: Some(decision.retry_after_seconds),
-                cookies: None,
-            },
-            Refusal::Invalid(fields) => Self::invalid(fields),
-            Refusal::EmailTaken => Self::new(StatusCode::CONFLICT, "email_taken"),
-            Refusal::InvalidCredentials => {
-                Self::new(StatusCode::UNAUTHORIZED, "invalid_credentials")
-            }
-            Refusal::InvalidToken => Self::new(StatusCode::BAD_REQUEST, "invalid_token"),
-            Refusal::SessionEnded => Self::new(StatusCode::UNAUTHORIZED, "session_ended"),
-        }
-    }
-}
-
-impl From<loco_rs::Error> for ApiError {
-    fn from(error: loco_rs::Error) -> Self {
-        tracing::error!(%error, "auth request failed");
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal")
-    }
-}
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let mut response = match self.cookies {
-            Some(jar) => (self.status, jar, Json(self.body)).into_response(),
-            None => (self.status, Json(self.body)).into_response(),
-        };
-        if let Some(seconds) = self.retry_after
-            && let Ok(value) = HeaderValue::from_str(&seconds.to_string())
-        {
-            response.headers_mut().insert(header::RETRY_AFTER, value);
-        }
-        response
-    }
 }

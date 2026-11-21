@@ -134,9 +134,9 @@
 
 Errors: 404 for an unknown or invisible slug or member; 403 `{ code: "forbidden", capability }` or with a message for the rank rules; 409 for `last_owner` and `already_member`; 422 for invalid fields; 429 with `Retry-After`.
 
-- [ ] **Step 1: Failing tests,** one per route for the success path and for each error code above, plus: a cross-origin `PATCH` is refused; a removed member's next `GET` is 404.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `refactor(web): split flows by area`, then `feat(web): add the workspace and team API`.
+- [x] **Step 1: Failing tests,** one per route for the success path and for each error code above, plus: a cross-origin `PATCH` is refused; a removed member's next `GET` is 404.
+- [x] **Step 2: Implement.**
+- [x] **Step 3: Commit** `refactor(web): split flows by area`, then `feat(web): add the workspace and team API`.
 
 ### Task 6: Settings and Team pages on real data
 
