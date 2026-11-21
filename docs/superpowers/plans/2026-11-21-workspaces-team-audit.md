@@ -149,7 +149,8 @@ Errors: 404 for an unknown or invisible slug or member; 403 `{ code: "forbidden"
 
 - [x] **Step 1: Tests** in `auth_pages.rs` style: an SSR `GET /:ws/team` as owner contains every member's email and the invite form; as an observer it contains no `<select>` and no invite form; a form `POST` of `invite_member` then `GET` shows the new pending row; leaving as the sole owner shows the last-owner message inline.
 - [x] **Step 2: Implement.**
-- [ ] **Step 3: Manual smoke:** invite a second address, open the link from the dev log in a private window, set a password, and land in the workspace as that role.
+- [x] **Step 3: Manual smoke:** invite a second address, open the link from the dev log in a private window, set a password, and land in the workspace as that role.
+  - Outcome: found that the first password never saved (reset only updated an existing credentials row; an invited account has none). Fixed in `7a84a25`, after which the invitee signed in as engineer with the expected controls hidden.
 - [x] **Step 4: Commit** `feat(web): run settings and team from real data`.
 
 ### Task 7: Audit log page, workspace switcher and the real project list
