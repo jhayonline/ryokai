@@ -302,7 +302,7 @@
   - an open-redirect attempt (`next=//evil.example`) lands on `/dashboard`;
   - the hydrate build still contains no server crates;
   - existing hero and Leptos tests stay green.
-- [ ] **Step 2: Manual smoke** with `cargo leptos watch -p ryokai-web-ui`:
+- [x] **Step 2: Manual smoke** with `cargo leptos watch -p ryokai-web-ui`:
   - sign up, open the verification link from the terminal log, sign out, sign in;
   - forgot the password, open the reset link, confirm the other browser session is now signed out.
 - [x] **Step 3: Commit** `feat(web): connect auth pages to real sessions`.
