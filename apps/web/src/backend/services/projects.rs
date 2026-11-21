@@ -1,17 +1,24 @@
-//! Projects as the console lists them.
-//!
-//! Read-only for now. Creating a project needs the GitHub App (phase 3); what is here
-//! is what the empty project list on a new workspace needs.
+//! Projects: listing them, and creating one from a GitHub repository.
 
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DbBackend, Statement,
     prelude::{DateTimeWithTimeZone, Uuid},
 };
 
-use super::{Refused, workspaces::role_in};
+use serde_json::json;
+
+use super::{
+    GithubProblem, Refused, RequestContext,
+    accounts::FieldError,
+    audit::{self, AuditAction, AuditEntry},
+    github::live_installation,
+    slug,
+    workspaces::role_in,
+};
 use crate::backend::{
     auth::rbac::{self, Capability},
     db::{Scope, scope},
+    integrations::github::{Github, GithubError},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,4 +69,266 @@ pub async fn list(
         })
         .collect::<loco_rs::Result<_>>()?;
     Ok(Ok(projects))
+}
+
+/// What a person chose on the New project page.
+#[derive(Clone, Debug)]
+pub struct ConnectInput {
+    pub installation_id: String,
+    pub repository_id: String,
+    /// Empty means the repository's default branch.
+    pub branch: String,
+    /// Where the app lives inside the repository. Empty means the root.
+    pub root_directory: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectedProject {
+    pub project_id: Uuid,
+    pub project_slug: String,
+    pub environment_id: Uuid,
+    pub deployment_id: Uuid,
+}
+
+const BRANCH_MAX: usize = 200;
+const ROOT_MAX: usize = 200;
+
+/// Creates a project from a repository: the project, its git source, its production
+/// environment and its first deployment, which `forge` then claims and builds.
+///
+/// Nothing in the request is trusted about the repository. It is looked up through
+/// the installation, which must belong to this workspace, and its name and default
+/// branch come from GitHub. All four rows are written in one transaction: a project
+/// without an environment cannot be used, and a half-connected repository is the kind
+/// of state someone has to be talked through deleting.
+///
+/// # Errors
+///
+/// Returns an error for database failures. Refusals write nothing.
+pub async fn connect(
+    db: &DatabaseConnection,
+    github: &Github,
+    workspace_id: Uuid,
+    actor: Uuid,
+    input: ConnectInput,
+    region: &str,
+    request: Option<RequestContext>,
+) -> loco_rs::Result<Result<ConnectedProject, Refused>> {
+    if !github.is_configured() {
+        return Ok(Err(Refused::Github(GithubProblem::NotConfigured)));
+    }
+    let root_directory = match clean_root(&input.root_directory) {
+        Ok(root) => root,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    if let Err(refused) = may_create(db, workspace_id, actor).await? {
+        return Ok(Err(refused));
+    }
+    if !live_installation(db, workspace_id, actor, &input.installation_id).await? {
+        return Ok(Err(Refused::Github(GithubProblem::NotVisible)));
+    }
+
+    // GitHub first, outside any transaction.
+    let repository = match github
+        .repository(&input.installation_id, &input.repository_id)
+        .await
+    {
+        Ok(repository) => repository,
+        Err(error) => return Ok(Err(github_refusal(error))),
+    };
+    let branch = match input.branch.trim() {
+        "" => repository.default_branch.clone(),
+        chosen if chosen.len() > BRANCH_MAX => {
+            return Ok(Err(field("branch", "That branch name is too long.")));
+        }
+        chosen => chosen.to_owned(),
+    };
+    let head = match github
+        .head_commit(&input.installation_id, &repository.full_name, &branch)
+        .await
+    {
+        Ok(commit) => Some(commit),
+        Err(GithubError::NotFound) => {
+            return Ok(Err(field(
+                "branch",
+                "That branch does not exist in the repository.",
+            )));
+        }
+        // The build resolves the branch itself when it clones, so a slow GitHub here
+        // should not stop the project being created.
+        Err(_) => None,
+    };
+    let name = repository
+        .full_name
+        .rsplit('/')
+        .next()
+        .unwrap_or(&repository.full_name)
+        .to_owned();
+
+    let tx = scope::begin(db, Scope::workspace(workspace_id, actor)).await?;
+    let Some(role) = role_in(&tx, workspace_id, actor).await? else {
+        return Ok(Err(Refused::NotFound));
+    };
+    if let Err(forbidden) = rbac::require(role, Capability::ProjectCreate) {
+        return Ok(Err(Refused::Forbidden(forbidden.0)));
+    }
+
+    let project_id = Uuid::new_v4();
+    let mut project_slug = None;
+    for candidate in slug::project_candidates(&name) {
+        let inserted = tx
+            .conn()
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "INSERT INTO projects (id, workspace_id, name, slug) VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (workspace_id, slug) WHERE deleted_at IS NULL DO NOTHING
+                 RETURNING slug",
+                [
+                    project_id.into(),
+                    workspace_id.into(),
+                    name.clone().into(),
+                    candidate.into(),
+                ],
+            ))
+            .await?;
+        if let Some(row) = inserted {
+            project_slug = Some(row.try_get::<String>("", "slug")?);
+            break;
+        }
+    }
+    let Some(project_slug) = project_slug else {
+        return Err(loco_rs::Error::string(
+            "could not find an available project slug",
+        ));
+    };
+
+    tx.conn()
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO git_sources
+                 (project_id, workspace_id, provider, installation_id, repository_id,
+                  repository_full_name, default_branch)
+             VALUES ($1, $2, 'github', $3, $4, $5, $6)",
+            [
+                project_id.into(),
+                workspace_id.into(),
+                input.installation_id.clone().into(),
+                repository.id.clone().into(),
+                repository.full_name.clone().into(),
+                repository.default_branch.clone().into(),
+            ],
+        ))
+        .await?;
+    let environment_id: Uuid = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO environments
+                 (project_id, workspace_id, name, kind, branch, root_directory, region)
+             VALUES ($1, $2, 'production', 'production', $3, $4, $5)
+             RETURNING id",
+            [
+                project_id.into(),
+                workspace_id.into(),
+                branch.clone().into(),
+                root_directory.clone().into(),
+                region.into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| loco_rs::Error::string("environment insert returned no row"))?
+        .try_get("", "id")?;
+    let (commit, message) = head.map_or_else(
+        || (String::new(), String::new()),
+        |commit| (commit.sha, commit.message),
+    );
+    let deployment_id: Uuid = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO deployments
+                 (workspace_id, environment_id, trigger, source_branch, source_commit,
+                  source_message, root_directory)
+             VALUES ($1, $2, 'manual', $3, $4, $5, $6)
+             RETURNING id",
+            [
+                workspace_id.into(),
+                environment_id.into(),
+                branch.clone().into(),
+                commit.into(),
+                message.into(),
+                root_directory.into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| loco_rs::Error::string("deployment insert returned no row"))?
+        .try_get("", "id")?;
+
+    audit::record(
+        &tx,
+        AuditEntry {
+            workspace_id,
+            actor_user_id: Some(actor),
+            action: AuditAction::ProjectConnected,
+            subject_type: "Project",
+            subject_id: Some(project_id),
+            before: None,
+            after: Some(json!({ "repository": repository.full_name, "branch": branch })),
+            request,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(Ok(ConnectedProject {
+        project_id,
+        project_slug,
+        environment_id,
+        deployment_id,
+    }))
+}
+
+async fn may_create(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+) -> loco_rs::Result<Result<(), Refused>> {
+    let tx = scope::begin(db, Scope::workspace(workspace_id, actor)).await?;
+    let role = role_in(&tx, workspace_id, actor).await?;
+    tx.commit().await?;
+    Ok(match role {
+        None => Err(Refused::NotFound),
+        Some(role) => rbac::require(role, Capability::ProjectCreate)
+            .map_err(|forbidden| Refused::Forbidden(forbidden.0)),
+    })
+}
+
+fn github_refusal(error: GithubError) -> Refused {
+    Refused::Github(error.into())
+}
+
+fn field(name: &'static str, message: &str) -> Refused {
+    Refused::Invalid(vec![FieldError {
+        field: name,
+        message: message.to_owned(),
+    }])
+}
+
+/// `apps/web` from ` /apps/web/ `. A path that climbs out of the repository, or
+/// that is not a plain relative path, is refused rather than repaired.
+fn clean_root(input: &str) -> Result<String, Refused> {
+    let trimmed = input.trim().trim_matches('/');
+    let fine = trimmed.len() <= ROOT_MAX
+        && !trimmed.contains('\\')
+        && trimmed.split('/').all(|segment| {
+            trimmed.is_empty() || !(segment.is_empty() || segment == "." || segment == "..")
+        });
+    if fine {
+        Ok(trimmed.to_owned())
+    } else {
+        Err(field(
+            "root_directory",
+            "Use a folder inside the repository, like apps/web, or leave it empty.",
+        ))
+    }
 }

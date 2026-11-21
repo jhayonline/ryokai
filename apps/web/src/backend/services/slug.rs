@@ -103,10 +103,21 @@ pub fn slugify(input: &str) -> String {
 /// get `docs-7f3a`.
 #[must_use]
 pub fn candidates(input: &str) -> Vec<String> {
+    offered(input, true)
+}
+
+/// As [`candidates`], without the reserved list. A project slug never stands alone
+/// at the start of a path, so a repository called `docs` can keep its name.
+#[must_use]
+pub fn project_candidates(input: &str) -> Vec<String> {
+    offered(input, false)
+}
+
+fn offered(input: &str, avoid_reserved: bool) -> Vec<String> {
     let base = slugify(input);
     let stem = trim_to(&base, MAX_LENGTH - SUFFIX_LENGTH - 1);
     let mut offered = Vec::with_capacity(ATTEMPTS);
-    if !is_reserved(&base) {
+    if !(avoid_reserved && is_reserved(&base)) {
         offered.push(base);
     }
     for _ in 1..ATTEMPTS {

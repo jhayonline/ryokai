@@ -307,3 +307,112 @@ pub async fn installations(
         .collect::<loco_rs::Result<_>>()?;
     Ok(Ok(installations))
 }
+
+/// A repository the workspace can build, and the installation that can read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepositoryView {
+    pub installation_id: String,
+    pub id: String,
+    pub full_name: String,
+    pub default_branch: String,
+    pub private: bool,
+    pub pushed_at: Option<String>,
+}
+
+/// Every repository the workspace's live installations can see.
+///
+/// An installation GitHub no longer knows is marked removed and skipped, so an app
+/// uninstalled on github.com stops appearing here without needing its webhook.
+///
+/// # Errors
+///
+/// Returns the database error if a query fails.
+pub async fn repositories(
+    db: &DatabaseConnection,
+    github: &Github,
+    workspace_id: Uuid,
+    actor: Uuid,
+) -> loco_rs::Result<Result<Vec<RepositoryView>, Refused>> {
+    if !github.is_configured() {
+        return Ok(Err(Refused::Github(GithubProblem::NotConfigured)));
+    }
+    if let Err(refused) = allowed(db, workspace_id, actor).await? {
+        return Ok(Err(refused));
+    }
+    let installations = match installations(db, workspace_id, actor).await? {
+        Ok(installations) => installations,
+        Err(refused) => return Ok(Err(refused)),
+    };
+
+    let mut found = Vec::new();
+    for installation in installations.into_iter().filter(|i| !i.suspended) {
+        match github.repositories(&installation.installation_id).await {
+            Ok(repositories) => {
+                found.extend(repositories.into_iter().map(|repository| RepositoryView {
+                    installation_id: installation.installation_id.clone(),
+                    id: repository.id,
+                    full_name: repository.full_name,
+                    default_branch: repository.default_branch,
+                    private: repository.private,
+                    pushed_at: repository.pushed_at,
+                }));
+            }
+            Err(GithubError::InstallationMissing) => {
+                mark_removed(db, workspace_id, actor, &installation.installation_id).await?;
+            }
+            Err(error) => return Ok(Err(refused(error))),
+        }
+    }
+    found.sort_by(|a, b| {
+        b.pushed_at
+            .cmp(&a.pushed_at)
+            .then(a.full_name.cmp(&b.full_name))
+    });
+    Ok(Ok(found))
+}
+
+/// The installation, if it belongs to this workspace and can be used.
+///
+/// # Errors
+///
+/// Returns the database error if the query fails.
+pub async fn live_installation(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    installation_id: &str,
+) -> loco_rs::Result<bool> {
+    let tx = scope::begin(db, Scope::workspace(workspace_id, actor)).await?;
+    let row = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT 1 AS live FROM github_installations
+             WHERE workspace_id = $1 AND installation_id = $2
+               AND removed_at IS NULL AND suspended_at IS NULL",
+            [workspace_id.into(), installation_id.into()],
+        ))
+        .await?;
+    tx.commit().await?;
+    Ok(row.is_some())
+}
+
+async fn mark_removed(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    installation_id: &str,
+) -> loco_rs::Result<()> {
+    let tx = scope::begin(db, Scope::workspace(workspace_id, actor)).await?;
+    tx.conn()
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE github_installations SET removed_at = now()
+             WHERE workspace_id = $1 AND installation_id = $2 AND removed_at IS NULL",
+            [workspace_id.into(), installation_id.into()],
+        ))
+        .await?;
+    tx.commit().await?;
+    tracing::info!(%workspace_id, installation_id, "GitHub no longer knows an installation");
+    Ok(())
+}

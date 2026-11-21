@@ -100,15 +100,16 @@
   - in one transaction, inserts the project (slug from the repository name, with the same candidate fallback as workspaces), the git source, the production environment and the first queued deployment, and writes `project.connected`.
 - `Refused` gains `Github(GithubProblem)` for "not configured", "GitHub unavailable" and "that repository is not in this workspace's installations".
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - a connect creates exactly one row in each of the four tables, with the deployment `queued`, trigger `manual` and the head commit;
   - a second connect of the same repository name gets a suffixed slug;
   - a repository id that is not in the installation is refused, and so is an installation of another workspace;
   - nothing is written when GitHub fails mid-way;
   - observers cannot connect;
   - the project appears in `projects::list`.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): create a project from a repository`.
+- [x] **Step 2: Implement.**
+  - Outcome: project slugs use `slug::project_candidates`, which skips the workspace reserved-word list. A reserved word only matters for a slug that starts a URL path, so a repository called `docs` keeps its name.
+- [x] **Step 3: Commit** `feat(web): create a project from a repository`.
 
 ### Task 5: The webhook
 
