@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod audit;
 pub mod memberships;
+pub mod projects;
 pub mod sessions;
 pub mod slug;
 pub mod verification;

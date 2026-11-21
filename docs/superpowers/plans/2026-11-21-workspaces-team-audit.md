@@ -114,9 +114,9 @@
 - `projects::list(db, access) -> Vec<ProjectSummary { id, name, slug, created_at }>`: requires `ProjectView` and excludes soft-deleted rows. Environment and status columns come in phase 4.
 - Add `projects` to the `entity_schema.rs` drift test.
 
-- [ ] **Step 1: Failing tests:** an engineer is refused the audit log and a maintainer gets it; pages are newest first and `next` walks to the end without repeats or gaps across equal `created_at` values; workspace B's entries never appear in A; the project list is empty for a new workspace and excludes deleted projects.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): read the audit log and project list`.
+- [x] **Step 1: Failing tests:** an engineer is refused the audit log and a maintainer gets it; pages are newest first and `next` walks to the end without repeats or gaps across equal `created_at` values; workspace B's entries never appear in A; the project list is empty for a new workspace and excludes deleted projects.
+- [x] **Step 2: Implement.**
+- [x] **Step 3: Commit** `feat(web): read the audit log and project list`.
 
 ### Task 5: Workspace flows and the JSON API
 

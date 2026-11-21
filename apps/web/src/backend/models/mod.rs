@@ -9,6 +9,7 @@ pub mod email_verification_tokens;
 pub mod enums;
 pub mod members;
 pub mod password_reset_tokens;
+pub mod projects;
 pub mod refresh_tokens;
 pub mod sessions;
 pub mod user_credentials;

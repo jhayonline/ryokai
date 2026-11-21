@@ -6,8 +6,8 @@ mod support;
 use std::collections::BTreeMap;
 
 use ryokai_web_ui::backend::models::{
-    audit_log_entries, email_verification_tokens, members, password_reset_tokens, refresh_tokens,
-    sessions, user_credentials, users, wallets, workspaces,
+    audit_log_entries, email_verification_tokens, members, password_reset_tokens, projects,
+    refresh_tokens, sessions, user_credentials, users, wallets, workspaces,
 };
 use sea_orm::{
     ColumnTrait, ColumnType, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
@@ -94,4 +94,5 @@ async fn identity_and_tenancy_entities_match_the_migrated_schema() {
     assert_matches::<refresh_tokens::Entity>(db).await;
     assert_matches::<email_verification_tokens::Entity>(db).await;
     assert_matches::<password_reset_tokens::Entity>(db).await;
+    assert_matches::<projects::Entity>(db).await;
 }
