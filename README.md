@@ -63,6 +63,10 @@ export DATABASE_URL_OWNER=postgres://ryokai:ryokai@127.0.0.1:55432/ryokai
 cargo run -p ryokai-migration -- up
 cargo run -p ryokai-migration -- status
 
+# The server reads its settings from the environment, not from .env, so load it
+# into the shell first
+set -a; source .env; set +a
+
 # Loco's normal server command
 cargo loco start
 
@@ -73,7 +77,9 @@ cargo leptos watch -p ryokai-web-ui
 The local compose stack exposes PostgreSQL on `55432` and Valkey on `56379` so it
 does not collide with default system services. The values in `.env.example` match
 those ports. `MAIL_TRANSPORT=log` keeps development email local and prints its links
-to the terminal.
+to the terminal; without it the development mailer discards messages. Leave the
+signing secrets commented out locally: an empty value overrides the development
+default and the server fails to start.
 
 ## Checks
 
