@@ -12,13 +12,13 @@ use crate::ui::{
     },
     console::{
         AuditPage, BillingPage, DashboardPage, DeploymentDetailPage, DeploymentsPage,
-        NewProjectPage, ProjectDetailPage, SettingsPage, TeamPage, UsagePage,
+        GithubSetupPage, NewProjectPage, ProjectDetailPage, SettingsPage, TeamPage, UsagePage,
         WorkspaceOverviewPage,
     },
     landing::LandingPage,
 };
 
-pub const UI_ROUTES: [&str; 19] = [
+pub const UI_ROUTES: [&str; 20] = [
     "/",
     "/sign-in",
     "/sign-up",
@@ -28,6 +28,7 @@ pub const UI_ROUTES: [&str; 19] = [
     "/accept-invitation",
     "/dashboard",
     "/dashboard/no-workspace",
+    "/dashboard/github/setup",
     "/:workspace",
     "/:workspace/new",
     "/:workspace/deployments",
@@ -63,6 +64,7 @@ pub fn App() -> AnyView {
                 <Route path=path!("/accept-invitation") view=AcceptInvitationPage/>
                 <Route path=path!("/dashboard") view=DashboardPage/>
                 <Route path=path!("/dashboard/no-workspace") view=NoWorkspacePage/>
+                <Route path=path!("/dashboard/github/setup") view=GithubSetupPage/>
                 <Route path=path!("/:workspace/new") view=NewProjectPage/>
                 <Route path=path!("/:workspace/deployments") view=DeploymentsPage/>
                 <Route

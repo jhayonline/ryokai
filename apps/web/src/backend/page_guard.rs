@@ -35,7 +35,8 @@ enum Page<'a> {
     Public,
     SignedOutOnly,
     Dashboard,
-    NoWorkspace,
+    /// Any signed-in person, whatever workspaces they have.
+    SignedIn,
     Workspace(&'a str),
 }
 
@@ -48,7 +49,9 @@ fn classify(path: &str) -> Page<'_> {
     }
     match path {
         "/dashboard" => Page::Dashboard,
-        "/dashboard/no-workspace" => Page::NoWorkspace,
+        // GitHub's Setup URL. Under /dashboard because a top-level /github would be
+        // read as a workspace slug.
+        "/dashboard/no-workspace" | "/dashboard/github/setup" => Page::SignedIn,
         _ => {
             let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
             if first.is_empty() || slug::is_reserved(first) {
@@ -113,7 +116,7 @@ async fn decide(ctx: &AppContext, visit: &Visit) -> loco_rs::Result<Option<Strin
     };
 
     Ok(match page {
-        Page::Public | Page::NoWorkspace => None,
+        Page::Public | Page::SignedIn => None,
         Page::SignedOutOnly => Some(safe_next(visit.next.as_deref())),
         Page::Dashboard => Some(
             workspaces::list_for(&ctx.db, user.user_id)
@@ -182,7 +185,8 @@ mod tests {
         assert_eq!(classify("/"), Page::Public);
         assert_eq!(classify("/sign-in"), Page::SignedOutOnly);
         assert_eq!(classify("/dashboard"), Page::Dashboard);
-        assert_eq!(classify("/dashboard/no-workspace"), Page::NoWorkspace);
+        assert_eq!(classify("/dashboard/no-workspace"), Page::SignedIn);
+        assert_eq!(classify("/dashboard/github/setup"), Page::SignedIn);
         assert_eq!(classify("/ama-studio"), Page::Workspace("ama-studio"));
         assert_eq!(classify("/ama-studio/usage"), Page::Workspace("ama-studio"));
         assert_eq!(classify("/pkg/app.js"), Page::Public);

@@ -81,6 +81,9 @@ pub struct Req {
     pub forwarded_for: Option<String>,
     /// The page a browser says the request came from, as a plain form post sends it.
     pub referer: Option<String>,
+    /// Sends `Accept: text/html`, as a browser navigating to a page does. Leptos only
+    /// turns a redirect into a real 302 for such a request.
+    pub html: bool,
 }
 
 impl Req {
@@ -99,6 +102,11 @@ impl Req {
 
     pub fn origin(mut self, origin: &str) -> Self {
         self.origin = Some(origin.to_owned());
+        self
+    }
+
+    pub fn html(mut self) -> Self {
+        self.html = true;
         self
     }
 
@@ -125,6 +133,12 @@ impl Req {
             request = request.add_header(
                 HeaderName::from_static("origin"),
                 HeaderValue::from_str(origin).unwrap(),
+            );
+        }
+        if self.html {
+            request = request.add_header(
+                HeaderName::from_static("accept"),
+                HeaderValue::from_static("text/html"),
             );
         }
         if let Some(referer) = &self.referer {

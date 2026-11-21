@@ -345,6 +345,204 @@ pub async fn create_workspace(name: String) -> Result<FormState, ServerFnError> 
     )
 }
 
+/// The New project page's data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewProjectView {
+    /// The viewer's role can create projects. Without it the page explains rather
+    /// than offering buttons the server would refuse.
+    pub can_create: bool,
+    pub github: GithubState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GithubState {
+    /// No GitHub App is configured for this Ryokai.
+    NotConfigured,
+    /// Nothing is connected yet.
+    Disconnected { install_url: Option<String> },
+    /// GitHub could not be reached just now.
+    Unavailable,
+    Ready {
+        repositories: Vec<RepositoryLine>,
+        /// Repositories before the filter was applied, so "no match" and "none at
+        /// all" read differently.
+        total: usize,
+        install_url: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryLine {
+    pub installation_id: String,
+    pub id: String,
+    pub full_name: String,
+    pub default_branch: String,
+    pub private: bool,
+}
+
+#[server(prefix = "/_fn", endpoint = "load-new-project")]
+pub async fn load_new_project(
+    workspace: String,
+    filter: Option<String>,
+) -> Result<Option<NewProjectView>, ServerFnError> {
+    use crate::backend::{
+        auth::rbac::Capability,
+        flows,
+        integrations::github::Github,
+        services::{GithubProblem, Refused, github},
+    };
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let can_create = access.can(Capability::ProjectCreate);
+    let client = Github::from_context(&ctx);
+    if !client.is_configured() {
+        return Ok(Some(NewProjectView {
+            can_create,
+            github: GithubState::NotConfigured,
+        }));
+    }
+    let secret = flows::github_state_secret(&ctx)?;
+    let install_url =
+        github::install_url(&client, &secret, access.workspace.id, chrono::Utc::now()).ok();
+    if !can_create {
+        return Ok(Some(NewProjectView {
+            can_create,
+            github: GithubState::Disconnected { install_url: None },
+        }));
+    }
+    let connected = github::installations(&ctx.db, access.workspace.id, user.user_id)
+        .await?
+        .unwrap_or_default();
+    if connected.is_empty() {
+        return Ok(Some(NewProjectView {
+            can_create,
+            github: GithubState::Disconnected { install_url },
+        }));
+    }
+    let github_state =
+        match github::repositories(&ctx.db, &client, access.workspace.id, user.user_id).await? {
+            Ok(found) => {
+                let total = found.len();
+                let needle = filter.unwrap_or_default().trim().to_lowercase();
+                let repositories = found
+                    .into_iter()
+                    .filter(|repository| {
+                        needle.is_empty() || repository.full_name.to_lowercase().contains(&needle)
+                    })
+                    .map(|repository| RepositoryLine {
+                        installation_id: repository.installation_id,
+                        id: repository.id,
+                        full_name: repository.full_name,
+                        default_branch: repository.default_branch,
+                        private: repository.private,
+                    })
+                    .collect();
+                GithubState::Ready {
+                    repositories,
+                    total,
+                    install_url,
+                }
+            }
+            Err(Refused::Github(GithubProblem::NotConfigured)) => GithubState::NotConfigured,
+            Err(_) => GithubState::Unavailable,
+        };
+    Ok(Some(NewProjectView {
+        can_create,
+        github: github_state,
+    }))
+}
+
+/// Creates a project from a repository and opens the overview, where it now appears.
+#[server(prefix = "/_fn", endpoint = "connect-repository")]
+pub async fn connect_repository(
+    workspace: String,
+    installation_id: String,
+    repository_id: String,
+    branch: Option<String>,
+    root_directory: Option<String>,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::{flows, services::projects::ConnectInput};
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let input = ConnectInput {
+        installation_id,
+        repository_id,
+        branch: branch.unwrap_or_default(),
+        root_directory: root_directory.unwrap_or_default(),
+    };
+    Ok(
+        match flows::connect_project(&ctx, access.workspace.id, &user, input, request).await? {
+            Ok(_) => {
+                leptos_axum::redirect(&format!("/{}", access.workspace.slug));
+                FormState::default()
+            }
+            Err(refusal) => server::refused(refusal),
+        },
+    )
+}
+
+/// What GitHub's return to Ryokai came to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SetupOutcome {
+    /// Connected: carry on at this path.
+    Connected(String),
+    /// Not connected, and why, in words.
+    Problem(String),
+}
+
+/// GitHub's Setup URL lands here with the installation id, the one-time code and the
+/// state. It runs once, during the page's server render.
+#[server(prefix = "/_fn", endpoint = "complete-github-setup")]
+pub async fn complete_github_setup(
+    installation_id: Option<String>,
+    code: Option<String>,
+    state: Option<String>,
+    setup_action: Option<String>,
+) -> Result<SetupOutcome, ServerFnError> {
+    use crate::backend::{auth::extract::CurrentUser, flows, services::github::Setup};
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let parts = expect_context::<axum::http::request::Parts>();
+    let Some(user) = CurrentUser::resolve(&ctx, &parts.headers).await? else {
+        return Ok(SetupOutcome::Problem(
+            "Sign in, then start again from the New project page.".to_owned(),
+        ));
+    };
+    if setup_action.as_deref() == Some("request") {
+        return Ok(SetupOutcome::Problem(
+            "GitHub sent your request to the organization's owners. Once one of them approves it, start again from the New project page."
+                .to_owned(),
+        ));
+    }
+    let (Some(installation_id), Some(code), Some(state)) = (installation_id, code, state) else {
+        return Ok(SetupOutcome::Problem(
+            "GitHub did not send back everything needed to finish connecting. Start again from the New project page."
+                .to_owned(),
+        ));
+    };
+    let setup = Setup {
+        installation_id,
+        code,
+        state,
+    };
+    Ok(
+        match flows::complete_github_setup(&ctx, &user, &setup, request).await? {
+            Ok(connected) => SetupOutcome::Connected(format!("/{}/new", connected.workspace_slug)),
+            Err(refusal) => {
+                SetupOutcome::Problem(server::refused(refusal).problem("").unwrap_or_else(|| {
+                    "That did not work. Start again from the New project page.".to_owned()
+                }))
+            }
+        },
+    )
+}
+
 #[cfg(feature = "ssr")]
 mod server {
     use leptos::prelude::*;

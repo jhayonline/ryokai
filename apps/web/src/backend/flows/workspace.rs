@@ -7,10 +7,13 @@ use sea_orm::prelude::Uuid;
 use super::auth::{Refusal, limit};
 use crate::backend::{
     auth::extract::CurrentUser,
+    integrations::github::Github,
     integrations::rate_limit::{Decision, Policy},
     mailers::team::{self as team_mail, TeamMail, TeamMailKind},
     models::enums::MemberRole,
-    services::{Refused, RequestContext, memberships, workspaces},
+    services::{
+        Refused, RequestContext, github as github_service, memberships, projects, workspaces,
+    },
 };
 
 /// Why a workspace flow did not complete.
@@ -182,6 +185,89 @@ pub async fn remove_member(
             workspace_id,
             actor.user_id,
             member_id,
+            Some(request),
+        )
+        .await?,
+    ))
+}
+
+/// The key the GitHub installation `state` is derived from: the token signing key,
+/// so there is no extra secret to manage.
+///
+/// # Errors
+///
+/// Returns an error when `auth.jwt` is missing, which boot already requires.
+pub fn github_state_secret(ctx: &AppContext) -> loco_rs::Result<Vec<u8>> {
+    ctx.config
+        .auth
+        .as_ref()
+        .and_then(|auth| auth.jwt.as_ref())
+        .map(|jwt| jwt.secret.as_bytes().to_vec())
+        .ok_or_else(|| loco_rs::Error::string("auth.jwt is not configured"))
+}
+
+/// The region new environments are created in. Set at creation and never changed.
+#[must_use]
+pub fn region() -> String {
+    std::env::var("RYOKAI_REGION")
+        .ok()
+        .filter(|region| !region.trim().is_empty())
+        .unwrap_or_else(|| "accra-1".to_owned())
+}
+
+/// Finishes a GitHub installation, from the redirect GitHub sends back.
+///
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+pub async fn complete_github_setup(
+    ctx: &AppContext,
+    actor: &CurrentUser,
+    setup: &github_service::Setup,
+    request: RequestContext,
+) -> loco_rs::Result<Result<github_service::Connected, WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    let github = Github::from_context(ctx);
+    let secret = github_state_secret(ctx)?;
+    Ok(refused(
+        github_service::connect(
+            &ctx.db,
+            &github,
+            &secret,
+            actor.user_id,
+            setup,
+            Some(request),
+        )
+        .await?,
+    ))
+}
+
+/// Creates a project from a repository the workspace's GitHub can see.
+///
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+pub async fn connect_project(
+    ctx: &AppContext,
+    workspace_id: Uuid,
+    actor: &CurrentUser,
+    input: projects::ConnectInput,
+    request: RequestContext,
+) -> loco_rs::Result<Result<projects::ConnectedProject, WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    let github = Github::from_context(ctx);
+    Ok(refused(
+        projects::connect(
+            &ctx.db,
+            &github,
+            workspace_id,
+            actor.user_id,
+            input,
+            &region(),
             Some(request),
         )
         .await?,

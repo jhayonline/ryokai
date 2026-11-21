@@ -44,7 +44,10 @@ pub fn routes() -> Routes {
             patch(change_role).delete(remove),
         )
         .add("/api/workspaces/{slug}/audit-log", get(audit_log))
-        .add("/api/workspaces/{slug}/projects", get(list_projects))
+        .add(
+            "/api/workspaces/{slug}/projects",
+            get(list_projects).post(super::github::create_project),
+        )
 }
 
 // --- requests ----------------------------------------------------------------
@@ -286,7 +289,11 @@ async fn list_projects(
 // --- helpers -----------------------------------------------------------------
 
 /// The caller's access to the workspace at `slug`, or a 404.
-async fn resolve(ctx: &AppContext, user: &CurrentUser, slug: &str) -> Result<WorkspaceAccess> {
+pub(super) async fn resolve(
+    ctx: &AppContext,
+    user: &CurrentUser,
+    slug: &str,
+) -> Result<WorkspaceAccess> {
     workspaces::access(&ctx.db, user.user_id, slug)
         .await?
         .ok_or_else(|| Refused::NotFound.into())

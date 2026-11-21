@@ -118,7 +118,7 @@ fn hero_replays_the_route_reveal_every_five_seconds() {
 
 #[test]
 fn leptos_surface_declares_every_next_route() {
-    assert_eq!(UI_ROUTES.len(), 19);
+    assert_eq!(UI_ROUTES.len(), 20);
     for route in [
         "/",
         "/sign-in",
@@ -129,6 +129,7 @@ fn leptos_surface_declares_every_next_route() {
         "/accept-invitation",
         "/dashboard",
         "/dashboard/no-workspace",
+        "/dashboard/github/setup",
         "/:workspace",
         "/:workspace/new",
         "/:workspace/deployments",

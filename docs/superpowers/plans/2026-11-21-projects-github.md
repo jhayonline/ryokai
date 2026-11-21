@@ -143,20 +143,21 @@ A redelivery is therefore a 204, not a 500 (the old bug that made GitHub redeliv
 
 **Pages:**
 - **New project** (`/:workspace/new`): no installation means a "Connect GitHub" button linking to the install URL. Otherwise, a real repository list (name, private or public, default branch) and a form with branch and root directory that creates the project and goes to the overview, where it now appears. GitHub being unavailable or not configured each gets a sentence, not an error page. The cost lines stay as they are; pricing is a later step.
-- **Setup callback** (`/github/setup`, the GitHub App's Setup URL): signed in, it runs `github::connect` during SSR and redirects to `/<workspace>/new`. A refusal is shown in plain words.
+- **Setup callback** (`/dashboard/github/setup`, the GitHub App's Setup URL): signed in, it runs `github::connect` during SSR and redirects to `/<workspace>/new`. A refusal is shown in plain words.
 
-- [ ] **Step 1: Tests** in `console_pages.rs` style, with the fake GitHub:
+- [x] **Step 1: Tests** in `console_pages.rs` style, with the fake GitHub:
   - the New project page shows "Connect GitHub" before an installation and the repositories after;
   - posting the form creates the project and the overview lists it;
   - the setup page with a forged state shows the refusal and records nothing;
   - the API routes return the same data and the same error codes as the earlier API.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): connect GitHub and create projects from the console`.
+- [x] **Step 2: Implement.**
+  - Outcome: the setup page lives at `/dashboard/github/setup`, not `/github/setup`. The page guard reads a first path segment as a workspace slug, and `github` is not reserved. The repository filter is a plain GET form (`?q=`), so it works without the script.
+- [x] **Step 3: Commit** `feat(web): connect GitHub and create projects from the console`.
 
 ### Task 7: Local GitHub App and acceptance gate
 
 - [ ] **Step 1: Document local setup** in the README:
-  - registering a development GitHub App: Contents and Metadata read permissions; push and pull_request events; Setup URL `http://localhost:3001/github/setup` with "Request user authorization during installation" on; Callback URL the same;
+  - registering a development GitHub App: Contents and Metadata read permissions; push and pull_request events; Setup URL `http://localhost:3001/dashboard/github/setup` with "Request user authorization during installation" on; Callback URL the same;
   - forwarding webhooks with `gh webhook forward` or smee.io;
   - the `GITHUB_*` variables in `.env.example`.
 - [ ] **Step 2: Manual smoke:** connect the development app to a test account, pick a public repository, create the project, and see a `queued` deployment in the database. Then push to the branch and see a `git_events` row; with `forge` running, a second deployment is queued from it.
