@@ -1,22 +1,17 @@
 //! Account creation and the sign-in credential check.
 //!
 //! Signing up builds a complete, usable tenant in one transaction: the user, their
-//! credentials, a workspace, an owner membership, a wallet, an email verification
-//! token and the audit entry. Partially built accounts are the kind of state found
-//! weeks later through a support ticket, so there is deliberately no path that
-//! produces one.
+//! credentials, a workspace with its owner membership, wallet and audit entry (built
+//! by [`workspaces::create`]), and an email verification token. Partially built
+//! accounts are the kind of state found weeks later through a support ticket, so
+//! there is deliberately no path that produces one.
 
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, SqlErr, Statement,
     TransactionTrait, prelude::Uuid,
 };
-use serde_json::json;
 
-use super::{
-    RequestContext,
-    audit::{self, AuditAction, AuditEntry},
-    slug,
-};
+use super::{RequestContext, workspaces};
 use crate::backend::{
     auth::{
         password,
@@ -99,7 +94,7 @@ fn email_is_plausible(email: &str) -> bool {
         && !tld.is_empty()
 }
 
-fn name_complaint(value: &str, what: &str) -> Option<String> {
+pub(super) fn name_complaint(value: &str, what: &str) -> Option<String> {
     let length = value.trim().chars().count();
     if length == 0 {
         Some(format!("Enter {what}."))
@@ -170,27 +165,7 @@ pub async fn sign_up(db: &DatabaseConnection, input: SignUpInput) -> loco_rs::Re
     )
     .await?;
 
-    // The id is generated here rather than by the database so the scope can name it
-    // before the row exists. Under row-level security, `INSERT ... RETURNING` needs
-    // the new row to be visible, and a workspace inserted outside its own scope is
-    // visible through no policy.
-    let workspace_id = Uuid::new_v4();
-    tx.rescope(Scope::workspace(workspace_id, user_id)).await?;
-    let workspace_slug = insert_workspace(tx.conn(), workspace_id, &workspace_name).await?;
-
-    execute(
-        tx.conn(),
-        "INSERT INTO members (workspace_id, user_id, role, accepted_at)
-         VALUES ($1, $2, 'owner', now())",
-        vec![workspace_id.into(), user_id.into()],
-    )
-    .await?;
-    execute(
-        tx.conn(),
-        "INSERT INTO wallets (workspace_id) VALUES ($1)",
-        vec![workspace_id.into()],
-    )
-    .await?;
+    let workspace = workspaces::create(&tx, user_id, &workspace_name, Some(input.request)).await?;
     execute(
         tx.conn(),
         "INSERT INTO email_verification_tokens (user_id, token_hash, expires_at)
@@ -202,26 +177,12 @@ pub async fn sign_up(db: &DatabaseConnection, input: SignUpInput) -> loco_rs::Re
         ],
     )
     .await?;
-    audit::record(
-        &tx,
-        AuditEntry {
-            workspace_id,
-            actor_user_id: Some(user_id),
-            action: AuditAction::WorkspaceCreated,
-            subject_type: "Workspace",
-            subject_id: Some(workspace_id),
-            before: None,
-            after: Some(json!({ "name": workspace_name, "slug": workspace_slug })),
-            request: Some(input.request),
-        },
-    )
-    .await?;
     tx.commit().await?;
 
     Ok(SignUp::Created(CreatedAccount {
         user_id,
-        workspace_id,
-        workspace_slug,
+        workspace_id: workspace.id,
+        workspace_slug: workspace.slug,
         verification_token: verification.token,
     }))
 }
@@ -301,30 +262,7 @@ async fn insert_user(
     }
 }
 
-async fn insert_workspace<C: ConnectionTrait>(
-    conn: &C,
-    id: Uuid,
-    name: &str,
-) -> loco_rs::Result<String> {
-    for candidate in slug::candidates(name) {
-        let inserted = conn
-            .query_one_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3)
-                 ON CONFLICT (slug) DO NOTHING RETURNING slug",
-                [id.into(), name.into(), candidate.into()],
-            ))
-            .await?;
-        if let Some(row) = inserted {
-            return Ok(row.try_get("", "slug")?);
-        }
-    }
-    Err(loco_rs::Error::string(
-        "could not find an available workspace slug",
-    ))
-}
-
-async fn execute<C: ConnectionTrait>(
+pub(super) async fn execute<C: ConnectionTrait>(
     conn: &C,
     sql: &str,
     values: Vec<sea_orm::Value>,

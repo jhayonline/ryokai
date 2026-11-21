@@ -1,13 +1,28 @@
-//! Workspace membership as seen by a signed-in user.
+//! Workspaces as seen by a signed-in user: listing, access, creation and renaming.
 
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, prelude::Uuid};
 use serde::Serialize;
+use serde_json::json;
 
+use super::{
+    RequestContext,
+    accounts::execute,
+    audit::{self, AuditAction, AuditEntry},
+    slug,
+};
 use crate::backend::{
     auth::rbac::{self, Capability},
-    db::{Scope, scope},
+    db::{Scope, scope, scope::ScopedTx},
     models::enums::MemberRole,
 };
+
+/// A workspace that has just been created, with its creator as owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewWorkspace {
+    pub id: Uuid,
+    pub slug: String,
+    pub name: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WorkspaceSummary {
@@ -96,4 +111,88 @@ fn summary(row: &sea_orm::QueryResult) -> loco_rs::Result<WorkspaceSummary> {
         name: row.try_get("", "name")?,
         role: row.try_get("", "role")?,
     })
+}
+
+/// Builds a workspace inside the caller's transaction: the workspace, its owner's
+/// accepted membership, its wallet and the `workspace.created` entry.
+///
+/// Sign-up and the console's "new workspace" both come through here, so a workspace
+/// is never missing a wallet or an owner depending on where it was made. The name
+/// must already be trimmed and validated. The transaction is left scoped to the new
+/// workspace.
+///
+/// # Errors
+///
+/// Returns the database error if an insert fails, or an error if every slug
+/// candidate is taken.
+pub async fn create(
+    tx: &ScopedTx,
+    owner: Uuid,
+    name: &str,
+    request: Option<RequestContext>,
+) -> loco_rs::Result<NewWorkspace> {
+    // The id is generated here rather than by the database so the scope can name it
+    // before the row exists. Under row-level security, `INSERT ... RETURNING` needs
+    // the new row to be visible, and a workspace inserted outside its own scope is
+    // visible through no policy.
+    let id = Uuid::new_v4();
+    tx.rescope(Scope::workspace(id, owner)).await?;
+    let slug = insert_workspace(tx.conn(), id, name).await?;
+
+    execute(
+        tx.conn(),
+        "INSERT INTO members (workspace_id, user_id, role, accepted_at)
+         VALUES ($1, $2, 'owner', now())",
+        vec![id.into(), owner.into()],
+    )
+    .await?;
+    execute(
+        tx.conn(),
+        "INSERT INTO wallets (workspace_id) VALUES ($1)",
+        vec![id.into()],
+    )
+    .await?;
+    audit::record(
+        tx,
+        AuditEntry {
+            workspace_id: id,
+            actor_user_id: Some(owner),
+            action: AuditAction::WorkspaceCreated,
+            subject_type: "Workspace",
+            subject_id: Some(id),
+            before: None,
+            after: Some(json!({ "name": name, "slug": slug })),
+            request,
+        },
+    )
+    .await?;
+
+    Ok(NewWorkspace {
+        id,
+        slug,
+        name: name.to_owned(),
+    })
+}
+
+async fn insert_workspace<C: ConnectionTrait>(
+    conn: &C,
+    id: Uuid,
+    name: &str,
+) -> loco_rs::Result<String> {
+    for candidate in slug::candidates(name) {
+        let inserted = conn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3)
+                 ON CONFLICT (slug) DO NOTHING RETURNING slug",
+                [id.into(), name.into(), candidate.into()],
+            ))
+            .await?;
+        if let Some(row) = inserted {
+            return Ok(row.try_get("", "slug")?);
+        }
+    }
+    Err(loco_rs::Error::string(
+        "could not find an available workspace slug",
+    ))
 }
