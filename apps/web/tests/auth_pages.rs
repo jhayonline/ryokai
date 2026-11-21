@@ -80,6 +80,25 @@ async fn signing_up_from_the_page_signs_in_and_opens_the_new_workspace() {
         )
         .await;
     assert_eq!(workspace.status(), 200);
+    let page = workspace.text();
+    assert!(page.contains("Ama Studio"), "the shell names the workspace");
+    assert!(
+        page.contains("ama@example.com"),
+        "the shell names the person"
+    );
+    assert!(page.contains(">owner<"), "the shell shows the role");
+    assert!(
+        page.contains("href=\"/ama-studio/usage\""),
+        "the navigation stays in this workspace"
+    );
+    assert!(
+        page.contains("Confirm your email address"),
+        "an unverified address is pointed out"
+    );
+    assert!(
+        !page.contains("ama@northstar.dev"),
+        "no fixture identity is left in the shell"
+    );
 }
 
 #[tokio::test]

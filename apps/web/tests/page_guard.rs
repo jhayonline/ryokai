@@ -124,9 +124,12 @@ async fn a_user_without_a_workspace_lands_on_the_no_workspace_page() {
 
     let dashboard = app.get_as("/dashboard", &me).await;
     assert_eq!(location(&dashboard), "/dashboard/no-workspace");
-    assert_eq!(
-        app.get_as("/dashboard/no-workspace", &me).await.status(),
-        200
+    let page = app.get_as("/dashboard/no-workspace", &me).await;
+    assert_eq!(page.status(), 200);
+    assert!(
+        page.text().contains("rx-auth__intro\">lone@example.com"),
+        "{}",
+        page.text()
     );
 }
 
