@@ -23,6 +23,16 @@ pub enum Refused {
     /// The actor's role does not hold the capability.
     Forbidden(crate::backend::auth::rbac::Capability),
     Invalid(Vec<accounts::FieldError>),
+    /// Nobody grants a role above their own. Without this a maintainer could mint an
+    /// owner and inherit billing control through them.
+    CannotGrant(crate::backend::models::enums::MemberRole),
+    /// The target member holds a role above the actor's.
+    OutranksYou(crate::backend::models::enums::MemberRole),
+    /// Changing your own role is either an escalation or a way to lock yourself out.
+    /// Someone else with the authority does it.
+    OwnRole,
+    /// The change would leave the workspace without an accepted owner.
+    LastOwner,
     /// The workspace, or the thing in it, does not exist or is not visible to the
     /// actor. The two are deliberately indistinguishable.
     NotFound,

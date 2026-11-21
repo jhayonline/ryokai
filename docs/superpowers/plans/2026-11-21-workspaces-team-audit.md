@@ -66,7 +66,7 @@
 - `memberships::remove(db, access, actor, member_id) -> Removed { user_id, was_self }`.
 - `MembershipRefusal { Forbidden(Capability), CannotGrant(MemberRole), OutranksYou(MemberRole), OwnRole, LastOwner, NotFound, AlreadyMember }`.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - an observer can list members but cannot change roles or remove anyone;
   - a maintainer cannot promote anyone to owner, and cannot demote or remove an owner;
   - nobody can change their own role;
@@ -75,8 +75,8 @@
   - a pending (unaccepted) owner does not count as the remaining owner;
   - each successful change writes one audit entry (`member.role_changed` with before/after role, `member.removed` with the removed user and role), and a refused change writes none;
   - a member id from workspace B is `NotFound` from A.
-- [ ] **Step 2: Implement.** One transaction per change, with the owner lock from decision 4.
-- [ ] **Step 3: Commit** `feat(web): change member roles and remove members`.
+- [x] **Step 2: Implement.** One transaction per change, with the owner lock from decision 4.
+- [x] **Step 3: Commit** `feat(web): change member roles and remove members`.
 
 ### Task 3: Invitations
 

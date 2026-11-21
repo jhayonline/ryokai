@@ -34,6 +34,31 @@ pub enum MemberRole {
     Owner,
 }
 
+impl MemberRole {
+    pub const ALL: [Self; 4] = [
+        Self::Observer,
+        Self::Engineer,
+        Self::Maintainer,
+        Self::Owner,
+    ];
+
+    /// The PostgreSQL label, which is also what the API and the pages show.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Observer => "observer",
+            Self::Engineer => "engineer",
+            Self::Maintainer => "maintainer",
+            Self::Owner => "owner",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|role| role.as_str() == value)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter, DeriveActiveEnum, Serialize, Deserialize)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "workspace_status")]
 #[serde(rename_all = "snake_case")]
