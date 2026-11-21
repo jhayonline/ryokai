@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
 
 use super::actions::{
-    ForgotPassword, FormState, ResetPassword, SignIn, SignOut, SignUp, VerifyEmail,
+    ForgotPassword, FormState, ResetPassword, SignIn, SignOut, SignUp, VerifyEmail, current_viewer,
 };
 use super::field::{Field, Submit};
 use super::shell::AuthShell;
@@ -258,12 +258,25 @@ pub fn AcceptInvitationPage() -> impl IntoView {
 #[component]
 pub fn NoWorkspacePage() -> impl IntoView {
     let action = ServerAction::<SignOut>::new();
+    let viewer = Resource::new_blocking(|| (), |()| current_viewer(None));
 
     view! {
-        <AuthShell
-            title="You are not in a workspace"
-            intro="owner@example.com has an account, but no workspace. Someone with an invitation can add you to theirs, or you can start a new one."
-        >
+        <AuthShell title="You are not in a workspace">
+            <Suspense>
+                {move || Suspend::new(async move {
+                    let email = viewer
+                        .await
+                        .ok()
+                        .flatten()
+                        .map_or_else(|| "This address".to_owned(), |viewer| viewer.email);
+                    view! {
+                        <p class="rx-auth__intro">
+                            {email}
+                            " has an account, but no workspace. Someone with an invitation can add you to theirs, or you can start a new one."
+                        </p>
+                    }
+                })}
+            </Suspense>
             <ActionForm action=action attr:class="mt-7">
                 <button
                     type="submit"

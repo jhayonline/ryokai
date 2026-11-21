@@ -1,4 +1,7 @@
 use leptos::prelude::*;
+use leptos_router::hooks::use_params_map;
+
+use crate::ui::auth::actions::{SignOut, Viewer, current_viewer};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleSection {
@@ -10,99 +13,148 @@ pub enum ConsoleSection {
     Settings,
 }
 
+/// The workspace slug in the current URL.
+fn workspace_slug() -> Signal<String> {
+    let params = use_params_map();
+    Signal::derive(move || params.read().get("workspace").unwrap_or_default())
+}
+
 #[component]
 pub fn ConsoleShell(active: ConsoleSection, children: Children) -> impl IntoView {
+    let slug = workspace_slug();
+    // Blocking, so the identity is in the first HTML rather than swapped in later.
+    let viewer = Resource::new_blocking(move || slug.get(), |slug| current_viewer(Some(slug)));
+    let sign_out = ServerAction::<SignOut>::new();
+
     view! {
         <div class="console">
-            <aside class="console__side">
-                <a href="/" class="rail-brand" aria-label="Ryokai home">
-                    "Ryo"<b>"kai"</b>
-                </a>
+            <Suspense>
+                {move || Suspend::new(async move {
+                    let viewer = viewer.await.ok().flatten();
+                    view! { <ConsoleSide active viewer sign_out/> }
+                })}
+            </Suspense>
 
-                <div class="min-w-0 flex-1 lg:flex-none">
-                    <div class="switcher switcher--static">
-                        <span class="switcher__glyph" aria-hidden="true">"N"</span>
-                        <span class="min-w-0 flex-1 text-left">
-                            <span class="block truncate text-[0.9375rem] font-semibold text-ink">
-                                "Northstar"
-                            </span>
-                            <span class="block text-[0.75rem] text-ink-faint">"owner"</span>
-                        </span>
-                    </div>
-                </div>
-
-                <WorkspaceNav active=active/>
-
-                <div class="ml-auto lg:ml-0 lg:mt-auto lg:w-full lg:border-t lg:border-rule lg:pt-3">
-                    <p
-                        class="hidden truncate px-1.5 text-[0.8125rem] text-ink-faint lg:block"
-                        title="ama@northstar.dev"
-                    >
-                        "ama@northstar.dev"
-                    </p>
-                    <div class="lg:mt-1 lg:px-1.5">
-                        <button
-                            type="button"
-                            class="text-[0.875rem] text-ink-faint underline decoration-rule hover:text-ink"
-                        >
-                            "Sign out"
-                        </button>
-                    </div>
-                </div>
-            </aside>
-
-            <div class="console__main">{children()}</div>
+            <div class="console__main">
+                <Suspense>
+                    {move || Suspend::new(async move {
+                        viewer
+                            .await
+                            .ok()
+                            .flatten()
+                            .filter(|viewer| !viewer.email_verified)
+                            .map(|viewer| view! {
+                                <p
+                                    class="border-b border-rule px-5 py-2.5 text-[0.875rem] text-ink-soft"
+                                    role="status"
+                                >
+                                    "Confirm your email address: we sent a link to "
+                                    {viewer.email}
+                                    "."
+                                </p>
+                            })
+                    })}
+                </Suspense>
+                {children()}
+            </div>
         </div>
     }
 }
 
 #[component]
+fn ConsoleSide(
+    active: ConsoleSection,
+    viewer: Option<Viewer>,
+    sign_out: ServerAction<SignOut>,
+) -> impl IntoView {
+    let email = viewer
+        .as_ref()
+        .map(|viewer| viewer.email.clone())
+        .unwrap_or_default();
+    let workspace = viewer.and_then(|viewer| viewer.workspace);
+    let (name, role) = workspace
+        .map(|workspace| (workspace.name, workspace.role))
+        .unwrap_or_default();
+    let glyph = name
+        .chars()
+        .next()
+        .map(|first| first.to_uppercase().collect::<String>())
+        .unwrap_or_default();
+
+    view! {
+        <aside class="console__side">
+            <a href="/" class="rail-brand" aria-label="Ryokai home">
+                "Ryo"<b>"kai"</b>
+            </a>
+
+            <div class="min-w-0 flex-1 lg:flex-none">
+                <div class="switcher switcher--static">
+                    <span class="switcher__glyph" aria-hidden="true">{glyph}</span>
+                    <span class="min-w-0 flex-1 text-left">
+                        <span class="block truncate text-[0.9375rem] font-semibold text-ink">
+                            {name}
+                        </span>
+                        <span class="block text-[0.75rem] text-ink-faint">{role}</span>
+                    </span>
+                </div>
+            </div>
+
+            <WorkspaceNav active=active/>
+
+            <div class="ml-auto lg:ml-0 lg:mt-auto lg:w-full lg:border-t lg:border-rule lg:pt-3">
+                <p
+                    class="hidden truncate px-1.5 text-[0.8125rem] text-ink-faint lg:block"
+                    title=email.clone()
+                >
+                    {email.clone()}
+                </p>
+                <ActionForm action=sign_out attr:class="lg:mt-1 lg:px-1.5">
+                    <button
+                        type="submit"
+                        class="text-[0.875rem] text-ink-faint underline decoration-rule hover:text-ink"
+                        disabled=move || sign_out.pending().get()
+                    >
+                        "Sign out"
+                    </button>
+                </ActionForm>
+            </div>
+        </aside>
+    }
+}
+
+const SECTIONS: [(ConsoleSection, &str, &str); 6] = [
+    (ConsoleSection::Projects, "", "Projects"),
+    (ConsoleSection::Deployments, "/deployments", "Deployments"),
+    (ConsoleSection::Usage, "/usage", "Usage"),
+    (ConsoleSection::Billing, "/billing", "Billing"),
+    (ConsoleSection::Team, "/team", "Team"),
+    (ConsoleSection::Settings, "/settings", "Settings"),
+];
+
+#[component]
 pub fn WorkspaceNav(active: ConsoleSection) -> impl IntoView {
+    let slug = workspace_slug();
+
     view! {
         <nav class="side-nav" aria-label="Workspace">
-            <NavItem
-                href="/northstar"
-                label="Projects"
-                current=active == ConsoleSection::Projects
-                glyph=ConsoleSection::Projects
-            />
-            <NavItem
-                href="/northstar/deployments"
-                label="Deployments"
-                current=active == ConsoleSection::Deployments
-                glyph=ConsoleSection::Deployments
-            />
-            <NavItem
-                href="/northstar/usage"
-                label="Usage"
-                current=active == ConsoleSection::Usage
-                glyph=ConsoleSection::Usage
-            />
-            <NavItem
-                href="/northstar/billing"
-                label="Billing"
-                current=active == ConsoleSection::Billing
-                glyph=ConsoleSection::Billing
-            />
-            <NavItem
-                href="/northstar/team"
-                label="Team"
-                current=active == ConsoleSection::Team
-                glyph=ConsoleSection::Team
-            />
-            <NavItem
-                href="/northstar/settings"
-                label="Settings"
-                current=active == ConsoleSection::Settings
-                glyph=ConsoleSection::Settings
-            />
+            {SECTIONS
+                .into_iter()
+                .map(|(section, path, label)| view! {
+                    <NavItem
+                        href=Signal::derive(move || format!("/{}{path}", slug.get()))
+                        label=label
+                        current=active == section
+                        glyph=section
+                    />
+                })
+                .collect_view()}
         </nav>
     }
 }
 
 #[component]
 fn NavItem(
-    href: &'static str,
+    href: Signal<String>,
     label: &'static str,
     current: bool,
     glyph: ConsoleSection,
@@ -185,27 +237,27 @@ fn NavGlyph(glyph: ConsoleSection) -> impl IntoView {
 
 #[component]
 pub fn WorkspaceTabs(active: ConsoleSection) -> impl IntoView {
+    let slug = workspace_slug();
+
     view! {
         <nav class="flex gap-6" aria-label="Workspace pages">
-            <Tab href="/northstar" label="Projects" current=active == ConsoleSection::Projects/>
-            <Tab
-                href="/northstar/deployments"
-                label="Deployments"
-                current=active == ConsoleSection::Deployments
-            />
-            <Tab href="/northstar/usage" label="Usage" current=active == ConsoleSection::Usage/>
-            <Tab href="/northstar/team" label="Team" current=active == ConsoleSection::Team/>
-            <Tab
-                href="/northstar/settings"
-                label="Settings"
-                current=active == ConsoleSection::Settings
-            />
+            {SECTIONS
+                .into_iter()
+                .filter(|(section, _, _)| *section != ConsoleSection::Billing)
+                .map(|(section, path, label)| view! {
+                    <Tab
+                        href=Signal::derive(move || format!("/{}{path}", slug.get()))
+                        label=label
+                        current=active == section
+                    />
+                })
+                .collect_view()}
         </nav>
     }
 }
 
 #[component]
-fn Tab(href: &'static str, label: &'static str, current: bool) -> impl IntoView {
+fn Tab(href: Signal<String>, label: &'static str, current: bool) -> impl IntoView {
     let class = if current {
         "-mb-px border-b-2 border-cedi pb-3 text-base text-ink"
     } else {
