@@ -23,14 +23,22 @@ The Rust foundation is in place:
 - browser routes render through Leptos while `/api/**` retains an API-safe JSON
   boundary;
 - Loco provides the application boot path, health endpoint, Redis queue connection,
-  mailer/auth dependencies, and the extension points for controllers and jobs;
+  mailer and job infrastructure;
 - the forward-only PostgreSQL history is implemented as SeaORM migrations; and
 - the existing Rust infrastructure workers remain in their own workspace.
 
-This is a backend foundation, not a claim that the previous product API has already
-been replaced. Authentication controllers, application APIs, jobs, mailers, and the
-remaining product behavior are restored in the subsequent backend plans. The detailed
-target behavior remains documented in the architecture and roadmap.
+Identity is real. A visitor can sign up, verify their email, sign in and out, and
+reset a password (which signs out every other session), through both the Leptos
+pages and the JSON `/api/auth/**` API. Sessions use short-lived access tokens and
+rotating refresh tokens with reuse detection; auth endpoints are rate-limited in
+Valkey; account changes are audit-logged in the same transaction. The web process
+connects as the non-owner `ryokai_app` role, and every tenant read and write goes
+through a transaction-local row-level security scope, which the test suite proves
+by running as that role.
+
+Workspaces and teams come next: the workspace switcher, invitations, role changes,
+the audit log page and real dashboard data. Until then the dashboard pages show
+fixtures inside a shell that carries the real user and workspace.
 
 ## Running locally
 

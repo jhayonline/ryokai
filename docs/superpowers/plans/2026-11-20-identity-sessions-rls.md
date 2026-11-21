@@ -44,10 +44,10 @@
 - Produces: `TestApp::boot()`. It starts PostgreSQL 18 and Valkey 8 containers, runs `ryokai_migration::Migrator::up` as the owner, runs `ALTER ROLE ryokai_app PASSWORD '<random>'`, and boots Loco with `database.uri` set to `ryokai_app` and `queue.uri` set to the Valkey container.
 - Produces: `TestApp::owner()`, an owner `DatabaseConnection` for fixtures and assertions only; `TestApp::app_db()`, the app's own `ryokai_app` connection; and helpers `post_json`, `post_form`, `get_with_cookies`, plus cookie-jar capture on `TestResponse`.
 
-- [ ] **Step 1: Write the failing test** `tests/roles.rs`. It asserts `SELECT current_user` through the booted app's DB is `ryokai_app`, that `rolbypassrls` is false for it, and that `SELECT count(*) FROM workspaces` with no scope returns 0 after the owner has inserted a fixture workspace.
-- [ ] **Step 2: Implement the harness.** Keep `#[serial]` file-lock serialization for container-heavy tests, as in commit `600641d`.
-- [ ] **Step 3: Keep the existing `loco_health`/`loco_leptos` tests green.** Health must still pass now that the app connects as `ryokai_app`.
-- [ ] **Step 4: Commit** `test(web): boot the app as the non-owner role`.
+- [x] **Step 1: Write the failing test** `tests/roles.rs`. It asserts `SELECT current_user` through the booted app's DB is `ryokai_app`, that `rolbypassrls` is false for it, and that `SELECT count(*) FROM workspaces` with no scope returns 0 after the owner has inserted a fixture workspace.
+- [x] **Step 2: Implement the harness.** Keep `#[serial]` file-lock serialization for container-heavy tests, as in commit `600641d`.
+- [x] **Step 3: Keep the existing `loco_health`/`loco_leptos` tests green.** Health must still pass now that the app connects as `ryokai_app`.
+- [x] **Step 4: Commit** `test(web): boot the app as the non-owner role`.
 
 ### Task 2: SeaORM entities for identity and tenancy
 
@@ -59,9 +59,9 @@
 **Interfaces:**
 - Produces: hand-written `DeriveEntityModel` entities. Loco's generator feature stays disabled. `MemberRole` implements `Ord` in schema order (observer < engineer < maintainer < owner).
 
-- [ ] **Step 1: Write the failing drift test.** For each entity, compare its column names, nullability and the PostgreSQL types it maps to against `information_schema.columns` on a migrated database. A column added in a later migration and missed in an entity fails here instead of at runtime.
-- [ ] **Step 2: Write the entities** from `db/SCHEMA.md` and migrations `m0002`, `m0003`, `m0005` and `m0006`. Check the wallet columns in `m0021`.
-- [ ] **Step 3: Commit** `feat(web): add identity and tenancy entities`.
+- [x] **Step 1: Write the failing drift test.** For each entity, compare its column names, nullability and the PostgreSQL types it maps to against `information_schema.columns` on a migrated database. A column added in a later migration and missed in an entity fails here instead of at runtime.
+- [x] **Step 2: Write the entities** from `db/SCHEMA.md` and migrations `m0002`, `m0003`, `m0005` and `m0006`. Check the wallet columns in `m0021`.
+- [x] **Step 3: Commit** `feat(web): add identity and tenancy entities`.
 
 ### Task 3: The RLS transaction gate
 
@@ -76,15 +76,15 @@
 - Produces: `db::identity::run(db, |tx: &IdentityTx| ...)`. This is a transaction with no scope set. Its doc comment states that reading a tenant table through it returns nothing, by design.
 - `ScopedTx`/`IdentityTx` are newtypes over `DatabaseTransaction` that expose `ConnectionTrait`. Repositories are typed against them.
 
-- [ ] **Step 1: Write the failing tests** against two owner-created workspaces A and B:
+- [x] **Step 1: Write the failing tests** against two owner-created workspaces A and B:
   - no scope: zero rows from `workspaces`, `members`, `wallets`, `projects`, `audit_log_entries`, and an insert fails with a `row-level security` error;
   - scope A: sees A only; inserting a `members` row for B fails; updating B's workspace affects 0 rows;
   - user-only scope sees the workspaces where that user has a membership (`workspaces_own_membership`) and their own member rows (`members_own`), and nothing else;
   - **pool leak:** on a pool with `max_connections = 1`, run a scope-A transaction, then a plain query on the same pool, and assert `current_setting('ryokai.workspace_id', true)` is empty or NULL;
   - a panic or error inside the closure rolls back and leaves no scope behind;
   - rescoping: user scope, then workspace scope with a client-generated id, then `INSERT … RETURNING` on `workspaces` succeeds. This pins the m0008 contract.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): gate tenant access behind transaction-local RLS scope`.
+- [x] **Step 2: Implement.**
+- [x] **Step 3: Commit** `feat(web): gate tenant access behind transaction-local RLS scope`.
 
 ### Task 4: Tokens, passwords and the RBAC table
 
@@ -99,9 +99,9 @@
 - `password::{hash, verify, burn_verification_time, complaint}`. The policy is length only: at least 12 characters and at most 200 UTF-8 bytes.
 - `rbac::{Capability, can, capabilities_of, Forbidden}`, with the same threshold table as the old `rbac.ts`. Capabilities are an enum with one `minimum()` match, so adding one is a single line.
 
-- [ ] **Step 1: Unit tests.** Cover tampered payload, tampered signature, `alg` swapped to `none` and to HS256, expired, future `iat`, wrong secret, round trip, opaque-token uniqueness and hash stability, password complaint edges (11 vs 12 characters, multibyte at 200 bytes), and the full RBAC table, including observer holding no write capability and `secret.read` needing engineer.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): add access tokens, password policy and RBAC`.
+- [x] **Step 1: Unit tests.** Cover tampered payload, tampered signature, `alg` swapped to `none` and to HS256, expired, future `iat`, wrong secret, round trip, opaque-token uniqueness and hash stability, password complaint edges (11 vs 12 characters, multibyte at 200 bytes), and the full RBAC table, including observer holding no write capability and `secret.read` needing engineer.
+- [x] **Step 2: Implement.**
+- [x] **Step 3: Commit** `feat(web): add access tokens, password policy and RBAC`.
 
 ### Task 5: Sessions and refresh rotation with reuse detection
 
@@ -117,14 +117,14 @@
 - `is_live(db, session_id) -> bool`
 - All of these go through `db::identity`.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - a rotation consumes the old token, sets `replaced_by_id`, and the new token works;
   - presenting a consumed token revokes the whole session with `refresh_token_reuse`, and the descendant token is then rejected;
   - expired and unknown tokens are `Rejected`, and so are tokens of a revoked session;
   - **race:** two concurrent `rotate` calls with the same token yield exactly one `Rotated`. The other is `ReuseDetected` because of `SELECT … FOR UPDATE OF rt`;
   - `revoke_all` with `except` leaves the current session live.
-- [ ] **Step 2: Implement.** One transaction per rotation, with a row lock on the token.
-- [ ] **Step 3: Commit** `feat(web): rotate refresh tokens and revoke on reuse`.
+- [x] **Step 2: Implement.** One transaction per rotation, with a row lock on the token.
+- [x] **Step 3: Commit** `feat(web): rotate refresh tokens and revoke on reuse`.
 
 ### Task 6: Audit writes
 
@@ -137,12 +137,12 @@
 - `record_across_user_workspaces(tx, rescope, user_id, entry)`.
 - `redact(serde_json::Value)` replaces the old key set (`password`, `password_hash`, `token`, `token_hash`, `secret`, `value`, `api_key`, `access_token`, `refresh_token`, plus their camelCase forms) recursively with `"[redacted]"`.
 
-- [ ] **Step 1: Tests:**
+- [x] **Step 1: Tests:**
   - redaction is recursive through arrays and objects;
   - an entry written in a transaction that rolls back does not exist;
   - `ryokai_app` cannot UPDATE or DELETE audit rows (permission error);
   - an entry written under scope A cannot be read under scope B.
-- [ ] **Step 2: Implement and commit** `feat(web): write audit entries inside the changing transaction`.
+- [x] **Step 2: Implement and commit** `feat(web): write audit entries inside the changing transaction`.
 
 ### Task 7: Accounts: sign-up and credential check
 
@@ -163,14 +163,14 @@
 - `verify_credentials(db, email, password) -> Option<SignedIn { user_id, name, email_verified }>`. It burns decoy verification time for unknown emails.
 - `slug::{slugify, candidates}` port the old `slug.ts` behavior and tests (recover the tests from `549e49b^:apps/next-server/src/server/auth/slug.test.ts`).
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - sign-up creates exactly one row each in users, credentials, workspaces, members (owner, accepted), wallets, verification tokens and audit;
   - a failure injected after the workspace insert leaves **no** rows (atomicity);
   - a duplicate email returns `EmailTaken` and leaves nothing behind;
   - mixed-case and padded email is normalized;
   - a slug collision picks the next candidate;
   - wrong password and unknown email both return `None`.
-- [ ] **Step 2: Implement and commit** `feat(web): create an account and its workspace atomically`.
+- [x] **Step 2: Implement and commit** `feat(web): create an account and its workspace atomically`.
 
 ### Task 8: Email verification, password reset, pending memberships
 
@@ -184,14 +184,14 @@
 - `request_password_reset(db, email) -> Option<{ token, user_id, name }>`. The caller must respond identically when this returns `None`.
 - `reset_password(db, token, new_password, ctx) -> Reset { sessions_revoked, memberships_accepted } | Invalid`. It consumes all outstanding reset tokens, accepts pending memberships, audits across workspaces, then revokes **all** sessions with `password_changed`.
 
-- [ ] **Step 1: Tests:**
+- [x] **Step 1: Tests:**
   - tokens are single-use;
   - expired tokens fail;
   - a verification token is rejected at the reset endpoint and vice versa (separate tables);
   - a reset revokes every live session;
   - a pending membership (`accepted_at IS NULL`, as an invitation will create in plan 2) is accepted by a reset;
   - audit entries appear in every workspace the user belongs to.
-- [ ] **Step 2: Implement and commit** `feat(web): verify email and reset passwords`.
+- [x] **Step 2: Implement and commit** `feat(web): verify email and reset passwords`.
 
 ### Task 9: Rate limits in Valkey
 
@@ -215,12 +215,12 @@
 
 - Identities: sign-in is keyed by normalized email, sign-up by client IP, reset by email.
 
-- [ ] **Step 1: Tests against the Valkey container:**
+- [x] **Step 1: Tests against the Valkey container:**
   - the limit is reached, then the request is refused with a positive `retry_after`;
   - the key always carries a TTL;
   - `reset` clears the count;
   - with an unreachable Valkey, `deny` policies refuse and `allow` policies pass.
-- [ ] **Step 2: Implement and commit** `feat(web): rate-limit auth endpoints in Valkey`.
+- [x] **Step 2: Implement and commit** `feat(web): rate-limit auth endpoints in Valkey`.
 
 ### Task 10: Mail jobs
 
@@ -233,8 +233,8 @@
 - `SendAuthMail { kind: Verification | Reset, to, name, link }` is enqueued on the `mailer` queue. The link is built from `server.host` plus a fixed path (`/verify-email?token=`, `/reset-password?token=`).
 - With `MAIL_TRANSPORT=log` or `mailer.stub: true`, the link is printed to the terminal, as the README already promises. Production needs SMTP settings. Startup validation fails with a named setting when they are missing.
 
-- [ ] **Step 1: Test.** With `ForegroundBlocking` workers and a stubbed mailer, sign-up delivers exactly one verification mail whose link contains the token, and the token never appears in tracing output (capture with a test subscriber).
-- [ ] **Step 2: Implement and commit** `feat(web): send verification and reset mail from the mailer queue`.
+- [x] **Step 1: Test.** With `ForegroundBlocking` workers and a stubbed mailer, sign-up delivers exactly one verification mail whose link contains the token, and the token never appears in tracing output (capture with a test subscriber).
+- [x] **Step 2: Implement and commit** `feat(web): send verification and reset mail from the mailer queue`.
 
 ### Task 11: HTTP: cookies, origin check, auth API, request extractors
 
@@ -268,14 +268,14 @@
   | `POST /api/auth/reset-password` | |
   | `GET /api/me` | |
 
-- [ ] **Step 1: Request tests:**
+- [x] **Step 1: Request tests:**
   - status, body shape and `Set-Cookie` attributes for each route;
   - forgot-password returns an identical response for known and unknown emails;
   - a cross-origin POST with valid cookies gets 403;
   - after sign-out, the old access token is refused by `/api/me` because the session is no longer live;
   - a reused refresh token kills the descendant;
   - `/api/does-not-exist` is still a non-HTML 404.
-- [ ] **Step 2: Implement and commit** `feat(web): expose the auth API with rotating cookie sessions`.
+- [x] **Step 2: Implement and commit** `feat(web): expose the auth API with rotating cookie sessions`.
 
 ### Task 12: Connect the Leptos auth pages and the authenticated shell
 
@@ -296,7 +296,7 @@
 - `/:workspace` for a non-member redirects to `/dashboard`, matching the old `requireWorkspace`.
 - Dashboard pages keep their fixtures. Only the shell's user and workspace identity become real, and wiring the remaining data belongs to plan 2.
 
-- [ ] **Step 1: Tests:**
+- [x] **Step 1: Tests:**
   - SSR `GET /dashboard` without cookies returns a 302 to `/sign-in?next=%2Fdashboard`;
   - form POST sign-up, then follow the redirect, gives a 200 workspace page containing the workspace name;
   - an open-redirect attempt (`next=//evil.example`) lands on `/dashboard`;
@@ -305,11 +305,11 @@
 - [ ] **Step 2: Manual smoke** with `cargo leptos watch -p ryokai-web-ui`:
   - sign up, open the verification link from the terminal log, sign out, sign in;
   - forgot the password, open the reset link, confirm the other browser session is now signed out.
-- [ ] **Step 3: Commit** `feat(web): connect auth pages to real sessions`.
+- [x] **Step 3: Commit** `feat(web): connect auth pages to real sessions`.
 
 ### Task 13: Acceptance gate
 
-- [ ] **Step 1: Run the full suite.**
+- [x] **Step 1: Run the full suite.**
 
 ```bash
 cargo fmt --all -- --check
@@ -321,15 +321,16 @@ cargo test --manifest-path workers/Cargo.toml --all
 git diff --check
 ```
 
-- [ ] **Step 2: Check the boundaries.**
+- [x] **Step 2: Check the boundaries.**
   - `cargo tree` for the hydrate target shows no `loco-rs`, `sea-orm`, `sqlx`, `redis` or `argon2`.
   - Grepping `apps/web/src/backend` finds no `DatabaseConnection` parameter in any service or repository outside `db/`.
+    - Outcome: services in `services/` do take `&DatabaseConnection`, because they own their transactions. Each uses it only to call `identity::begin` or `scope::begin`, and none queries the connection directly, so the rule the check protects holds.
   - Grepping finds no `SET ryokai.` without `set_config(..., true)`.
-- [ ] **Step 3: Update the docs.**
+- [x] **Step 3: Update the docs.**
   - README "Current status": identity is real; workspaces and team come next.
   - ROADMAP phase 1: mark auth as done; workspace/team remains.
   - Tick this plan's boxes.
-- [ ] **Step 4: Commit** `docs: record identity and RLS gate completion`.
+- [x] **Step 4: Commit** `docs: record identity and RLS gate completion`.
 
 ## Done when
 

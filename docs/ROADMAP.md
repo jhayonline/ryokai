@@ -36,6 +36,8 @@ The monorepo, the schema and the parts of the product that have nothing to do wi
 
 **Done when:** a user can sign up, create a workspace, invite a member, and see an empty project list — with every action audit-logged and tenant isolation proven by a test that tries to read another workspace's rows.
 
+**Progress.** Auth is done: sign-up, sign-in, email verification, password reset, rotating refresh tokens with reuse detection and Valkey rate limits, with audit entries written in the changing transaction and RLS isolation proven by tests running as `ryokai_app` ([plan](./superpowers/plans/2026-11-20-identity-sessions-rls.md)). Workspace and team management, invitations and the audit log page remain.
+
 ---
 
 ## Phase 2 — The cluster, and a controller that does one thing
