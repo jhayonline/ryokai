@@ -1,11 +1,29 @@
 use leptos::prelude::*;
+use leptos_router::components::Redirect;
 
-use super::actions::{ProjectLine, load_projects};
+use super::actions::{ProjectLine, home_path, load_projects};
 use super::shell::{ConsolePage, ConsoleSection, ConsoleShell, workspace_slug};
 
+/// `/dashboard` is not a page of its own: it sends the viewer to their first
+/// workspace, or to the page for someone with none.
+///
+/// The page guard does this for a request that reaches the server. This covers the
+/// same address reached by navigation inside the browser, such as after signing in,
+/// which the guard never sees. Without it the overview rendered with no workspace.
 #[component]
 pub fn DashboardPage() -> impl IntoView {
-    view! { <WorkspaceOverviewPage/> }
+    let home = Resource::new_blocking(|| (), |()| home_path());
+
+    view! {
+        <Suspense>
+            {move || Suspend::new(async move {
+                let path = home
+                    .await
+                    .unwrap_or_else(|_| "/sign-in?next=%2Fdashboard".to_owned());
+                view! { <Redirect path=path/> }
+            })}
+        </Suspense>
+    }
 }
 
 #[component]

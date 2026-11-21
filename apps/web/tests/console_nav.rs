@@ -164,3 +164,27 @@ async fn the_overview_lists_real_projects_or_says_there_are_none() {
     assert!(page.contains(&format!("href=\"/{}/projects/storefront\"", ama.slug)));
     assert!(!page.contains("No projects yet"));
 }
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn the_dashboard_address_leads_to_the_first_workspace() {
+    let app = TestApp::boot_with_valkey().await;
+    let ama = Person::sign_up(&app, "ama@example.com", "Ama Studio").await;
+
+    // Reached inside the browser (after signing in), the page asks where home is.
+    let home = app
+        .post_form("/_fn/home-path", &[], &ama.req(), false)
+        .await;
+    assert_eq!(home.status(), 200, "{}", home.text());
+    assert_eq!(home.json(), json!("/ama-studio"));
+
+    let anonymous = app
+        .post_form("/_fn/home-path", &[], &Req::browser(), false)
+        .await;
+    assert_eq!(anonymous.json(), json!("/sign-in?next=%2Fdashboard"));
+
+    // Reached from the server, the guard still redirects before the page renders.
+    let direct = app.get_as("/dashboard", &ama.req()).await;
+    assert!(matches!(direct.status(), 302 | 303), "{}", direct.status());
+    assert_eq!(location(&direct), "/ama-studio");
+}

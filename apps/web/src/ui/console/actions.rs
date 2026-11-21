@@ -224,6 +224,26 @@ pub async fn sign_out_everywhere() -> Result<(), ServerFnError> {
     Ok(())
 }
 
+/// Where `/dashboard` leads for the signed-in viewer: their first workspace, the page
+/// for someone with none, or sign-in.
+#[server(prefix = "/_fn", endpoint = "home-path")]
+pub async fn home_path() -> Result<String, ServerFnError> {
+    use crate::backend::{auth::extract::CurrentUser, services::workspaces};
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let parts = expect_context::<axum::http::request::Parts>();
+    let Some(user) = CurrentUser::resolve(&ctx, &parts.headers).await? else {
+        return Ok("/sign-in?next=%2Fdashboard".to_owned());
+    };
+    Ok(workspaces::list_for(&ctx.db, user.user_id)
+        .await?
+        .first()
+        .map_or_else(
+            || "/dashboard/no-workspace".to_owned(),
+            |workspace| format!("/{}", workspace.slug),
+        ))
+}
+
 /// One project row on the overview.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectLine {
