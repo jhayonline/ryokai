@@ -252,11 +252,25 @@ pub async fn reset_password(
         ],
     )
     .await?;
+    // An insert as well as an update: someone invited before they had an account
+    // has no credentials row yet, and this is how they first get one. An update
+    // alone would change nothing and still report success.
     execute(
         tx.conn(),
-        "UPDATE user_credentials SET password_hash = $2, password_changed_at = now()
-         WHERE user_id = $1",
+        "INSERT INTO user_credentials (user_id, password_hash, password_changed_at)
+         VALUES ($1, $2, now())
+         ON CONFLICT (user_id) DO UPDATE
+         SET password_hash = EXCLUDED.password_hash, password_changed_at = now()",
         vec![user_id.into(), password_hash.into()],
+    )
+    .await?;
+    // The token arrived by email, so using it proves control of the address. An
+    // invited person would otherwise be asked to confirm the address they just used.
+    execute(
+        tx.conn(),
+        "UPDATE users SET email_verified_at = now()
+         WHERE id = $1 AND email_verified_at IS NULL",
+        vec![user_id.into()],
     )
     .await?;
     let memberships_accepted = memberships::accept_pending(&tx, user_id).await?;

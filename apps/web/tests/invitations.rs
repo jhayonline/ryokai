@@ -179,6 +179,15 @@ async fn a_new_address_gets_an_inert_account_until_the_link_is_used() {
         .unwrap()
         .expect("accepting should grant access");
     assert_eq!(access.workspace.role, MemberRole::Engineer);
+
+    // The password chosen through the invitation is the one that signs in, and the
+    // address counts as confirmed because the link arrived by email.
+    let signed_in = accounts::verify_credentials(app.app_db(), "new@example.com", PASSWORD)
+        .await
+        .unwrap()
+        .expect("the invited person should sign in with the password they chose");
+    assert_eq!(signed_in.user_id, user);
+    assert!(signed_in.email_verified);
 }
 
 #[tokio::test]
