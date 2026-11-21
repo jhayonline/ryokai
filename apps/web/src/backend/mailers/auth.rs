@@ -19,7 +19,7 @@ static VERIFICATION: Dir<'_> =
     include_dir!("$CARGO_MANIFEST_DIR/src/backend/mailers/auth/verification");
 static RESET: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/backend/mailers/auth/reset");
 
-const FROM: &str = "Ryokai <no-reply@ryokai.app>";
+pub(super) const FROM: &str = "Ryokai <no-reply@ryokai.app>";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthMailKind {
@@ -110,7 +110,7 @@ pub async fn send(ctx: &AppContext, mail: AuthMail) -> loco_rs::Result<()> {
     .await
 }
 
-fn prints_to_log(environment: &Environment) -> bool {
+pub(super) fn prints_to_log(environment: &Environment) -> bool {
     *environment != Environment::Production
         && std::env::var("MAIL_TRANSPORT").is_ok_and(|transport| transport == "log")
 }

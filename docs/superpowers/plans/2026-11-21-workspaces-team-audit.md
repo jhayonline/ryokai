@@ -29,7 +29,8 @@
 4. **The last-owner invariant takes a lock.** `assert_another_owner_remains` runs `SELECT … FROM members WHERE workspace_id = $1 AND role = 'owner' FOR UPDATE` before it counts. Without the lock, two owners demoting each other at the same moment both pass the check and leave the workspace ownerless. The old TypeScript had this race.
 5. **Slugs never change on rename**, as the existing Settings copy already promises.
 6. **Creating another workspace** reuses the slug allocation and owner-membership insert that sign-up already does. That code is extracted from `accounts::sign_up` into `workspaces::create`, and sign-up calls it, so the two paths cannot drift.
-7. **The audit log page is paginated by keyset** (`created_at, id` descending, 50 per page, `?before=<id>`), not offset. The table is append-only and grows forever.
+7. **Invitation links last 7 days** (`INVITATION_TTL_SECONDS`), not the 1-hour password-reset lifetime the old code reused. They are stored as password-reset tokens either way, so completing one runs the same reset path and acceptance hook.
+8. **The audit log page is paginated by keyset** (`created_at, id` descending, 50 per page, `?before=<id>`), not offset. The table is append-only and grows forever.
 
 ---
 
@@ -89,7 +90,7 @@
 - `AuthMailKind::Invitation` (link to `/accept-invitation?token=…`) and `AuthMailKind::AddedToWorkspace` (no token, links to `/<slug>`).
 - `Policy::Invitation`, keyed by actor user id: 20 per hour.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - inviting a new address creates a user with no credentials, a pending membership and one reset token, and enqueues one invitation mail whose link is `/accept-invitation`;
   - that user cannot sign in, and `access` for them returns `None` until they accept;
   - completing the reset with the token accepts the membership, and the workspace appears in `list_for`;
@@ -98,8 +99,8 @@
   - an engineer cannot invite; a maintainer cannot invite an owner;
   - email is normalized (`Ama@Example.COM ` matches `ama@example.com`);
   - the 21st invitation in an hour is rate limited.
-- [ ] **Step 2: Implement.** Mail is sent after commit, as in the auth flows.
-- [ ] **Step 3: Commit** `feat(web): invite people to a workspace`.
+- [x] **Step 2: Implement.** Mail is sent after commit, as in the auth flows.
+- [x] **Step 3: Commit** `feat(web): invite people to a workspace`.
 
 ### Task 4: Audit log reads and the project list
 

@@ -41,6 +41,9 @@ pub enum Policy {
     EmailVerification,
     Refresh,
     Mutation,
+    /// Keyed by the inviting user's id. Every invitation sends mail to an address
+    /// the inviter chose, so this caps how much of that one account can send.
+    Invitation,
 }
 
 impl Policy {
@@ -53,6 +56,7 @@ impl Policy {
             Self::EmailVerification => "email_verification",
             Self::Refresh => "refresh",
             Self::Mutation => "mutation",
+            Self::Invitation => "invitation",
         }
     }
 
@@ -65,6 +69,7 @@ impl Policy {
             Self::PasswordReset => 4,
             Self::Refresh => 120,
             Self::Mutation => 300,
+            Self::Invitation => 20,
         }
     }
 
@@ -72,7 +77,11 @@ impl Policy {
     pub const fn window_seconds(self) -> u64 {
         match self {
             Self::SignIn => 15 * 60,
-            Self::SignUp | Self::PasswordReset | Self::EmailVerification | Self::Refresh => 60 * 60,
+            Self::SignUp
+            | Self::PasswordReset
+            | Self::EmailVerification
+            | Self::Refresh
+            | Self::Invitation => 60 * 60,
             Self::Mutation => 60,
         }
     }

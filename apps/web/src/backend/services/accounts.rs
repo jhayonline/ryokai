@@ -80,7 +80,7 @@ pub fn normalise_email(email: &str) -> String {
 
 /// The same shape as the `users_email_shape` constraint: something, `@`, something,
 /// a dot, something, and no whitespace anywhere.
-fn email_is_plausible(email: &str) -> bool {
+pub(super) fn email_is_plausible(email: &str) -> bool {
     let Some((local, domain)) = email.split_once('@') else {
         return false;
     };
@@ -234,7 +234,7 @@ pub async fn verify_credentials(
 /// would race, which leaves catching the violation. It runs in a savepoint because
 /// in PostgreSQL a failed statement aborts the whole transaction; rolling back the
 /// savepoint keeps the outer transaction usable.
-async fn insert_user(
+pub(super) async fn insert_user(
     conn: &DatabaseTransaction,
     email: &str,
     name: &str,

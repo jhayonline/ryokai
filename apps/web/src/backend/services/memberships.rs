@@ -12,11 +12,16 @@ use serde_json::json;
 
 use super::{
     Refused, RequestContext,
+    accounts::{FieldError, email_is_plausible, insert_user, normalise_email},
     audit::{self, AuditAction, AuditEntry},
+    verification::retire_and_insert,
     workspaces::role_in,
 };
 use crate::backend::{
-    auth::rbac::{self, Capability},
+    auth::{
+        rbac::{self, Capability},
+        tokens::{self, INVITATION_TTL_SECONDS},
+    },
     db::{Scope, scope, scope::ScopedTx},
     models::enums::MemberRole,
 };
@@ -225,6 +230,201 @@ pub async fn remove(
         user_id: target.user_id,
         was_self,
     }))
+}
+
+/// Someone who has just been invited.
+pub struct Invited {
+    pub member_id: Uuid,
+    pub user_id: Uuid,
+    pub email: String,
+    pub name: String,
+    pub role: MemberRole,
+    /// The invitee cannot sign in yet. They were sent `setup_token` and join when
+    /// they use it to set a password.
+    pub needs_setup: bool,
+    /// Present exactly when `needs_setup` is. Sent by email, never stored in
+    /// plaintext.
+    pub setup_token: Option<String>,
+    pub workspace_name: String,
+    pub workspace_slug: String,
+}
+
+impl std::fmt::Debug for Invited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invited")
+            .field("member_id", &self.member_id)
+            .field("user_id", &self.user_id)
+            .field("role", &self.role)
+            .field("needs_setup", &self.needs_setup)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Invites someone to a workspace by email.
+///
+/// Someone who can already sign in is added at once: the workspace simply appears in
+/// their list. Anyone else (a new address, or someone invited before who never set a
+/// password) gets a pending membership and a set-a-password token. Until they use it
+/// they hold nothing, because every access check requires an accepted membership. A
+/// mistyped address therefore creates an inert row, not access for a stranger.
+///
+/// # Errors
+///
+/// Returns the database error if a query fails. A refused invitation writes nothing.
+pub async fn invite(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    email: &str,
+    role: MemberRole,
+    request: Option<RequestContext>,
+) -> loco_rs::Result<Result<Invited, Refused>> {
+    let email = normalise_email(email);
+    if !email_is_plausible(&email) {
+        return Ok(Err(Refused::Invalid(vec![FieldError {
+            field: "email",
+            message: "Enter an email address, like ama@example.com.".to_owned(),
+        }])));
+    }
+
+    let tx = scope::begin(db, Scope::workspace(workspace_id, actor)).await?;
+    let Some(actor_role) = role_in(&tx, workspace_id, actor).await? else {
+        return Ok(Err(Refused::NotFound));
+    };
+    if let Err(forbidden) = rbac::require(actor_role, Capability::MemberInvite) {
+        return Ok(Err(Refused::Forbidden(forbidden.0)));
+    }
+    if role > actor_role {
+        return Ok(Err(Refused::CannotGrant(role)));
+    }
+
+    let invitee = find_or_create_user(&tx, &email).await?;
+    let member = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO members (workspace_id, user_id, role, invited_by_user_id, accepted_at)
+             VALUES ($1, $2, $3::member_role, $4, CASE WHEN $5 THEN NULL ELSE now() END)
+             ON CONFLICT (workspace_id, user_id) DO NOTHING
+             RETURNING id",
+            [
+                workspace_id.into(),
+                invitee.id.into(),
+                role.as_str().into(),
+                actor.into(),
+                invitee.needs_setup.into(),
+            ],
+        ))
+        .await?;
+    let Some(member) = member else {
+        return Ok(Err(Refused::AlreadyMember));
+    };
+    let member_id: Uuid = member.try_get("", "id")?;
+
+    let setup_token = if invitee.needs_setup {
+        let token = tokens::new_opaque();
+        retire_and_insert(
+            tx.conn(),
+            "password_reset_tokens",
+            invitee.id,
+            &token.hash,
+            INVITATION_TTL_SECONDS,
+        )
+        .await?;
+        Some(token.token)
+    } else {
+        None
+    };
+
+    audit::record(
+        &tx,
+        AuditEntry {
+            workspace_id,
+            actor_user_id: Some(actor),
+            action: AuditAction::MemberInvited,
+            subject_type: "Member",
+            subject_id: Some(member_id),
+            before: None,
+            after: Some(json!({
+                "email": email,
+                "role": role.as_str(),
+                "newAccount": invitee.needs_setup,
+            })),
+            request,
+        },
+    )
+    .await?;
+
+    let workspace = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT name, slug FROM workspaces WHERE id = $1",
+            [workspace_id.into()],
+        ))
+        .await?
+        .ok_or_else(|| loco_rs::Error::string("workspace vanished during an invitation"))?;
+    tx.commit().await?;
+
+    Ok(Ok(Invited {
+        member_id,
+        user_id: invitee.id,
+        email,
+        name: invitee.name,
+        role,
+        needs_setup: invitee.needs_setup,
+        setup_token,
+        workspace_name: workspace.try_get("", "name")?,
+        workspace_slug: workspace.try_get("", "slug")?,
+    }))
+}
+
+struct Invitee {
+    id: Uuid,
+    name: String,
+    /// No credentials yet, so they cannot sign in.
+    needs_setup: bool,
+}
+
+async fn find_or_create_user(tx: &ScopedTx, email: &str) -> loco_rs::Result<Invitee> {
+    let find = || async {
+        tx.conn()
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT u.id, u.name, c.user_id IS NULL AS needs_setup
+                 FROM users u LEFT JOIN user_credentials c ON c.user_id = u.id
+                 WHERE u.email = $1 AND u.deleted_at IS NULL",
+                [email.into()],
+            ))
+            .await
+    };
+    if let Some(row) = find().await? {
+        return Ok(Invitee {
+            id: row.try_get("", "id")?,
+            name: row.try_get("", "name")?,
+            needs_setup: row.try_get("", "needs_setup")?,
+        });
+    }
+
+    // The name is a placeholder until they set up their account. The local part of
+    // the address reads better in a member list than an empty string.
+    let name = email.split('@').next().unwrap_or(email);
+    if let Some(id) = insert_user(tx.conn(), email, name).await? {
+        return Ok(Invitee {
+            id,
+            name: name.to_owned(),
+            needs_setup: true,
+        });
+    }
+    // Someone signed up with this address between the lookup and the insert.
+    let row = find()
+        .await?
+        .ok_or_else(|| loco_rs::Error::string("user vanished after a unique violation"))?;
+    Ok(Invitee {
+        id: row.try_get("", "id")?,
+        name: row.try_get("", "name")?,
+        needs_setup: row.try_get("", "needs_setup")?,
+    })
 }
 
 struct Target {

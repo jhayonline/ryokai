@@ -292,7 +292,7 @@ pub async fn reset_password(
 }
 
 /// Consumes a user's outstanding tokens in `table` and inserts a new one.
-async fn retire_and_insert<C: ConnectionTrait>(
+pub(super) async fn retire_and_insert<C: ConnectionTrait>(
     conn: &C,
     table: &'static str,
     user_id: Uuid,

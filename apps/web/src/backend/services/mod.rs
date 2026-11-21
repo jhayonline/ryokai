@@ -33,6 +33,8 @@ pub enum Refused {
     OwnRole,
     /// The change would leave the workspace without an accepted owner.
     LastOwner,
+    /// The invited person already has a membership here, accepted or pending.
+    AlreadyMember,
     /// The workspace, or the thing in it, does not exist or is not visible to the
     /// actor. The two are deliberately indistinguishable.
     NotFound,

@@ -16,6 +16,10 @@ pub const ACCESS_TOKEN_TTL_SECONDS: u64 = 15 * 60;
 pub const REFRESH_TOKEN_TTL_SECONDS: u64 = 30 * 24 * 60 * 60;
 pub const EMAIL_VERIFICATION_TTL_SECONDS: u64 = 24 * 60 * 60;
 pub const PASSWORD_RESET_TTL_SECONDS: u64 = 60 * 60;
+/// An invitation's set-a-password link. Stored as a password-reset token, but given
+/// a week rather than an hour: an invitation is often read the next working day,
+/// and an expired one has to be re-sent by someone else.
+pub const INVITATION_TTL_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 /// Tolerance for clock skew between the signer and the verifier.
 const ISSUED_AT_SKEW_SECONDS: u64 = 60;
