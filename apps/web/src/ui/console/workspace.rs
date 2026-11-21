@@ -1,6 +1,11 @@
 use leptos::prelude::*;
 
-use super::shell::{ConsolePage, ConsoleSection, ConsoleShell};
+use super::actions::{
+    ChangeRole, InviteMember, RemoveMember, RenameWorkspace, SignOutEverywhere, TeamMember,
+    load_settings, load_team,
+};
+use super::shell::{ConsolePage, ConsoleSection, ConsoleShell, workspace_slug};
+use crate::ui::auth::actions::FormState;
 
 #[component]
 pub fn UsagePage() -> impl IntoView {
@@ -313,8 +318,74 @@ fn PaymentMethod(label: &'static str, detail: &'static str, chosen: bool) -> imp
     }
 }
 
+/// The state a console form shows for its last submission.
+fn state_of(result: Option<Result<FormState, ServerFnError>>) -> FormState {
+    match result {
+        None => FormState::default(),
+        Some(Ok(state)) => state,
+        Some(Err(_)) => {
+            FormState::form_problem("Something went wrong on our side. Try again in a moment.")
+        }
+    }
+}
+
+/// A form's notice or whole-form problem, announced to screen readers.
+#[component]
+fn FormOutcome(state: Signal<FormState>) -> impl IntoView {
+    move || {
+        let state = state.get();
+        if let Some(problem) = state.problem("") {
+            Some(
+                view! { <p class="mt-4 text-base text-fail" role="alert">{problem}</p> }.into_any(),
+            )
+        } else {
+            state.notice.map(|notice| {
+                view! { <p class="mt-4 text-base text-ink-soft" role="status">{notice}</p> }
+                    .into_any()
+            })
+        }
+    }
+}
+
+#[component]
+fn FieldProblem(state: Signal<FormState>, field: &'static str) -> impl IntoView {
+    move || {
+        state.get().problem(field).map(|problem| {
+            view! { <p class="mt-1 text-sm text-fail">{problem}</p> }
+        })
+    }
+}
+
 #[component]
 pub fn TeamPage() -> impl IntoView {
+    let slug = workspace_slug();
+    let invite = ServerAction::<InviteMember>::new();
+    let change = ServerAction::<ChangeRole>::new();
+    let remove = ServerAction::<RemoveMember>::new();
+    let team = Resource::new_blocking(
+        move || {
+            (
+                slug.get(),
+                invite.version().get(),
+                change.version().get(),
+                remove.version().get(),
+            )
+        },
+        |(slug, ..)| load_team(slug),
+    );
+    let invite_state = Signal::derive(move || state_of(invite.value().get()));
+    let row_state = Signal::derive(move || {
+        // Whichever row form ran last speaks for the table.
+        let changed = change.value().get();
+        let removed = remove.value().get();
+        match (changed, removed) {
+            (_, Some(removed)) if remove.version().get() >= change.version().get() => {
+                state_of(Some(removed))
+            }
+            (changed, _) => state_of(changed),
+        }
+    });
+
     view! {
         <ConsoleShell active=ConsoleSection::Team>
             <ConsolePage title="Team" prose=true>
@@ -322,123 +393,248 @@ pub fn TeamPage() -> impl IntoView {
                     "An observer reads. An engineer deploys and reads secret values. A maintainer runs the workspace. An owner also pays for it."
                 </p>
 
-                <div class="mt-8">
-                    <table class="w-full border-collapse text-base">
-                        <thead>
-                            <tr class="border-b border-ink text-left">
-                                <th scope="col" class="py-2 pr-4 font-normal">"Member"</th>
-                                <th scope="col" class="py-2 pr-4 font-normal">"Role"</th>
-                                <th scope="col" class="py-2 font-normal"><span class="sr-only">"Actions"</span></th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <Member name="Ama Mensah" email="ama@northstar.dev" role="owner" own=true/>
-                            <Member name="Kojo Asare" email="kojo@northstar.dev" role="maintainer" own=false/>
-                            <Member name="Efua Owusu" email="efua@northstar.dev" role="engineer" own=false/>
-                        </tbody>
-                    </table>
+                <Suspense>
+                    {move || Suspend::new(async move {
+                        let Some(team) = team.await.ok().flatten() else {
+                            return view! {
+                                <p class="mt-8 text-base text-ink-soft">"This team is not available."</p>
+                            }.into_any();
+                        };
+                        let invitable = team.invitable_roles.clone();
+                        let assignable = team.assignable_roles.clone();
+                        view! {
+                            <div class="mt-8">
+                                <FormOutcome state=row_state/>
+                                <table class="w-full border-collapse text-base">
+                                    <thead>
+                                        <tr class="border-b border-ink text-left">
+                                            <th scope="col" class="py-2 pr-4 font-normal">"Member"</th>
+                                            <th scope="col" class="py-2 pr-4 font-normal">"Role"</th>
+                                            <th scope="col" class="py-2 font-normal"><span class="sr-only">"Actions"</span></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {team.members.into_iter().map(|member| view! {
+                                            <Member member assignable=assignable.clone() slug change remove/>
+                                        }).collect_view()}
+                                    </tbody>
+                                </table>
 
-                    <form novalidate class="plate mt-10 bg-paper">
-                        <div class="p-6">
-                            <h2 class="text-lg">"Invite someone"</h2>
-                            <p class="mt-2 max-w-[56ch] text-base leading-relaxed text-ink-soft">
-                                "They get an email with a link to set a password. Until they use it they have no access, so an address typed wrong costs nothing."
-                            </p>
-                            <div class="flex flex-wrap items-end gap-4">
-                                <div class="min-w-[16rem] flex-1">
-                                    <label for="invite-email" class="mt-5 block text-base">"Email"</label>
-                                    <input id="invite-email" name="email" type="email" class="control mt-2 w-full"/>
-                                </div>
-                                <div class="mt-5">
-                                    <label for="role" class="block text-base">"Role"</label>
-                                    <select id="role" name="role" class="mt-2 border border-ink bg-paper px-3 py-2.5 text-base">
-                                        <option value="observer">"observer"</option>
-                                        <option value="engineer" selected>"engineer"</option>
-                                        <option value="maintainer">"maintainer"</option>
-                                        <option value="owner">"owner"</option>
-                                    </select>
-                                </div>
-                                <button type="submit" class="btn btn--solid mt-5">"Send invitation"</button>
+                                {(!invitable.is_empty()).then(|| view! {
+                                    <InviteForm slug invite state=invite_state roles=invitable/>
+                                })}
                             </div>
-                        </div>
-                    </form>
-                </div>
+                        }.into_any()
+                    })}
+                </Suspense>
             </ConsolePage>
         </ConsoleShell>
     }
 }
 
 #[component]
-fn Member(name: &'static str, email: &'static str, role: &'static str, own: bool) -> impl IntoView {
+fn InviteForm(
+    slug: Signal<String>,
+    invite: ServerAction<InviteMember>,
+    state: Signal<FormState>,
+    roles: Vec<String>,
+) -> impl IntoView {
+    let default_role = if roles.iter().any(|role| role == "engineer") {
+        "engineer"
+    } else {
+        "observer"
+    };
+    view! {
+        <ActionForm action=invite attr:novalidate=true attr:class="plate mt-10 bg-paper">
+            <input type="hidden" name="workspace" value=move || slug.get()/>
+            <div class="p-6">
+                <h2 class="text-lg">"Invite someone"</h2>
+                <p class="mt-2 max-w-[56ch] text-base leading-relaxed text-ink-soft">
+                    "They get an email with a link to set a password. Until they use it they have no access, so an address typed wrong costs nothing."
+                </p>
+                <div class="flex flex-wrap items-end gap-4">
+                    <div class="min-w-[16rem] flex-1">
+                        <label for="invite-email" class="mt-5 block text-base">"Email"</label>
+                        <input id="invite-email" name="email" type="email" class="control mt-2 w-full"/>
+                    </div>
+                    <div class="mt-5">
+                        <label for="role" class="block text-base">"Role"</label>
+                        <select id="role" name="role" class="mt-2 border border-ink bg-paper px-3 py-2.5 text-base">
+                            {roles.into_iter().map(|role| {
+                                let selected = role == default_role;
+                                view! { <option value=role.clone() selected=selected>{role.clone()}</option> }
+                            }).collect_view()}
+                        </select>
+                    </div>
+                    <button type="submit" class="btn btn--solid mt-5">"Send invitation"</button>
+                </div>
+                <FieldProblem state field="email"/>
+                <FieldProblem state field="role"/>
+                <FormOutcome state/>
+            </div>
+        </ActionForm>
+    }
+}
+
+#[component]
+fn Member(
+    member: TeamMember,
+    assignable: Vec<String>,
+    slug: Signal<String>,
+    change: ServerAction<ChangeRole>,
+    remove: ServerAction<RemoveMember>,
+) -> impl IntoView {
+    let TeamMember {
+        id,
+        name,
+        email,
+        role,
+        pending,
+        you,
+        can_change_role,
+        can_remove,
+    } = member;
+    let remove_id = id.clone();
+    let role_cell = if can_change_role {
+        let label = format!("Role for {email}");
+        view! {
+            <ActionForm action=change attr:class="flex items-center gap-2">
+                <input type="hidden" name="workspace" value=move || slug.get()/>
+                <input type="hidden" name="member_id" value=id/>
+                <select name="role" aria-label=label class="border border-ink bg-paper px-2 py-1.5 text-base">
+                    {assignable.into_iter().map(|option| {
+                        let selected = option == role;
+                        view! { <option value=option.clone() selected=selected>{option.clone()}</option> }
+                    }).collect_view()}
+                </select>
+                <button type="submit" class="text-sm text-ink-soft underline hover:text-ink">"Change"</button>
+            </ActionForm>
+        }.into_any()
+    } else {
+        view! {
+            <span>
+                {role}
+                {you.then(|| view! { <span class="ml-2 text-sm text-ink-faint">"you"</span> })}
+            </span>
+        }
+        .into_any()
+    };
+
+    let action_cell = can_remove.then(|| {
+        let form = view! {
+            <ActionForm action=remove attr:class="inline">
+                <input type="hidden" name="workspace" value=move || slug.get()/>
+                <input type="hidden" name="member_id" value=remove_id/>
+                <button type="submit" class="text-base text-charge underline decoration-charge/40 hover:decoration-charge">
+                    {if you { "Leave this workspace" } else { "Remove" }}
+                </button>
+            </ActionForm>
+        };
+        if you {
+            // Leaving cannot be undone by the person who did it, so it takes a second,
+            // deliberate press. A <details> does that without the script.
+            view! {
+                <details class="inline-block text-left">
+                    <summary class="cursor-pointer text-base text-charge underline decoration-charge/40">"Leave"</summary>
+                    <p class="mt-2 max-w-[28ch] text-sm text-ink-soft">"You lose access until someone invites you again."</p>
+                    <div class="mt-2">{form}</div>
+                </details>
+            }.into_any()
+        } else {
+            form.into_any()
+        }
+    });
+
     view! {
         <tr class="border-b border-rule align-top">
             <td class="py-3 pr-4">
                 <span class="block">{name}</span>
-                <span class="block text-sm text-ink-faint">{email}</span>
+                <span class="block text-sm text-ink-faint">
+                    {email}
+                    {pending.then(|| view! { <span class="ml-2">"· invited"</span> })}
+                </span>
             </td>
-            <td class="py-3 pr-4">
-                {if own {
-                    view! { <span>{role}<span class="ml-2 text-sm text-ink-faint">"you"</span></span> }.into_any()
-                } else {
-                    view! {
-                        <select aria-label=format!("Role for {email}") class="border border-ink bg-paper px-2 py-1.5 text-base">
-                            <option selected=role == "observer">"observer"</option>
-                            <option selected=role == "engineer">"engineer"</option>
-                            <option selected=role == "maintainer">"maintainer"</option>
-                            <option selected=role == "owner">"owner"</option>
-                        </select>
-                    }.into_any()
-                }}
-            </td>
-            <td class="py-3 text-right">
-                <button type="button" class="text-base text-charge underline decoration-charge/40 hover:decoration-charge">
-                    {if own { "Leave" } else { "Remove" }}
-                </button>
-            </td>
+            <td class="py-3 pr-4">{role_cell}</td>
+            <td class="py-3 text-right">{action_cell}</td>
         </tr>
     }
 }
 
 #[component]
 pub fn SettingsPage() -> impl IntoView {
+    let slug = workspace_slug();
+    let rename = ServerAction::<RenameWorkspace>::new();
+    let everywhere = ServerAction::<SignOutEverywhere>::new();
+    let settings = Resource::new_blocking(
+        move || (slug.get(), rename.version().get()),
+        |(slug, _)| load_settings(slug),
+    );
+    let state = Signal::derive(move || state_of(rename.value().get()));
+
     view! {
         <ConsoleShell active=ConsoleSection::Settings>
             <ConsolePage title="Settings" prose=true>
-                <section class="mt-8">
-                    <h2 class="text-lg">"Workspace"</h2>
-                    <form novalidate class="mt-2">
-                        <label for="workspace-name" class="mt-5 block text-base">"Name"</label>
-                        <input id="workspace-name" name="name" value="Northstar" class="control mt-2 w-full"/>
-                        <div class="mt-4 flex items-center gap-4">
-                            <button type="submit" class="btn btn--solid">"Save changes"</button>
-                        </div>
-                    </form>
+                <Suspense>
+                    {move || Suspend::new(async move {
+                        let Some(settings) = settings.await.ok().flatten() else {
+                            return view! {
+                                <p class="mt-8 text-base text-ink-soft">"These settings are not available."</p>
+                            }.into_any();
+                        };
+                        let (slug, name) = (settings.slug.clone(), settings.name.clone());
+                        view! {
+                            <section class="mt-8">
+                                <h2 class="text-lg">"Workspace"</h2>
+                                {if settings.can_rename {
+                                    view! {
+                                        <ActionForm action=rename attr:novalidate=true attr:class="mt-2">
+                                            <input type="hidden" name="workspace" value=slug/>
+                                            <label for="workspace-name" class="mt-5 block text-base">"Name"</label>
+                                            <input id="workspace-name" name="name" value=name class="control mt-2 w-full"/>
+                                            <FieldProblem state field="name"/>
+                                            <div class="mt-4 flex items-center gap-4">
+                                                <button type="submit" class="btn btn--solid">"Save changes"</button>
+                                            </div>
+                                            <FormOutcome state/>
+                                        </ActionForm>
+                                    }.into_any()
+                                } else {
+                                    view! {
+                                        <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-base">
+                                            <dt class="text-ink-soft">"Name"</dt>
+                                            <dd>{settings.name.clone()}</dd>
+                                        </dl>
+                                    }.into_any()
+                                }}
 
-                    <dl class="rule-faint mt-6 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 pt-5 text-base">
-                        <dt class="text-ink-soft">"Address"</dt>
-                        <dd>
-                            <code class="text-ink">"northstar"</code>
-                            <p class="mt-1 max-w-[56ch] text-sm leading-relaxed text-ink-faint">
-                                "Fixed. It appears in your app URLs and in any DNS records you point at them, so renaming the workspace deliberately leaves it alone."
-                            </p>
-                        </dd>
-                        <dt class="text-ink-soft">"Your role"</dt>
-                        <dd>"owner"</dd>
-                    </dl>
-                </section>
+                                <dl class="rule-faint mt-6 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 pt-5 text-base">
+                                    <dt class="text-ink-soft">"Address"</dt>
+                                    <dd>
+                                        <code class="text-ink">{settings.slug.clone()}</code>
+                                        <p class="mt-1 max-w-[56ch] text-sm leading-relaxed text-ink-faint">
+                                            "Fixed. It appears in your app URLs and in any DNS records you point at them, so renaming the workspace deliberately leaves it alone."
+                                        </p>
+                                    </dd>
+                                    <dt class="text-ink-soft">"Your role"</dt>
+                                    <dd>{settings.role.clone()}</dd>
+                                </dl>
+                            </section>
 
-                <section class="rule mt-10 pt-6">
-                    <h2 class="text-lg">"Your account"</h2>
-                    <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-base">
-                        <dt class="text-ink-soft">"Email"</dt>
-                        <dd>"ama@northstar.dev"</dd>
-                    </dl>
-                    <div class="mt-6">
-                        <button type="button" class="border border-ink px-5 py-2.5 text-base transition-colors hover:bg-ink hover:text-paper">
-                            "Sign out everywhere"
-                        </button>
-                    </div>
-                </section>
+                            <section class="rule mt-10 pt-6">
+                                <h2 class="text-lg">"Your account"</h2>
+                                <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-base">
+                                    <dt class="text-ink-soft">"Email"</dt>
+                                    <dd>{settings.email.clone()}</dd>
+                                </dl>
+                                <ActionForm action=everywhere attr:class="mt-6">
+                                    <button type="submit" class="border border-ink px-5 py-2.5 text-base transition-colors hover:bg-ink hover:text-paper">
+                                        "Sign out everywhere"
+                                    </button>
+                                </ActionForm>
+                            </section>
+                        }.into_any()
+                    })}
+                </Suspense>
             </ConsolePage>
         </ConsoleShell>
     }

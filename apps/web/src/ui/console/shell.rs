@@ -14,7 +14,7 @@ pub enum ConsoleSection {
 }
 
 /// The workspace slug in the current URL.
-fn workspace_slug() -> Signal<String> {
+pub(super) fn workspace_slug() -> Signal<String> {
     let params = use_params_map();
     Signal::derive(move || params.read().get("workspace").unwrap_or_default())
 }

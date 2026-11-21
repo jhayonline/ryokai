@@ -29,7 +29,7 @@ impl FormState {
     }
 
     #[cfg_attr(not(feature = "ssr"), allow(dead_code))]
-    fn form_problem(message: impl Into<String>) -> Self {
+    pub(crate) fn form_problem(message: impl Into<String>) -> Self {
         Self {
             problems: vec![(String::new(), message.into())],
             notice: None,
@@ -37,7 +37,7 @@ impl FormState {
     }
 
     #[cfg_attr(not(feature = "ssr"), allow(dead_code))]
-    fn notice(message: impl Into<String>) -> Self {
+    pub(crate) fn notice(message: impl Into<String>) -> Self {
         Self {
             problems: Vec::new(),
             notice: Some(message.into()),
@@ -222,7 +222,7 @@ pub async fn current_viewer(workspace: Option<String>) -> Result<Option<Viewer>,
 
 /// Server-only plumbing shared by the functions above.
 #[cfg(feature = "ssr")]
-mod server {
+pub(crate) mod server {
     use axum::http::{header, request::Parts};
     use axum_extra::extract::cookie::CookieJar;
     use leptos::prelude::*;
@@ -236,7 +236,7 @@ mod server {
         services::{RequestContext, sessions::IssuedTokens},
     };
 
-    pub(super) fn context() -> Result<(AppContext, RequestContext), ServerFnError> {
+    pub(crate) fn context() -> Result<(AppContext, RequestContext), ServerFnError> {
         let ctx = use_context::<AppContext>()
             .ok_or_else(|| ServerFnError::new("application context missing"))?;
         let parts = use_context::<Parts>().ok_or_else(|| ServerFnError::new("request missing"))?;
@@ -252,7 +252,7 @@ mod server {
         ));
     }
 
-    pub(super) fn end_session(ctx: &AppContext) {
+    pub(crate) fn end_session(ctx: &AppContext) {
         apply(cookies::clear(CookieJar::new(), cookies::secure(ctx)));
     }
 

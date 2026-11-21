@@ -147,10 +147,10 @@ Errors: 404 for an unknown or invisible slug or member; 403 `{ code: "forbidden"
 - Settings: the name form posts `rename_workspace`, and the address and role come from the resource. "Sign out everywhere" calls the existing flow and redirects to `/sign-in`. A role without `WorkspaceUpdate` sees the name as text, not an input.
 - Team: members come from `memberships::list`; pending members show "invited". The role `<select>` and Remove are rendered only where the server would allow them (capability, rank, not own row). Each row is a small form so it works without WASM. The invite form shows field problems and a notice inline, using `FormState`. "Leave" on your own row confirms through a second submit and redirects to `/dashboard`.
 
-- [ ] **Step 1: Tests** in `auth_pages.rs` style: an SSR `GET /:ws/team` as owner contains every member's email and the invite form; as an observer it contains no `<select>` and no invite form; a form `POST` of `invite_member` then `GET` shows the new pending row; leaving as the sole owner shows the last-owner message inline.
-- [ ] **Step 2: Implement.**
+- [x] **Step 1: Tests** in `auth_pages.rs` style: an SSR `GET /:ws/team` as owner contains every member's email and the invite form; as an observer it contains no `<select>` and no invite form; a form `POST` of `invite_member` then `GET` shows the new pending row; leaving as the sole owner shows the last-owner message inline.
+- [x] **Step 2: Implement.**
 - [ ] **Step 3: Manual smoke:** invite a second address, open the link from the dev log in a private window, set a password, and land in the workspace as that role.
-- [ ] **Step 4: Commit** `feat(web): run settings and team from real data`.
+- [x] **Step 4: Commit** `feat(web): run settings and team from real data`.
 
 ### Task 7: Audit log page, workspace switcher and the real project list
 

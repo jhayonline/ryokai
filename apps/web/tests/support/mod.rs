@@ -77,6 +77,8 @@ pub struct Req {
     pub cookies: Vec<(String, String)>,
     pub origin: Option<String>,
     pub forwarded_for: Option<String>,
+    /// The page a browser says the request came from, as a plain form post sends it.
+    pub referer: Option<String>,
 }
 
 impl Req {
@@ -121,6 +123,12 @@ impl Req {
             request = request.add_header(
                 HeaderName::from_static("origin"),
                 HeaderValue::from_str(origin).unwrap(),
+            );
+        }
+        if let Some(referer) = &self.referer {
+            request = request.add_header(
+                HeaderName::from_static("referer"),
+                HeaderValue::from_str(referer).unwrap(),
             );
         }
         if let Some(ip) = &self.forwarded_for {
