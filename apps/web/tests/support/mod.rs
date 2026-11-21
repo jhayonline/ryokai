@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod fake_github;
+
 use loco_rs::{
     TestServer,
     app::{AppContext, Hooks},

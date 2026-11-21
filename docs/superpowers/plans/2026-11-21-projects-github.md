@@ -46,9 +46,9 @@
 - `api::{repositories(installation), repository(installation, id), branches(installation, full_name), head_commit(installation, full_name, branch), user_installations(user_token), exchange_code(code)}`.
 - `GithubError { InstallationMissing, Unavailable, NotFound, NotConfigured }`. Response bodies from GitHub are logged (truncated), never returned.
 
-- [ ] **Step 1: Failing tests** against the fake: the app JWT verifies with the public key, has `iss` = app id and expires within 10 minutes; a token is minted once and reused until 5 minutes before expiry; a 404 on minting is `InstallationMissing`; repositories page through `per_page=100`; a 500 from GitHub is `Unavailable` and its body is not in the error's text; with no configuration every call is `NotConfigured`.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): add the GitHub App client`.
+- [x] **Step 1: Failing tests** against the fake: the app JWT verifies with the public key, has `iss` = app id and expires within 10 minutes; a token is minted once and reused until 5 minutes before expiry; a 404 on minting is `InstallationMissing`; repositories page through `per_page=100`; a 500 from GitHub is `Unavailable` and its body is not in the error's text; with no configuration every call is `NotConfigured`.
+- [x] **Step 2: Implement.**
+- [x] **Step 3: Commit** `feat(web): add the GitHub App client`.
 
 ### Task 2: Entities for the build path
 

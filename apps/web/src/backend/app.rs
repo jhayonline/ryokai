@@ -14,7 +14,14 @@ use loco_rs::{
 
 use std::sync::Arc;
 
-use super::{auth, controllers, integrations::rate_limit::RateLimiter, leptos_host};
+use super::{
+    auth, controllers,
+    integrations::{
+        github::{Github, GithubConfig},
+        rate_limit::RateLimiter,
+    },
+    leptos_host,
+};
 
 #[derive(Debug)]
 pub struct RyokaiApp;
@@ -64,6 +71,10 @@ impl Hooks for RyokaiApp {
         ctx.shared_store.insert(Arc::new(RateLimiter::from_config(
             ctx.config.queue.as_ref(),
         )));
+        // Optional: without GitHub credentials the app still boots, and the pages
+        // that need GitHub say it is not set up.
+        ctx.shared_store
+            .insert(Arc::new(Github::new(GithubConfig::from_env())));
         Ok(ctx)
     }
 

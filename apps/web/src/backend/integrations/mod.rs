@@ -1,3 +1,5 @@
-//! Adapters for services outside the database: Valkey, mail and payment providers.
+//! Adapters for services outside the database: GitHub, Valkey, mail and payment
+//! providers.
 
+pub mod github;
 pub mod rate_limit;
