@@ -253,6 +253,33 @@ impl TestApp {
         &self.owner
     }
 
+    /// Points the running application at a GitHub App configuration, such as the
+    /// fake's. The server shares this store, so the next request sees it.
+    pub fn use_github(&self, config: ryokai_web_ui::backend::integrations::github::GithubConfig) {
+        use ryokai_web_ui::backend::integrations::github::Github;
+        self.app
+            .shared_store
+            .insert(std::sync::Arc::new(Github::new(Some(config))));
+    }
+
+    /// Posts raw bytes with the given headers, as a webhook sender does.
+    pub async fn post_raw(
+        &self,
+        path: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+    ) -> TestResponse {
+        use axum::http::{HeaderName, HeaderValue};
+        let mut request = self.server.post(path).bytes(body.to_vec().into());
+        for (name, value) in headers {
+            request = request.add_header(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        respond(request.await)
+    }
+
     /// The booted application's own pool, connected as `ryokai_app`.
     pub fn app_db(&self) -> &DatabaseConnection {
         &self.app.db

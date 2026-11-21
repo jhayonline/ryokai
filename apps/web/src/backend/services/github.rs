@@ -416,3 +416,71 @@ async fn mark_removed(
     tracing::info!(%workspace_id, installation_id, "GitHub no longer knows an installation");
     Ok(())
 }
+
+/// Whether a webhook delivery was written or had been already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recorded {
+    New,
+    /// GitHub redelivered something already stored. Not an error: answering one
+    /// with a 500 makes GitHub redeliver it again, indefinitely.
+    Duplicate,
+}
+
+/// Appends a verified delivery to `git_events`, for the builder to match against
+/// environments.
+///
+/// That matching is a read across every workspace, which this tier's role must never
+/// be able to do, so recording is all that happens here. The role can insert into
+/// `git_events` and nothing else, not even read it, which rules out `ON CONFLICT`
+/// (it reads the arbiter index). A duplicate delivery id is caught instead, inside a
+/// savepoint so the failed statement does not abort the transaction.
+///
+/// # Errors
+///
+/// Returns the database error for anything other than a duplicate.
+pub async fn record_event(
+    db: &DatabaseConnection,
+    delivery_id: &str,
+    event: &crate::backend::integrations::github::webhook::GitEvent,
+) -> loco_rs::Result<Recorded> {
+    use sea_orm::{SqlErr, TransactionTrait};
+
+    let tx = scope::begin(db, Scope::none()).await?;
+    let savepoint = tx.conn().begin().await?;
+    let inserted = savepoint
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO git_events
+                 (provider, event_name, delivery_id, installation_id, repository_id,
+                  full_name, branch, commit_sha, commit_message, pull_request_number,
+                  action, from_fork)
+             VALUES ('github', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            [
+                event.event_name.clone().into(),
+                delivery_id.into(),
+                event.installation_id.clone().into(),
+                event.repository_id.clone().into(),
+                event.full_name.clone().into(),
+                event.branch.clone().into(),
+                event.commit.clone().into(),
+                event.message.clone().into(),
+                event.pull_request_number.into(),
+                event.action.clone().into(),
+                event.from_fork.into(),
+            ],
+        ))
+        .await;
+    let recorded = match inserted {
+        Ok(_) => {
+            savepoint.commit().await?;
+            Recorded::New
+        }
+        Err(error) if matches!(error.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
+            savepoint.rollback().await?;
+            Recorded::Duplicate
+        }
+        Err(error) => return Err(error.into()),
+    };
+    tx.commit().await?;
+    Ok(recorded)
+}

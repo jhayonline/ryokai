@@ -14,6 +14,7 @@
 mod api;
 mod app;
 mod config;
+pub mod webhook;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 

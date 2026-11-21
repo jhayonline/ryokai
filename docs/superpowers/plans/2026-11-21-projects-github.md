@@ -115,7 +115,6 @@
 
 **Files:**
 - Create: `apps/web/src/backend/controllers/github_webhook.rs`, `apps/web/src/backend/integrations/github/webhook.rs`
-- Modify: `apps/web/src/backend/auth/origin.rs` (exempt this one path: GitHub is cross-site by definition and the signature authenticates it)
 - Create: `apps/web/tests/github_webhook.rs`
 
 **Behavior:** `POST /api/webhooks/github` takes the raw body and checks `X-Hub-Signature-256` with a constant-time compare (wrong length is `false`, never a panic). It requires `X-GitHub-Delivery`, parses the payload, and answers 204 to everything except the following, which are inserted into `git_events` in a savepoint that swallows only the unique violation:
@@ -124,7 +123,7 @@
 
 A redelivery is therefore a 204, not a 500 (the old bug that made GitHub redeliver forever). The fork check compares repository ids, not names.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - a bad, missing or wrong-length signature is 403 and writes nothing;
   - a valid push writes one event with the branch stripped of `refs/heads/` and the first line of the message;
   - the same delivery twice writes one row and answers 204 both times;
@@ -132,8 +131,9 @@ A redelivery is therefore a 204, not a 500 (the old bug that made GitHub redeliv
   - a fork pull request is recorded with `from_fork = true`;
   - a cross-site POST without an `Origin` match still reaches the handler, and the same-origin check still applies everywhere else;
   - unparseable JSON with a valid signature is 400.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): record verified GitHub webhooks`.
+- [x] **Step 2: Implement.**
+  - Outcome: `auth/origin.rs` needed no exemption. The same-origin check only applies to requests that carry an `Origin` header or a session cookie, and GitHub sends neither, so the endpoint is reachable as it stands and every test exercises that. `db/SCHEMA.md` gained the `git_events` section it was missing.
+- [x] **Step 3: Commit** `feat(web): record verified GitHub webhooks`.
 
 ### Task 6: API and pages
 

@@ -711,6 +711,29 @@ One attempt to make an environment run new code, and the thing a developer watch
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
 
+### `git_events`
+
+Verified webhook deliveries. The web tier appends and holds no other privilege on the table, not even SELECT; the builder matches events to environments, because that is a read across every workspace. Unique on (provider, delivery_id), so a redelivery cannot queue a second build.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `provider` | `git_provider` | no | — |
+| `event_name` | `text` | no | `push` or `pull_request`. Nothing else is stored. |
+| `delivery_id` | `text` | no | GitHub's `X-GitHub-Delivery`. |
+| `installation_id` | `text` | no | — |
+| `repository_id` | `text` | no | — |
+| `full_name` | `text` | no | — |
+| `branch` | `text` | no | Without `refs/heads/`. |
+| `commit_sha` | `text` | no | — |
+| `commit_message` | `text` | no | First line only; a pull request's title. |
+| `pull_request_number` | `integer` | yes | Null for a push. |
+| `action` | `text` | no | The pull request action; empty for a push. |
+| `from_fork` | `boolean` | no | A fork's code is never built with the workspace's secrets. |
+| `received_at` | `timestamptz` | no | — |
+| `processed_at` | `timestamptz` | yes | Set by the builder. |
+| `outcome` | `text` | yes | What the builder did with it. |
+
 ### `deployment_log_lines`
 
 One line of build output. Append-only, and redacted before it is written: a build log is the most common way a credential committed by accident becomes permanent.
