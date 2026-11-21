@@ -165,6 +165,61 @@ pub async fn sign_out() -> Result<(), ServerFnError> {
     Ok(())
 }
 
+/// The signed-in person, and their standing in the workspace being viewed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewer {
+    pub name: String,
+    pub email: String,
+    pub email_verified: bool,
+    pub workspace: Option<ViewedWorkspace>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewedWorkspace {
+    pub slug: String,
+    pub name: String,
+    pub role: String,
+}
+
+/// Who is looking, for the console shell. `None` when nobody is signed in.
+///
+/// `workspace` is `None` both when no slug is given and when the user has no access
+/// to it; the page guard has already redirected the second case away.
+#[server(prefix = "/_fn", endpoint = "current-viewer")]
+pub async fn current_viewer(workspace: Option<String>) -> Result<Option<Viewer>, ServerFnError> {
+    use crate::backend::{
+        auth::extract::CurrentUser, models::enums::MemberRole, services::workspaces,
+    };
+
+    let (ctx, _) = server::context()?;
+    let parts = expect_context::<axum::http::request::Parts>();
+    let Some(user) = CurrentUser::resolve(&ctx, &parts.headers).await? else {
+        return Ok(None);
+    };
+    let workspace = match workspace {
+        Some(slug) => workspaces::access(&ctx.db, user.user_id, &slug)
+            .await?
+            .map(|access| ViewedWorkspace {
+                slug: access.workspace.slug,
+                name: access.workspace.name,
+                role: match access.workspace.role {
+                    MemberRole::Observer => "observer",
+                    MemberRole::Engineer => "engineer",
+                    MemberRole::Maintainer => "maintainer",
+                    MemberRole::Owner => "owner",
+                }
+                .to_owned(),
+            }),
+        None => None,
+    };
+    Ok(Some(Viewer {
+        name: user.name,
+        email: user.email,
+        email_verified: user.email_verified,
+        workspace,
+    }))
+}
+
 /// Server-only plumbing shared by the functions above.
 #[cfg(feature = "ssr")]
 mod server {
