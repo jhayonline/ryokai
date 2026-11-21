@@ -224,6 +224,107 @@ pub async fn sign_out_everywhere() -> Result<(), ServerFnError> {
     Ok(())
 }
 
+/// One project row on the overview.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectLine {
+    pub name: String,
+    pub slug: String,
+}
+
+#[server(prefix = "/_fn", endpoint = "load-projects")]
+pub async fn load_projects(workspace: String) -> Result<Option<Vec<ProjectLine>>, ServerFnError> {
+    use crate::backend::services::projects;
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    Ok(projects::list(&ctx.db, access.workspace.id, user.user_id)
+        .await?
+        .ok()
+        .map(|projects| {
+            projects
+                .into_iter()
+                .map(|project| ProjectLine {
+                    name: project.name,
+                    slug: project.slug,
+                })
+                .collect()
+        }))
+}
+
+/// The audit log page's data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuditView {
+    /// The viewer's role cannot read the log. Carries their role, so the page can say
+    /// what changed rather than silently sending them elsewhere.
+    Refused { role: String },
+    Page {
+        entries: Vec<AuditLine>,
+        /// The `before` value for the next, older page.
+        next: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditLine {
+    /// UTC, minute precision: `2026-11-21 14:03`.
+    pub when: String,
+    pub actor: String,
+    pub action: String,
+    pub subject: String,
+    /// `before → after`, as compact `key: value` text. Empty when nothing was recorded.
+    pub change: String,
+}
+
+#[server(prefix = "/_fn", endpoint = "load-audit")]
+pub async fn load_audit(
+    workspace: String,
+    before: Option<String>,
+) -> Result<Option<AuditView>, ServerFnError> {
+    use crate::backend::services::{Refused, audit};
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let before = before.as_deref().and_then(server::uuid);
+    Ok(
+        match audit::page(&ctx.db, access.workspace.id, user.user_id, before).await? {
+            Ok(page) => Some(AuditView::Page {
+                entries: page.entries.iter().map(server::audit_line).collect(),
+                next: page.next.map(|next| next.to_string()),
+            }),
+            Err(Refused::Forbidden(_)) => Some(AuditView::Refused {
+                role: access.workspace.role.as_str().to_owned(),
+            }),
+            Err(_) => None,
+        },
+    )
+}
+
+/// Creates a workspace owned by the signed-in person and opens it.
+#[server(prefix = "/_fn", endpoint = "create-workspace")]
+pub async fn create_workspace(name: String) -> Result<FormState, ServerFnError> {
+    use crate::backend::{auth::extract::CurrentUser, flows};
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let parts = expect_context::<axum::http::request::Parts>();
+    let Some(user) = CurrentUser::resolve(&ctx, &parts.headers).await? else {
+        leptos_axum::redirect("/sign-in");
+        return Ok(FormState::default());
+    };
+    Ok(
+        match flows::create_workspace(&ctx, &user, &name, request).await? {
+            Ok(created) => {
+                leptos_axum::redirect(&format!("/{}", created.slug));
+                FormState::default()
+            }
+            Err(refusal) => server::refused(refusal),
+        },
+    )
+}
+
 #[cfg(feature = "ssr")]
 mod server {
     use leptos::prelude::*;
@@ -262,6 +363,57 @@ mod server {
 
     pub(super) fn uuid(value: &str) -> Option<Uuid> {
         Uuid::parse_str(value).ok()
+    }
+
+    /// One audit entry, phrased for the page.
+    pub(super) fn audit_line(
+        entry: &crate::backend::services::audit::AuditRow,
+    ) -> super::AuditLine {
+        super::AuditLine {
+            when: entry
+                .created_at
+                .naive_utc()
+                .format("%Y-%m-%d %H:%M")
+                .to_string(),
+            actor: match (&entry.actor_name, &entry.actor_email) {
+                (Some(name), Some(email)) => format!("{name} ({email})"),
+                (_, Some(email)) => email.clone(),
+                _ => "Ryokai".to_owned(),
+            },
+            action: entry.action.clone(),
+            subject: entry.subject_type.clone(),
+            change: change(entry.before.as_ref(), entry.after.as_ref()),
+        }
+    }
+
+    /// `name: Mine → Northstar, role: engineer`, from an entry's before and after.
+    fn change(before: Option<&serde_json::Value>, after: Option<&serde_json::Value>) -> String {
+        use serde_json::Value;
+
+        let empty = serde_json::Map::new();
+        let as_map = |value: Option<&Value>| match value {
+            Some(Value::Object(map)) => map.clone(),
+            _ => empty.clone(),
+        };
+        let (before, after) = (as_map(before), as_map(after));
+        let show = |value: &Value| match value {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+
+        let mut keys: Vec<&String> = before.keys().chain(after.keys()).collect();
+        keys.sort();
+        keys.dedup();
+        keys.into_iter()
+            .filter_map(|key| match (before.get(key), after.get(key)) {
+                (Some(was), Some(now)) if was == now => None,
+                (Some(was), Some(now)) => Some(format!("{key}: {} → {}", show(was), show(now))),
+                (None, Some(now)) => Some(format!("{key}: {}", show(now))),
+                (Some(was), None) => Some(format!("{key}: {}", show(was))),
+                (None, None) => None,
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     pub(super) fn gone() -> FormState {

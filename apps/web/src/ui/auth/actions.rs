@@ -172,6 +172,8 @@ pub struct Viewer {
     pub email: String,
     pub email_verified: bool,
     pub workspace: Option<ViewedWorkspace>,
+    /// Every workspace this person has joined, oldest first, for the switcher.
+    pub workspaces: Vec<WorkspaceLink>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +181,22 @@ pub struct ViewedWorkspace {
     pub slug: String,
     pub name: String,
     pub role: String,
+    /// Dotted capability names (`audit.read`), so the console can hide what this
+    /// role cannot do. The server checks again on every request regardless.
+    pub capabilities: Vec<String>,
+}
+
+impl ViewedWorkspace {
+    #[must_use]
+    pub fn can(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|held| held == capability)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceLink {
+    pub slug: String,
+    pub name: String,
 }
 
 /// Who is looking, for the console shell. `None` when nobody is signed in.
@@ -187,9 +205,7 @@ pub struct ViewedWorkspace {
 /// to it; the page guard has already redirected the second case away.
 #[server(prefix = "/_fn", endpoint = "current-viewer")]
 pub async fn current_viewer(workspace: Option<String>) -> Result<Option<Viewer>, ServerFnError> {
-    use crate::backend::{
-        auth::extract::CurrentUser, models::enums::MemberRole, services::workspaces,
-    };
+    use crate::backend::{auth::extract::CurrentUser, services::workspaces};
 
     let (ctx, _) = server::context()?;
     let parts = expect_context::<axum::http::request::Parts>();
@@ -200,23 +216,31 @@ pub async fn current_viewer(workspace: Option<String>) -> Result<Option<Viewer>,
         Some(slug) => workspaces::access(&ctx.db, user.user_id, &slug)
             .await?
             .map(|access| ViewedWorkspace {
+                capabilities: access
+                    .capabilities
+                    .iter()
+                    .map(|capability| capability.as_str().to_owned())
+                    .collect(),
+                role: access.workspace.role.as_str().to_owned(),
                 slug: access.workspace.slug,
                 name: access.workspace.name,
-                role: match access.workspace.role {
-                    MemberRole::Observer => "observer",
-                    MemberRole::Engineer => "engineer",
-                    MemberRole::Maintainer => "maintainer",
-                    MemberRole::Owner => "owner",
-                }
-                .to_owned(),
             }),
         None => None,
     };
+    let workspaces = workspaces::list_for(&ctx.db, user.user_id)
+        .await?
+        .into_iter()
+        .map(|joined| WorkspaceLink {
+            slug: joined.slug,
+            name: joined.name,
+        })
+        .collect();
     Ok(Some(Viewer {
         name: user.name,
         email: user.email,
         email_verified: user.email_verified,
         workspace,
+        workspaces,
     }))
 }
 
