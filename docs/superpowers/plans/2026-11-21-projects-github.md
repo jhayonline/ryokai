@@ -56,9 +56,10 @@
 - Create: `apps/web/src/backend/models/{github_installations,git_sources,environments,deployments}.rs` and the enums they need (`environment_kind`, `environment_status`, `deployment_trigger`, `deployment_status`, `git_provider`, `builder`, `framework`, `sleep_blocker`)
 - Modify: `apps/web/tests/entity_schema.rs`
 
-- [ ] **Step 1: Failing drift test** for the four tables.
-- [ ] **Step 2: Write the entities** from `db/SCHEMA.md` and migrations `m0004`, `m0011`, `m0016`, `m0027`, `m0029` and `m0039`.
-- [ ] **Step 3: Commit** `feat(web): add project, environment and deployment entities`.
+- [x] **Step 1: Failing drift test** for the four tables.
+- [x] **Step 2: Write the entities** from `db/SCHEMA.md` and migrations `m0004`, `m0011`, `m0016`, `m0027`, `m0029` and `m0039`.
+  - Outcome: the drift test caught `environments.source_pull_request` (m0039), which `db/SCHEMA.md` did not list; the entity and the reference now include it. A second test now checks every entity enum's values against PostgreSQL's, in order.
+- [x] **Step 3: Commit** `feat(web): add project, environment and deployment entities`.
 
 ### Task 3: Connecting GitHub to a workspace
 

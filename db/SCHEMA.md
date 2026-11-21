@@ -468,6 +468,7 @@ A running copy of a project, and the unit that has a URL, secrets, a database an
 | `hostname` | `text` | no | The hostname this environment is served on. Written by the controller, which derives it, so the dashboard and the Ingress can never disagree about the URL. Empty until first reconciled. |
 | `sleep_blocker` | `sleep_blocker` | no | Whether this environment may sleep, and why not when it may not. The warden decides and writes it; everything else reads it, so the rule lives in one place rather than in two that drift apart. |
 | `active_revision_id` | `uuid` | yes | The revision currently meant to be serving. Null before the first deploy. Set by a deploy or a rollback; the controller makes the cluster match it. |
+| `source_pull_request` | `integer` | yes | The pull request a preview environment belongs to. Null for every other kind of environment. Teardown finds the environment by it from nothing but a webhook. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
 | `deleted_at` | `timestamptz` | yes | Set when soft-deleted; excluded from every default query. |

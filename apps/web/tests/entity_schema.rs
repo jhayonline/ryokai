@@ -6,12 +6,17 @@ mod support;
 use std::collections::BTreeMap;
 
 use ryokai_web_ui::backend::models::{
-    audit_log_entries, email_verification_tokens, members, password_reset_tokens, projects,
+    audit_log_entries, deployments, email_verification_tokens,
+    enums::{
+        Builder, DeploymentStatus, DeploymentTrigger, EnvironmentKind, EnvironmentStatus,
+        Framework, GitProvider, MemberRole, SleepBlocker,
+    },
+    environments, git_sources, github_installations, members, password_reset_tokens, projects,
     refresh_tokens, sessions, user_credentials, users, wallets, workspaces,
 };
 use sea_orm::{
-    ColumnTrait, ColumnType, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
-    IdenStatic, Iterable, Statement,
+    ActiveEnum, ColumnTrait, ColumnType, ConnectionTrait, DatabaseConnection, DbBackend,
+    EntityTrait, IdenStatic, Iterable, Statement,
 };
 
 /// (nullable, coarse PostgreSQL type) per column name.
@@ -21,6 +26,7 @@ fn coarse(column_type: &ColumnType) -> String {
     match column_type {
         ColumnType::Uuid => "uuid",
         ColumnType::String(_) | ColumnType::Text => "text",
+        ColumnType::Integer => "int4",
         ColumnType::BigInteger => "int8",
         ColumnType::TimestampWithTimeZone => "timestamptz",
         ColumnType::Binary(_) | ColumnType::VarBinary(_) | ColumnType::Blob => "bytea",
@@ -95,4 +101,48 @@ async fn identity_and_tenancy_entities_match_the_migrated_schema() {
     assert_matches::<email_verification_tokens::Entity>(db).await;
     assert_matches::<password_reset_tokens::Entity>(db).await;
     assert_matches::<projects::Entity>(db).await;
+    assert_matches::<github_installations::Entity>(db).await;
+    assert_matches::<git_sources::Entity>(db).await;
+    assert_matches::<environments::Entity>(db).await;
+    assert_matches::<deployments::Entity>(db).await;
+}
+
+/// The Rust enum's values, in declaration order, against PostgreSQL's labels in
+/// theirs. Order matters where a type is compared, as `MemberRole` is.
+async fn assert_enum<E>(db: &DatabaseConnection)
+where
+    E: ActiveEnum<Value = String> + Iterable,
+{
+    let name = E::name().to_string();
+    let rust: Vec<String> = E::iter().map(|value| value.to_value()).collect();
+    let postgres: Vec<String> = db
+        .query_all_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!("SELECT unnest(enum_range(NULL::{name}))::text AS label"),
+        ))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.try_get("", "label").unwrap())
+        .collect();
+    assert_eq!(
+        rust, postgres,
+        "enum `{name}` has drifted from the migrated schema"
+    );
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn enums_match_the_migrated_schema() {
+    let app = support::TestApp::boot().await;
+    let db = app.owner();
+    assert_enum::<MemberRole>(db).await;
+    assert_enum::<GitProvider>(db).await;
+    assert_enum::<EnvironmentKind>(db).await;
+    assert_enum::<EnvironmentStatus>(db).await;
+    assert_enum::<DeploymentTrigger>(db).await;
+    assert_enum::<DeploymentStatus>(db).await;
+    assert_enum::<Builder>(db).await;
+    assert_enum::<Framework>(db).await;
+    assert_enum::<SleepBlocker>(db).await;
 }

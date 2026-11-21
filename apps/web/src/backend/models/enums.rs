@@ -1,4 +1,4 @@
-//! PostgreSQL enum types used by the identity and tenancy entities.
+//! PostgreSQL enum types used by the entities.
 
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -89,4 +89,267 @@ pub enum SessionRevocationReason {
     RefreshTokenReuse,
     #[sea_orm(string_value = "administrative")]
     Administrative,
+}
+
+// --- the build path -------------------------------------------------------
+
+/// Where a project's code is hosted.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum, Serialize, Deserialize,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "git_provider")]
+#[serde(rename_all = "snake_case")]
+pub enum GitProvider {
+    #[sea_orm(string_value = "github")]
+    Github,
+}
+
+impl GitProvider {
+    /// The PostgreSQL label.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Github => "github",
+        }
+    }
+}
+
+/// Whether an environment is a project's production one or a preview.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum, Serialize, Deserialize,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "environment_kind")]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentKind {
+    #[sea_orm(string_value = "production")]
+    Production,
+    #[sea_orm(string_value = "preview")]
+    Preview,
+}
+
+impl EnvironmentKind {
+    /// The PostgreSQL label.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Production => "production",
+            Self::Preview => "preview",
+        }
+    }
+}
+
+/// Where an environment is in its life.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum, Serialize, Deserialize,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "environment_status")]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentStatus {
+    #[sea_orm(string_value = "created")]
+    Created,
+    #[sea_orm(string_value = "deploying")]
+    Deploying,
+    #[sea_orm(string_value = "running")]
+    Running,
+    #[sea_orm(string_value = "sleeping")]
+    Sleeping,
+    #[sea_orm(string_value = "suspended")]
+    Suspended,
+    #[sea_orm(string_value = "failed")]
+    Failed,
+    #[sea_orm(string_value = "archived")]
+    Archived,
+}
+
+impl EnvironmentStatus {
+    /// The PostgreSQL label.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Deploying => "deploying",
+            Self::Running => "running",
+            Self::Sleeping => "sleeping",
+            Self::Suspended => "suspended",
+            Self::Failed => "failed",
+            Self::Archived => "archived",
+        }
+    }
+}
+
+/// What started a deployment.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum, Serialize, Deserialize,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "deployment_trigger")]
+#[serde(rename_all = "snake_case")]
+pub enum DeploymentTrigger {
+    #[sea_orm(string_value = "push")]
+    Push,
+    #[sea_orm(string_value = "manual")]
+    Manual,
+    #[sea_orm(string_value = "rollback")]
+    Rollback,
+    #[sea_orm(string_value = "api")]
+    Api,
+}
+
+impl DeploymentTrigger {
+    /// The PostgreSQL label.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Push => "push",
+            Self::Manual => "manual",
+            Self::Rollback => "rollback",
+            Self::Api => "api",
+        }
+    }
+}
+
+/// Where a deployment has got to, in pipeline order.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum, Serialize, Deserialize,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "deployment_status")]
+#[serde(rename_all = "snake_case")]
+pub enum DeploymentStatus {
+    #[sea_orm(string_value = "queued")]
+    Queued,
+    #[sea_orm(string_value = "detecting")]
+    Detecting,
+    #[sea_orm(string_value = "building")]
+    Building,
+    #[sea_orm(string_value = "publishing")]
+    Publishing,
+    #[sea_orm(string_value = "releasing")]
+    Releasing,
+    #[sea_orm(string_value = "live")]
+    Live,
+    #[sea_orm(string_value = "failed")]
+    Failed,
+    #[sea_orm(string_value = "cancelled")]
+    Cancelled,
+}
+
+impl DeploymentStatus {
+    /// The PostgreSQL label.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Detecting => "detecting",
+            Self::Building => "building",
+            Self::Publishing => "publishing",
+            Self::Releasing => "releasing",
+            Self::Live => "live",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// How an image is built.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum, Serialize, Deserialize,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "builder")]
+#[serde(rename_all = "snake_case")]
+pub enum Builder {
+    #[sea_orm(string_value = "buildpack")]
+    Buildpack,
+    #[sea_orm(string_value = "dockerfile")]
+    Dockerfile,
+}
+
+impl Builder {
+    /// The PostgreSQL label.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Buildpack => "buildpack",
+            Self::Dockerfile => "dockerfile",
+        }
+    }
+}
+
+/// What detection found the repository to be.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum, Serialize, Deserialize,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "framework")]
+#[serde(rename_all = "snake_case")]
+pub enum Framework {
+    #[sea_orm(string_value = "nextjs")]
+    NextJs,
+    #[sea_orm(string_value = "nuxt")]
+    Nuxt,
+    #[sea_orm(string_value = "laravel")]
+    Laravel,
+    #[sea_orm(string_value = "django")]
+    Django,
+    #[sea_orm(string_value = "rails")]
+    Rails,
+    #[sea_orm(string_value = "go")]
+    Go,
+    #[sea_orm(string_value = "node")]
+    Node,
+    #[sea_orm(string_value = "static")]
+    Static,
+    #[sea_orm(string_value = "dockerfile")]
+    Dockerfile,
+    #[sea_orm(string_value = "unknown")]
+    Unknown,
+}
+
+impl Framework {
+    /// The PostgreSQL label.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NextJs => "nextjs",
+            Self::Nuxt => "nuxt",
+            Self::Laravel => "laravel",
+            Self::Django => "django",
+            Self::Rails => "rails",
+            Self::Go => "go",
+            Self::Node => "node",
+            Self::Static => "static",
+            Self::Dockerfile => "dockerfile",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Why an environment may not sleep, or `eligible` when it may.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum, Serialize, Deserialize,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "sleep_blocker")]
+#[serde(rename_all = "snake_case")]
+pub enum SleepBlocker {
+    #[sea_orm(string_value = "eligible")]
+    Eligible,
+    #[sea_orm(string_value = "not_web")]
+    NotWeb,
+    #[sea_orm(string_value = "replica_floor")]
+    ReplicaFloor,
+    #[sea_orm(string_value = "always_warm")]
+    AlwaysWarm,
+    #[sea_orm(string_value = "profile_disabled")]
+    ProfileDisabled,
+}
+
+impl SleepBlocker {
+    /// The PostgreSQL label.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Eligible => "eligible",
+            Self::NotWeb => "not_web",
+            Self::ReplicaFloor => "replica_floor",
+            Self::AlwaysWarm => "always_warm",
+            Self::ProfileDisabled => "profile_disabled",
+        }
+    }
 }
