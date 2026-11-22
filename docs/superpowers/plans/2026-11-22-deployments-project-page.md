@@ -169,9 +169,10 @@ The **project list** rows gain a small version of the picture.
 - The list shows real deployments, filterable by project.
 - The detail page shows the stages as a progress line (queued, detecting, building, publishing, releasing, live), the failure reason in plain words, and the build log: persisted lines first, then live through `relay` while the build runs.
 
-- [ ] **Step 1: Tests** in the same style as Task 6.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): show real deployments and build logs`.
+- [x] **Step 1: Tests** in the same style as Task 6.
+- [x] **Step 2: Implement.**
+  - Outcome: the build log starts from the stored lines and, while the build runs, follows `relay`, skipping any line already shown by its sequence number. When the stream ends the page refreshes its status and stages without a reload. A failure is marked on the stage it happened in, worked out from the last stage that has a time.
+- [x] **Step 3: Commit** `feat(web): show real deployments and build logs`.
 
 ### Task 8: Acceptance gate
 

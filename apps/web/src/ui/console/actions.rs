@@ -843,6 +843,202 @@ pub async fn watch_logs(
     .map(|stream| stream.url))
 }
 
+/// The deployment list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeploymentsView {
+    pub rows: Vec<DeploymentListRow>,
+    /// The `before` value for older deployments, when there are more.
+    pub next: Option<String>,
+    /// Every project, for the filter: `(slug, name)`.
+    pub projects: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeploymentListRow {
+    pub id: String,
+    pub project: String,
+    pub environment: String,
+    pub status: String,
+    pub framework: String,
+    /// `main · 4b1df28`.
+    pub source: String,
+    pub message: String,
+    pub trigger: String,
+    pub when: String,
+    pub failure: Option<String>,
+}
+
+#[server(prefix = "/_fn", endpoint = "load-deployments")]
+pub async fn load_deployments(
+    workspace: String,
+    project: Option<String>,
+    before: Option<String>,
+) -> Result<Option<DeploymentsView>, ServerFnError> {
+    use crate::backend::services::{deployments, projects};
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let ws = access.workspace.id;
+    let project = project.filter(|slug| !slug.is_empty());
+    let Ok(page) = deployments::list(
+        &ctx.db,
+        ws,
+        user.user_id,
+        project.as_deref(),
+        before.as_deref().and_then(server::uuid),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let projects = projects::list(&ctx.db, ws, user.user_id)
+        .await?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|project| (project.slug, project.name))
+        .collect();
+    let now = chrono::Utc::now();
+    Ok(Some(DeploymentsView {
+        rows: page
+            .rows
+            .into_iter()
+            .map(|row| DeploymentListRow {
+                id: row.id.to_string(),
+                project: row.project_name,
+                environment: row.environment_name,
+                source: server::source(&row.branch, &row.commit),
+                status: row.status,
+                framework: row.framework,
+                message: row.message,
+                trigger: row.trigger,
+                when: server::when(row.queued_at, now),
+                failure: row.failure_reason,
+            })
+            .collect(),
+        next: page.next.map(|id| id.to_string()),
+        projects,
+    }))
+}
+
+/// One deployment's page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeploymentView {
+    pub id: String,
+    pub project_name: String,
+    pub project_slug: String,
+    pub environment: String,
+    pub status: String,
+    pub trigger: String,
+    pub repository: Option<String>,
+    pub branch: String,
+    pub commit: String,
+    pub message: String,
+    pub framework: String,
+    pub image_digest: Option<String>,
+    pub revision: Option<i32>,
+    pub failure: Option<String>,
+    pub stages: Vec<Stage>,
+    /// Still on its way to live or failed: the page follows the log live.
+    pub in_flight: bool,
+    /// `(sequence, stream, message)`.
+    pub lines: Vec<(i32, String, String)>,
+}
+
+/// One step of the way from queued to live.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stage {
+    pub name: String,
+    /// `done`, `current`, `failed` or `waiting`.
+    pub state: String,
+    /// When it began or finished, as "3 minutes ago", when known.
+    pub at: Option<String>,
+}
+
+#[server(prefix = "/_fn", endpoint = "load-deployment")]
+pub async fn load_deployment(
+    workspace: String,
+    id: String,
+) -> Result<Option<DeploymentView>, ServerFnError> {
+    use crate::backend::services::deployments;
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let Some(id) = server::uuid(&id) else {
+        return Ok(None);
+    };
+    let ws = access.workspace.id;
+    let Ok(found) = deployments::detail(&ctx.db, ws, user.user_id, id).await? else {
+        return Ok(None);
+    };
+    let lines = deployments::log(&ctx.db, ws, user.user_id, id, None)
+        .await?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|line| (line.sequence, line.stream, line.message))
+        .collect();
+    let now = chrono::Utc::now();
+    let row = &found.row;
+    let in_flight = matches!(
+        row.status.as_str(),
+        "queued" | "detecting" | "building" | "publishing" | "releasing"
+    );
+    Ok(Some(DeploymentView {
+        stages: server::stages(&found, now),
+        id: row.id.to_string(),
+        project_name: row.project_name.clone(),
+        project_slug: row.project_slug.clone(),
+        environment: row.environment_name.clone(),
+        status: row.status.clone(),
+        trigger: row.trigger.clone(),
+        repository: found.repository.clone(),
+        branch: row.branch.clone(),
+        commit: row.commit.clone(),
+        message: row.message.clone(),
+        framework: row.framework.clone(),
+        image_digest: found.image_digest.clone(),
+        revision: found.revision_version,
+        failure: row.failure_reason.clone(),
+        in_flight,
+        lines,
+    }))
+}
+
+/// A signed address for a build's live log on `relay`.
+#[server(prefix = "/_fn", endpoint = "watch-build")]
+pub async fn watch_build(workspace: String, id: String) -> Result<Option<String>, ServerFnError> {
+    use crate::backend::{
+        flows,
+        services::log_streams::{self, StreamScope},
+    };
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let Some(id) = server::uuid(&id) else {
+        return Ok(None);
+    };
+    let key =
+        log_streams::key_from_secret(&String::from_utf8_lossy(&flows::github_state_secret(&ctx)?))?;
+    Ok(log_streams::open(
+        &ctx.db,
+        &key,
+        &log_streams::relay_origin(),
+        access.workspace.id,
+        user.user_id,
+        StreamScope::Build,
+        id,
+        chrono::Utc::now(),
+    )
+    .await?
+    .ok()
+    .map(|stream| stream.url))
+}
+
 #[cfg(feature = "ssr")]
 mod server {
     use leptos::prelude::*;
@@ -993,6 +1189,68 @@ mod server {
             }
             _ => at.format("%b %-d, %Y").to_string(),
         }
+    }
+
+    /// `main · 4b1df28`, or just the branch before the commit is known.
+    pub(super) fn source(branch: &str, commit: &str) -> String {
+        if commit.is_empty() {
+            branch.to_owned()
+        } else {
+            format!("{branch} · {}", &commit[..commit.len().min(7)])
+        }
+    }
+
+    /// The way from queued to live, with where this deployment is on it.
+    pub(super) fn stages(
+        found: &crate::backend::services::deployments::DeploymentDetail,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<super::Stage> {
+        const ORDER: [&str; 6] = [
+            "queued",
+            "detecting",
+            "building",
+            "publishing",
+            "releasing",
+            "live",
+        ];
+        let row = &found.row;
+        let at = |time: Option<chrono::DateTime<chrono::FixedOffset>>| time.map(|t| when(t, now));
+        let times = [
+            Some(row.queued_at),
+            found.started_at,
+            found.build_started_at,
+            found.build_finished_at,
+            None,
+            if row.status == "live" {
+                row.finished_at
+            } else {
+                None
+            },
+        ];
+        // How far it got. A failure is placed after the last step that has a time.
+        let reached = match row.status.as_str() {
+            "failed" | "cancelled" => times.iter().rposition(Option::is_some).unwrap_or(0),
+            status => ORDER.iter().position(|stage| *stage == status).unwrap_or(0),
+        };
+        let stopped = matches!(row.status.as_str(), "failed" | "cancelled");
+        ORDER
+            .iter()
+            .enumerate()
+            .map(|(index, name)| super::Stage {
+                name: (*name).to_owned(),
+                state: if index < reached || (index == reached && row.status == "live") {
+                    "done"
+                } else if index == reached && stopped {
+                    "failed"
+                } else if index == reached {
+                    "current"
+                } else {
+                    "waiting"
+                }
+                .to_owned(),
+                at: at(times[index]),
+            })
+            .collect()
     }
 
     pub(super) fn gone() -> FormState {
