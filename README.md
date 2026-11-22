@@ -86,6 +86,23 @@ to the terminal; without it the development mailer discards messages. Leave the
 signing secrets commented out locally: an empty value overrides the development
 default and the server fails to start.
 
+### Deploying for real locally
+
+Deploy in the browser queues a build; four workers take it from there. They run on
+this machine against the local cluster and the compose database:
+
+```sh
+deploy/cluster/toolchain.sh        # kubectl, k3d and helm into .bin
+deploy/cluster/cluster.sh up       # the cluster; downloads about 1.5GB the first time
+deploy/local/workers.sh roles      # local passwords for the workers' database roles
+deploy/local/workers.sh builder    # the Paketo base builder into the cluster, about 1.2GB once
+deploy/local/workers.sh run        # forge, releaser, conductor and relay; Ctrl-C stops them
+```
+
+`forge` reads `GITHUB_APP_ID` and the private key from `.env` to build private
+repositories. `relay` serves the live build log on `localhost:8081`, matching
+`RELAY_ORIGIN`.
+
 ### Connecting GitHub locally
 
 Without GitHub settings the app runs and the New project page says GitHub is not set
