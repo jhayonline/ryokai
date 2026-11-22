@@ -28,7 +28,7 @@ store anywhere else:
 ```sh
 kubectl -n ryokai-system create secret generic ryokai-conductor \
   --from-literal=RYOKAI_CONDUCTOR_DATABASE_URL="postgresql://ryokai_conductor:...@ryokai-platform-rw:5432/ryokai" \
-  --from-literal=RYOKAI_SECRET_KEY="$(head -c 32 /dev/urandom | base64 -w0)"
+  --from-literal=RYOKAI_SECRET_KEY="$(openssl rand -base64 32)"
 ```
 
 Each worker reads its own Secret, `ryokai-<worker>`, carrying at least

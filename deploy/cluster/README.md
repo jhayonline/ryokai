@@ -156,7 +156,7 @@ for (const o of (await s3.list({ prefix: "environment=" })).contents ?? []) {
 cargo build --manifest-path workers/Cargo.toml -p ryokai-conductor
 
 RYOKAI_CONDUCTOR_DATABASE_URL="postgresql://ryokai_conductor:ryokai@127.0.0.1:55432/ryokai" \
-RYOKAI_SECRET_KEY="$(head -c 32 /dev/urandom | base64 -w0)" \
+RYOKAI_SECRET_KEY="$(openssl rand -base64 32)" \
 RYOKAI_REGION=accra-1 RYOKAI_BASE_DOMAIN=ryokai.test \
   workers/target/debug/ryokai-conductor
 ```
