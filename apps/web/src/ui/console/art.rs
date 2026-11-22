@@ -17,6 +17,10 @@ pub enum Art {
     Globe,
     /// An open crate, for things that have nothing in them yet.
     Empty,
+    /// Three people around a lit one: the team.
+    Team,
+    /// Three sliders, one set in coffee: settings.
+    Settings,
 }
 
 #[component]
@@ -75,6 +79,29 @@ pub fn Illustration(art: Art, #[prop(optional, into)] class: String) -> impl Int
                 <path d="M16 34v24l32 14 32-14V34" class="art-line"/>
                 <path d="M48 48v24" class="art-line"/>
                 <path d="M16 34 6 22l32-14 10 12M80 34l10-12-32-14-10 12" class="art-line-lit"/>
+            </svg>
+        }.into_any(),
+        Art::Team => view! {
+            <svg viewBox="0 0 160 112" aria-hidden="true" class=class fill="none" stroke-linecap="round">
+                <circle cx="48" cy="44" r="11" class="art-line"/>
+                <path d="M28 84c2-13 10-20 20-20s18 7 20 20" class="art-line"/>
+                <circle cx="112" cy="44" r="11" class="art-line"/>
+                <path d="M92 84c2-13 10-20 20-20s18 7 20 20" class="art-line"/>
+                <circle cx="80" cy="36" r="13" class="art-fill art-line-lit"/>
+                <path d="M56 86c2-16 12-24 24-24s22 8 24 24" class="art-fill art-line-lit"/>
+                <circle cx="80" cy="36" r="2.4" class="art-live"/>
+            </svg>
+        }.into_any(),
+        Art::Settings => view! {
+            <svg viewBox="0 0 160 112" aria-hidden="true" class=class fill="none" stroke-linecap="round">
+                <path d="M30 32h100M30 56h100M30 80h100" class="art-line-faint"/>
+                <path d="M30 32h44" class="art-line"/>
+                <circle cx="78" cy="32" r="7" class="art-line"/>
+                <path d="M30 56h76" class="art-line-lit"/>
+                <circle cx="110" cy="56" r="8" class="art-fill art-line-lit"/>
+                <circle cx="110" cy="56" r="2.4" class="art-live"/>
+                <path d="M30 80h20" class="art-line"/>
+                <circle cx="54" cy="80" r="7" class="art-line"/>
             </svg>
         }.into_any(),
     }

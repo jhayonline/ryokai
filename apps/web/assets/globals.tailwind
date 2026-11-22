@@ -1963,6 +1963,105 @@ html:has(.console) {
     height: 0.8rem;
   }
 
+  /* --- settings --------------------------------------------------------------- */
+
+  /* One setting per card: what it is and why, the control, and a footer strip that
+   * says what saving does, with the button at its end. */
+  .setting {
+    display: block;
+    overflow: hidden;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.875rem;
+    background: var(--color-paper);
+  }
+
+  .setting__body {
+    padding: 1.5rem;
+  }
+
+  .setting__title {
+    font-size: 1.125rem;
+    font-weight: 600;
+    color: var(--color-ink);
+  }
+
+  .setting__text {
+    margin-top: 0.3rem;
+    max-width: 62ch;
+    color: var(--color-ink-soft);
+  }
+
+  .setting__foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1.5rem;
+    min-height: 3.5rem;
+    padding: 0.7rem 1.5rem;
+    border-top: 1px solid var(--color-rule-soft);
+    background: var(--color-paper-sunk);
+    font-size: 0.875rem;
+    color: var(--color-ink-faint);
+  }
+
+  .setting__foot .btn {
+    margin-left: auto;
+  }
+
+  /* Where code comes from, or a fixed value: a quiet pill with a mark. */
+  .source-chip {
+    display: inline-flex;
+    max-width: 100%;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.4rem 0.8rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 999px;
+    background: var(--color-paper-sunk);
+    font-size: 0.9375rem;
+    color: var(--color-ink);
+  }
+
+  a.source-chip:hover {
+    border-color: #3d3d46;
+  }
+
+  /* --- people and records ------------------------------------------------------ */
+
+  .member {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    padding: 0.9rem 1.1rem;
+    background: var(--color-paper);
+  }
+
+  .member__glyph {
+    display: grid;
+    width: 2.25rem;
+    height: 2.25rem;
+    flex: none;
+    place-items: center;
+    border-radius: 999px;
+    background: var(--color-paper-deep);
+    font-size: 0.875rem;
+    font-weight: 700;
+    color: var(--rx-coffee-bright);
+  }
+
+  .audit-change {
+    display: block;
+    margin-top: 0.5rem;
+    padding: 0.45rem 0.65rem;
+    border-radius: 0.45rem;
+    background: var(--color-paper-sunk);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--color-ink-soft);
+    overflow-wrap: anywhere;
+  }
+
   /* --- the project page --------------------------------------------------------- */
 
   /* Tabs under the project's header: words on a hairline, the current one carrying

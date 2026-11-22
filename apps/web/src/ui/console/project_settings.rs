@@ -9,6 +9,7 @@ use super::actions::{
 };
 use super::copy_button::CopyButton;
 use super::kit::EmptyState;
+use super::new_project::GithubMark;
 use super::workspace::{FieldProblem, FormOutcome, state_of};
 use crate::ui::auth::actions::FormState;
 
@@ -97,62 +98,76 @@ fn BuildSection(
     let repository = settings.repository.clone().map(|repository| {
         let href = format!("https://github.com/{repository}");
         view! {
-            <dt class="text-ink-soft">"Repository"</dt>
-            <dd>
-                <a href=href target="_blank" rel="noopener" class="font-mono text-[0.9375rem] underline decoration-rule hover:decoration-ink">
-                    {repository}
-                </a>
-            </dd>
+            <a href=href target="_blank" rel="noopener" class="source-chip">
+                <GithubMark/>
+                <span class="truncate">{repository}</span>
+            </a>
         }
     });
+    let folder_shown = if settings.root_directory.is_empty() {
+        "the repository root".to_owned()
+    } else {
+        settings.root_directory.clone()
+    };
+
+    if !settings.can_change_build {
+        return view! {
+            <section class="setting">
+                <div class="setting__body">
+                    <h3 class="setting__title">"Build and deploy"</h3>
+                    <p class="setting__text">"Where Ryokai reads this project's code from, and what it builds."</p>
+                    <div class="mt-4">{repository}</div>
+                    <dl class="mt-5 grid gap-4 sm:grid-cols-2">
+                        <div><dt class="field-label">"Branch"</dt><dd class="mt-1 font-mono text-ink">{settings.branch.clone()}</dd></div>
+                        <div><dt class="field-label">"Folder"</dt><dd class="mt-1 font-mono text-ink">{folder_shown}</dd></div>
+                    </dl>
+                </div>
+                <div class="setting__foot">"Changing these needs the engineer role or above."</div>
+            </section>
+        }
+        .into_any();
+    }
 
     view! {
-        <section class="panel">
-            <h2 class="text-lg">"Build and deploy"</h2>
-            <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-base">{repository}</dl>
-            {if settings.can_change_build {
-                view! {
-                    <ActionForm action=build attr:novalidate=true attr:class="mt-2 max-w-xl">
-                        <input type="hidden" name="workspace" value=workspace/>
-                        <input type="hidden" name="environment_id" value=settings.environment_id.clone()/>
-                        <label for="branch" class="mt-5 block text-base">"Branch"</label>
-                        <input id="branch" name="branch" value=settings.branch.clone() class="control mt-2 w-full font-mono" autocomplete="off" spellcheck="false"/>
-                        <p class="mt-1 text-sm text-ink-faint">"Pushes to this branch deploy automatically."</p>
+        <ActionForm action=build attr:novalidate=true attr:class="setting">
+            <input type="hidden" name="workspace" value=workspace/>
+            <input type="hidden" name="environment_id" value=settings.environment_id.clone()/>
+            <div class="setting__body">
+                <h3 class="setting__title">"Build and deploy"</h3>
+                <p class="setting__text">"Where Ryokai reads this project's code from, and what it builds."</p>
+                <div class="mt-4">{repository}</div>
+                <div class="mt-5 grid gap-5 sm:grid-cols-2">
+                    <label class="block">
+                        <span class="field-label">"Branch"</span>
+                        <input name="branch" value=settings.branch.clone() class="control mt-2 h-11 w-full font-mono" autocomplete="off" spellcheck="false"/>
+                        <span class="field-hint">"Every push to it deploys."</span>
                         <FieldProblem state field="branch"/>
-                        <label for="root_directory" class="mt-5 block text-base">"Folder"</label>
+                    </label>
+                    <label class="block">
+                        <span class="field-label">"Folder"</span>
                         <input
-                            id="root_directory"
                             name="root_directory"
                             value=settings.root_directory.clone()
                             placeholder="The repository root"
-                            class="control mt-2 w-full font-mono"
+                            class="control mt-2 h-11 w-full font-mono"
                             autocomplete="off"
                             spellcheck="false"
                         />
-                        <p class="mt-1 text-sm text-ink-faint">"Where the site lives in the repository, such as apps/web. Leave empty for the root."</p>
+                        <span class="field-hint">"Where the site lives, such as apps/web."</span>
                         <FieldProblem state field="root_directory"/>
-                        <div class="mt-5 flex items-center gap-4">
-                            <button type="submit" class="btn btn--solid" disabled=move || build.pending().get()>
-                                {move || if build.pending().get() { "Saving…" } else { "Save" }}
-                            </button>
-                        </div>
-                        <FormOutcome state/>
-                    </ActionForm>
-                }.into_any()
-            } else {
-                view! {
-                    <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-base">
-                        <dt class="text-ink-soft">"Branch"</dt>
-                        <dd class="font-mono text-[0.9375rem]">{settings.branch.clone()}</dd>
-                        <dt class="text-ink-soft">"Folder"</dt>
-                        <dd class="font-mono text-[0.9375rem]">
-                            {if settings.root_directory.is_empty() { "the repository root".to_owned() } else { settings.root_directory.clone() }}
-                        </dd>
-                    </dl>
-                }.into_any()
-            }}
-        </section>
+                    </label>
+                </div>
+                <FormOutcome state/>
+            </div>
+            <div class="setting__foot">
+                <span>"Takes effect on the next deploy."</span>
+                <button type="submit" class="btn btn--solid h-9 px-4" disabled=move || build.pending().get()>
+                    {move || if build.pending().get() { "Saving…" } else { "Save" }}
+                </button>
+            </div>
+        </ActionForm>
     }
+    .into_any()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,13 +234,14 @@ fn VariablesSection(
     let (deploy_workspace, deploy_environment) = (workspace.clone(), environment_id.clone());
 
     view! {
-        <section class="panel">
+        <section class="setting">
+            <div class="setting__body">
             <div class="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 class="text-lg">"Environment variables"</h2>
+                <h3 class="setting__title">"Environment variables"</h3>
                 {updated.map(|when| view! { <span class="text-sm text-ink-faint">{format!("Changed {when}")}</span> })}
             </div>
-            <p class="mt-2 max-w-[62ch] text-base leading-relaxed text-ink-soft">
-                "Encrypted when saved, and read by your site as ordinary environment variables. A change takes effect on the next deploy."
+            <p class="setting__text">
+                "Read by your site as ordinary environment variables, and encrypted when saved."
             </p>
 
             <FormOutcome state=row_state/>
@@ -235,7 +251,7 @@ fn VariablesSection(
                     <ActionForm action=deploy attr:class="mt-3">
                         <input type="hidden" name="workspace" value=workspace/>
                         <input type="hidden" name="environment_id" value=environment_id/>
-                        <button type="submit" class="border border-ink px-4 py-2 text-base transition-colors hover:bg-ink hover:text-paper" disabled=move || deploy.pending().get()>
+                        <button type="submit" class="btn btn--ghost h-9 px-4" disabled=move || deploy.pending().get()>
                             {move || if deploy.pending().get() { "Deploying…" } else { "Deploy now" }}
                         </button>
                     </ActionForm>
@@ -245,7 +261,7 @@ fn VariablesSection(
 
             {if names.is_empty() {
                 view! {
-                    <div class="mt-6">
+                    <div class="mt-5">
                         <EmptyState
                             compact=true
                             title="No variables yet"
@@ -255,7 +271,7 @@ fn VariablesSection(
                 }.into_any()
             } else {
                 view! {
-                    <ul class="row-list mt-6">
+                    <ul class="row-list mt-5">
                         {names.into_iter().map(|name| view! {
                             <VariableRow
                                 workspace=workspace.clone()
@@ -272,26 +288,40 @@ fn VariablesSection(
                 }.into_any()
             }}
 
-            {can_write.then(|| view! {
-                <ActionForm action=set node_ref=add_form attr:novalidate=true attr:class="mt-8 max-w-xl">
-                    <h3 class="text-base font-semibold">"Add a variable"</h3>
-                    <input type="hidden" name="workspace" value=workspace.clone()/>
-                    <input type="hidden" name="environment_id" value=environment_id.clone()/>
-                    <label for="variable-name" class="mt-4 block text-base">"Name"</label>
-                    <input id="variable-name" name="name" placeholder="API_URL" class="control mt-2 w-full font-mono" autocomplete="off" spellcheck="false"/>
-                    <FieldProblem state=add_state field="name"/>
-                    <label for="variable-value" class="mt-4 block text-base">"Value"</label>
-                    <textarea id="variable-value" name="value" rows="3" class="control mt-2 w-full font-mono" autocomplete="off" spellcheck="false"></textarea>
-                    <FieldProblem state=add_state field="value"/>
-                    <div class="mt-4">
-                        <button type="submit" class="btn btn--solid" disabled=move || set.pending().get()>
-                            {move || if set.pending().get() { "Saving…" } else { "Save variable" }}
-                        </button>
-                    </div>
-                    <FormOutcome state=add_state/>
-                </ActionForm>
+            </div>
+            {(!can_write).then(|| view! {
+                <div class="setting__foot">"Changing variables needs the maintainer role."</div>
             })}
         </section>
+
+        {can_write.then(|| view! {
+            <ActionForm action=set node_ref=add_form attr:novalidate=true attr:class="setting">
+                <input type="hidden" name="workspace" value=workspace.clone()/>
+                <input type="hidden" name="environment_id" value=environment_id.clone()/>
+                <div class="setting__body">
+                    <h3 class="setting__title">"Add a variable"</h3>
+                    <div class="mt-4 grid gap-5 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+                        <label class="block">
+                            <span class="field-label">"Name"</span>
+                            <input name="name" placeholder="API_URL" class="control mt-2 h-11 w-full font-mono" autocomplete="off" spellcheck="false"/>
+                            <FieldProblem state=add_state field="name"/>
+                        </label>
+                        <label class="block">
+                            <span class="field-label">"Value"</span>
+                            <textarea name="value" rows="1" class="control mt-2 min-h-11 w-full py-2.5 font-mono" autocomplete="off" spellcheck="false"></textarea>
+                            <FieldProblem state=add_state field="value"/>
+                        </label>
+                    </div>
+                    <FormOutcome state=add_state/>
+                </div>
+                <div class="setting__foot">
+                    <span>"Encrypted when saved. Takes effect on the next deploy."</span>
+                    <button type="submit" class="btn btn--solid h-9 px-4" disabled=move || set.pending().get()>
+                        {move || if set.pending().get() { "Saving…" } else { "Save variable" }}
+                    </button>
+                </div>
+            </ActionForm>
+        })}
     }
 }
 

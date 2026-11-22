@@ -39,7 +39,7 @@ unicode-normalization = { version = "0.1", optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 web-sys = { workspace = true, optional = true, features = [
   "Clipboard", "CssStyleDeclaration", "Document", "DomRect", "Element", "Event",
-  "EventSource", "EventTarget", "HtmlElement", "MessageEvent", "Navigator",
+  "EventSource", "EventTarget", "HtmlElement", "HtmlFormElement", "HtmlSelectElement", "MessageEvent", "Navigator",
   "KeyboardEvent", "MediaQueryList", "NodeList", "ScrollBehavior",
   "ScrollToOptions", "Window",
 ] }
