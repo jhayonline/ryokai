@@ -472,28 +472,23 @@ pub fn ConsolePage(
     }
 }
 
+/// A status as a badge: a dot and the word, on a wash of the status's own ink.
 #[component]
 pub(super) fn Status(
     #[prop(into)] status: String,
     #[prop(optional, into)] framework: Option<String>,
 ) -> impl IntoView {
-    let (dot, colour) = match status.as_str() {
-        "failed" => ("bg-fail", "text-fail"),
-        "sleeping" => ("bg-charge", "text-charge"),
-        "live" | "running" => ("bg-cedi", "text-cedi"),
-        "queued" | "detecting" | "building" | "publishing" | "releasing" => {
-            ("animate-pulse bg-work", "text-work")
-        }
-        _ => ("bg-ink-faint", "text-ink-faint"),
+    let tone = match status.as_str() {
+        "failed" => "badge--failed",
+        "sleeping" => "badge--sleeping",
+        "live" | "running" => "badge--live",
+        "queued" | "detecting" | "building" | "publishing" | "releasing" => "badge--working",
+        _ => "",
     };
 
     view! {
-        <span class="inline-flex items-baseline gap-2">
-            <span
-                aria-hidden="true"
-                class=format!("inline-block h-2 w-2 translate-y-[-1px] rounded-full {dot}")
-            ></span>
-            <span class=format!("text-[0.9375rem] {colour}")>{status}</span>
+        <span class="inline-flex items-center gap-2">
+            <span class=format!("badge {tone}")>{status}</span>
             {framework.filter(|value| value != "unknown").map(|value| view! {
                 <span class="text-sm text-ink-faint">{value}</span>
             })}

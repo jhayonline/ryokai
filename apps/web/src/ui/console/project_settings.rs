@@ -9,6 +9,7 @@ use super::actions::{
     VariablesView, load_project_settings, reveal_variable,
 };
 use super::copy_button::CopyButton;
+use super::kit::EmptyState;
 use super::shell::{ConsolePage, ConsoleSection, ConsoleShell};
 use super::workspace::{FieldProblem, FormOutcome, state_of};
 use crate::ui::auth::actions::FormState;
@@ -257,7 +258,15 @@ fn VariablesSection(
             })}
 
             {if names.is_empty() {
-                view! { <p class="mt-6 text-base text-ink-faint">"No variables yet."</p> }.into_any()
+                view! {
+                    <div class="mt-6">
+                        <EmptyState
+                            compact=true
+                            title="No variables yet"
+                            text="Add API keys and settings your site reads at runtime. They're encrypted when saved."
+                        />
+                    </div>
+                }.into_any()
             } else {
                 view! {
                     <ul class="row-list mt-6">

@@ -4,7 +4,9 @@ use leptos_router::hooks::{use_params_map, use_query_map};
 use super::actions::{
     DeploymentListRow, DeploymentView, Stage, load_deployment, load_deployments, watch_build,
 };
+use super::art::Art;
 use super::copy_button::CopyButton;
+use super::kit::EmptyState;
 use super::shell::{ConsolePage, ConsoleSection, ConsoleShell, Status, workspace_slug};
 
 #[component]
@@ -55,9 +57,13 @@ pub fn DeploymentsPage() -> impl IntoView {
                             </form>
                             {if page.rows.is_empty() {
                                 view! {
-                                    <p class="text-base text-ink-soft">
-                                        "No deployments yet. Deploying a project, or pushing to its branch, adds one here."
-                                    </p>
+                                    <EmptyState
+                                        art=Art::Deploy
+                                        title="No deployments yet"
+                                        text="Deploying a project, or pushing to its branch, adds one here."
+                                        action_href=format!("/{slug}/new")
+                                        action_label="New project"
+                                    />
                                 }.into_any()
                             } else {
                                 view! {

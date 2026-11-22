@@ -97,10 +97,11 @@
 
 **Files:** create `apps/web/src/ui/console/kit.rs` and `apps/web/src/ui/console/art.rs` (the illustrations).
 
-- [ ] **Step 1:** `PageHeader`, `StatTile`, `StatusBadge`, `EmptyState`, `Card`, `SearchField` (with the `/` shortcut), `Skeleton` and `Kbd`.
-- [ ] **Step 2:** Four illustrations, as inline SVG coffee line work: *projects* (an isometric stack of sites), *deploy* (a commit becoming a running box), *overview* (a dotted globe with Accra lit, echoing the landing page) and *empty* (an open crate).
-- [ ] **Step 3:** Replace the ad-hoc status dots and empty paragraphs across existing pages with the kit.
-- [ ] **Step 4: Commit** `feat(web): add the console kit and illustrations`.
+- [x] **Step 1:** `PageHeader`, `StatTile`, `StatusBadge`, `EmptyState`, `Card`, `SearchField` (with the `/` shortcut), `Skeleton` and `Kbd`.
+- [x] **Step 2:** Four illustrations, as inline SVG coffee line work: *projects* (an isometric stack of sites), *deploy* (a commit becoming a running box), *overview* (a dotted globe with Accra lit, echoing the landing page) and *empty* (an open crate).
+- [x] **Step 3:** Replace the ad-hoc status dots and empty paragraphs across existing pages with the kit.
+  - Outcome: status is one component (`Status`), so it became a badge (a dot and the word on a wash of its own ink, pulsing while in progress) everywhere at once. Empty states replaced the plain lines on deployments, revisions, recent builds, variables, the audit log and projects. The page header, stat tile, search and skeleton land with the overview and projects pages.
+- [x] **Step 4: Commit** `feat(web): add the console kit and illustrations`.
 
 ### Task 3: Overview
 

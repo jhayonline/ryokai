@@ -5,7 +5,9 @@ use super::actions::{
     BuildLine, DeployEnvironment, Picture, ProjectPage, RetakePicture, RevisionLine, RollBackTo,
     load_project, watch_logs,
 };
+use super::art::Art;
 use super::copy_button::CopyButton;
+use super::kit::EmptyState;
 use super::preview::Fallback;
 use super::shell::{ConsolePage, ConsoleSection, ConsoleShell, Status};
 use crate::ui::auth::actions::FormState;
@@ -339,9 +341,14 @@ fn Revisions(
 ) -> impl IntoView {
     if revisions.is_empty() {
         return view! {
-            <p class="mt-4 text-base text-ink-soft">
-                "No revisions yet. Each successful build becomes one, and you can roll back to any of them without rebuilding."
-            </p>
+            <div class="mt-4">
+                <EmptyState
+                    compact=true
+                    art=Art::Projects
+                    title="No revisions yet"
+                    text="Each successful build becomes one, and you can roll back to any of them without rebuilding."
+                />
+            </div>
         }
         .into_any();
     }
@@ -378,8 +385,17 @@ fn Revisions(
 #[component]
 fn RecentBuilds(workspace: String, builds: Vec<BuildLine>) -> impl IntoView {
     if builds.is_empty() {
-        return view! { <p class="mt-4 text-base text-ink-soft">"Nothing has been built yet."</p> }
-            .into_any();
+        return view! {
+            <div class="mt-4">
+                <EmptyState
+                    compact=true
+                    art=Art::Deploy
+                    title="Nothing has been built yet"
+                    text="Deploy above, or push to the branch, and the build appears here."
+                />
+            </div>
+        }
+        .into_any();
     }
     view! {
         <ul class="mt-4 divide-y divide-rule border-t border-rule">

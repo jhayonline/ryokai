@@ -5,6 +5,8 @@ use super::actions::{
     ConnectRepository, GithubState, ProjectLine, RepositoryLine, home_path, load_new_project,
     load_projects,
 };
+use super::art::Art;
+use super::kit::EmptyState;
 use super::preview::Fallback;
 use super::shell::{ConsolePage, ConsoleSection, ConsoleShell, workspace_slug};
 
@@ -80,13 +82,13 @@ pub fn WorkspaceOverviewPage() -> impl IntoView {
 #[component]
 fn EmptyProjects(href: String) -> impl IntoView {
     view! {
-        <div class="plate bg-paper p-8">
-            <h2 class="text-lg">"No projects yet"</h2>
-            <p class="mt-2 max-w-[56ch] text-base leading-relaxed text-ink-soft">
-                "A project is one repository. Connect it and every push builds, deploys, and gets its own address."
-            </p>
-            <a href=href class="btn btn--solid mt-6">"Add your first project"</a>
-        </div>
+        <EmptyState
+            art=Art::Projects
+            title="No projects yet"
+            text="A project is one repository. Connect it and every push builds, deploys, and gets its own address."
+            action_href=href
+            action_label="Add your first project"
+        />
     }
 }
 

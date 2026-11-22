@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
 
 use super::actions::{AuditLine, AuditView, load_audit};
+use super::kit::EmptyState;
 use super::shell::{ConsolePage, ConsoleSection, ConsoleShell, workspace_slug};
 
 #[component]
@@ -59,7 +60,12 @@ pub fn AuditPage() -> impl IntoView {
 fn AuditTable(entries: Vec<AuditLine>) -> impl IntoView {
     if entries.is_empty() {
         return view! {
-            <p class="mt-8 text-base text-ink-soft">"Nothing has been recorded yet."</p>
+            <div class="mt-8">
+                <EmptyState
+                    title="Nothing has been recorded yet"
+                    text="Every change to this workspace (who joined, what deployed, which variable changed) is written here as it happens."
+                />
+            </div>
         }
         .into_any();
     }

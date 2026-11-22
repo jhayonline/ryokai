@@ -1653,6 +1653,305 @@ html:has(.console) {
     color: var(--color-ink);
   }
 
+  /* --- the kit ---------------------------------------------------------------- */
+
+  /* Illustrations: three weights of line, a fill a shade off the panel, and the
+   * one lit point, which is always coffee. */
+  .console-art .art-line {
+    stroke: #4a4a54;
+    stroke-width: 1.3;
+  }
+
+  .console-art .art-line-faint {
+    stroke: #2f2f37;
+    stroke-width: 1.2;
+  }
+
+  .console-art .art-line-lit {
+    stroke: var(--rx-coffee-lift);
+    stroke-width: 1.4;
+  }
+
+  .console-art .art-fill {
+    fill: color-mix(in oklab, var(--rx-coffee) 18%, var(--console-panel));
+  }
+
+  .console-art .art-dot,
+  .console-art .art-dots circle {
+    fill: #4a4a54;
+  }
+
+  .console-art .art-live {
+    fill: var(--rx-coffee-bright);
+  }
+
+  .console-art .art-ring {
+    stroke: var(--rx-coffee-bright);
+    stroke-opacity: 0.45;
+    stroke-width: 1;
+  }
+
+  .page-header {
+    display: flex;
+    align-items: center;
+    gap: 1.75rem;
+    margin-bottom: 1.75rem;
+  }
+
+  .page-header__art {
+    width: 8.5rem;
+    flex: none;
+  }
+
+  .page-header__title {
+    font-family: var(--font-display);
+    font-size: 1.625rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--color-ink);
+  }
+
+  .page-header__text {
+    margin-top: 0.35rem;
+    max-width: 60ch;
+    color: var(--color-ink-soft);
+  }
+
+  .page-header__actions {
+    margin-left: auto;
+    display: flex;
+    gap: 0.75rem;
+  }
+
+  /* A real number. The figure is large and tabular, the label above it plain. */
+  .stat {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 1.1rem 1.25rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.75rem;
+    background: var(--color-paper);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .stat--link {
+    transition:
+      border-color 140ms ease,
+      background-color 140ms ease;
+  }
+
+  .stat--link:hover {
+    border-color: #3a3a42;
+    background: var(--color-paper-deep);
+  }
+
+  .stat__label {
+    font-size: 0.875rem;
+    color: var(--color-ink-soft);
+  }
+
+  .stat__value {
+    font-family: var(--font-display);
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: -0.02em;
+  }
+
+  .stat__note {
+    font-size: 0.8125rem;
+    color: var(--color-ink-faint);
+  }
+
+  /* Status as a badge: a dot and a word on a wash of its own ink. */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.15rem 0.6rem 0.15rem 0.5rem;
+    border-radius: 999px;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.5;
+    white-space: nowrap;
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--color-ink-soft);
+  }
+
+  .badge::before {
+    content: "";
+    width: 0.4rem;
+    height: 0.4rem;
+    border-radius: 999px;
+    background: currentColor;
+  }
+
+  .badge--live {
+    background: var(--color-cedi-wash);
+    color: var(--color-cedi);
+  }
+
+  .badge--failed {
+    background: var(--color-fail-wash);
+    color: var(--color-fail);
+  }
+
+  .badge--sleeping {
+    background: var(--color-charge-wash);
+    color: var(--color-charge);
+  }
+
+  .badge--working {
+    background: color-mix(in oklab, var(--color-work) 14%, var(--console-panel));
+    color: var(--color-work);
+  }
+
+  .badge--working::before {
+    animation: badge-pulse 1.4s ease-in-out infinite;
+  }
+
+  @keyframes badge-pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  /* An empty list or page: a drawing on the halftone, a line, and one thing to do. */
+  .empty {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 3.5rem 1.5rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.75rem;
+    background: var(--color-paper);
+    text-align: center;
+    overflow: hidden;
+  }
+
+  .empty::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13'%3E%3Crect width='3' height='3' fill='%23ffffff' fill-opacity='0.05'/%3E%3C/svg%3E");
+    -webkit-mask-image: radial-gradient(70% 90% at 50% 40%, #000 10%, transparent 75%);
+    mask-image: radial-gradient(70% 90% at 50% 40%, #000 10%, transparent 75%);
+  }
+
+  .empty > * {
+    position: relative;
+  }
+
+  .empty__art {
+    width: 6rem;
+    height: 5rem;
+    margin-bottom: 1.25rem;
+  }
+
+  .empty__title {
+    font-family: var(--font-display);
+    font-size: 1.25rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+
+  .empty__text {
+    margin-top: 0.5rem;
+    max-width: 46ch;
+    color: var(--color-ink-soft);
+  }
+
+  .empty--compact {
+    padding: 2rem 1.25rem;
+  }
+
+  .empty--compact .empty__art {
+    width: 4.5rem;
+    height: 3.75rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .empty--compact .empty__title {
+    font-size: 1.0625rem;
+  }
+
+  .kbd {
+    display: inline-grid;
+    min-width: 1.4rem;
+    height: 1.4rem;
+    place-items: center;
+    padding-inline: 0.3rem;
+    border: 1px solid var(--color-rule);
+    border-bottom-width: 2px;
+    border-radius: 0.35rem;
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    color: var(--color-ink-faint);
+  }
+
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    height: 2.75rem;
+    padding-inline: 0.85rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.65rem;
+    background: var(--console-frame);
+    transition:
+      border-color 140ms ease,
+      box-shadow 140ms ease;
+  }
+
+  .search:focus-within {
+    border-color: var(--console-accent-ink);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--rx-coffee) 40%, transparent);
+  }
+
+  .search__icon {
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+    color: var(--color-ink-faint);
+  }
+
+  .search__input {
+    min-width: 0;
+    flex: 1;
+    background: none;
+    font-size: 0.9375rem;
+    color: var(--color-ink);
+  }
+
+  .search__input:focus {
+    outline: none;
+  }
+
+  .search__input::placeholder {
+    color: var(--color-ink-faint);
+  }
+
+  .search__input::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  .skeleton {
+    display: block;
+    border-radius: 0.4rem;
+    background: linear-gradient(90deg, #1b1b20 25%, #24242a 50%, #1b1b20 75%);
+    background-size: 200% 100%;
+    animation: skeleton-sheen 1.6s ease-in-out infinite;
+  }
+
+  @keyframes skeleton-sheen {
+    to {
+      background-position: -200% 0;
+    }
+  }
+
   /* An empty screen is an invitation to act. */
   .console-empty {
     max-width: 34rem;

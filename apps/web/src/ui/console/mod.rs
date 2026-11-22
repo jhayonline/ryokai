@@ -1,8 +1,10 @@
 pub mod actions;
+mod art;
 mod audit;
 mod copy_button;
 mod deployments;
 mod github;
+mod kit;
 mod preview;
 mod project;
 mod project_settings;
