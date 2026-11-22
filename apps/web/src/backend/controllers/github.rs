@@ -65,8 +65,9 @@ async fn status(
     let secret = flows::github_state_secret(&ctx)?;
     // Offered even when something is connected: a workspace can need a second
     // installation for a second organization.
-    let install_url =
-        github::install_url(&github_client, &secret, access.workspace.id, Utc::now()).ok();
+    let install_url = github::install_url(&github_client, &secret, access.workspace.id, Utc::now())
+        .await
+        .ok();
     let installations: Vec<Value> = installations
         .iter()
         .map(|installation| {

@@ -37,6 +37,9 @@ pub enum GithubError {
     CodeRejected,
     /// GitHub could not be reached, or answered with an error of its own.
     Unavailable,
+    /// The configuration contradicts GitHub, such as a `GITHUB_APP_SLUG` that is not
+    /// the slug of the configured app id. Logged in detail; shown as "not set up".
+    Misconfigured,
 }
 
 impl std::fmt::Display for GithubError {
@@ -47,6 +50,7 @@ impl std::fmt::Display for GithubError {
             Self::NotFound => "not found on GitHub",
             Self::CodeRejected => "GitHub rejected the authorization code",
             Self::Unavailable => "GitHub could not be reached",
+            Self::Misconfigured => "the GitHub App configuration does not match GitHub",
         })
     }
 }
@@ -62,6 +66,8 @@ pub struct Github {
     /// a token is not worth persisting, and one that outlived the process would
     /// outlive its usefulness.
     tokens: Mutex<HashMap<String, app::CachedToken>>,
+    /// The app's slug as GitHub reports it, once asked.
+    slug: Mutex<Option<String>>,
 }
 
 impl Github {
@@ -80,6 +86,7 @@ impl Github {
                 .build()
                 .expect("the HTTP client should build"),
             tokens: Mutex::new(HashMap::new()),
+            slug: Mutex::new(None),
         }
     }
 

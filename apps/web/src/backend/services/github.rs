@@ -60,6 +60,7 @@ impl From<GithubError> for GithubProblem {
             GithubError::CodeRejected => Self::CodeRejected,
             GithubError::InstallationMissing | GithubError::NotFound => Self::NotVisible,
             GithubError::Unavailable => Self::Unavailable,
+            GithubError::Misconfigured => Self::NotConfigured,
         }
     }
 }
@@ -113,23 +114,25 @@ pub fn verify_state(secret: &[u8], state: &str, now: DateTime<Utc>) -> Option<Uu
 /// Where to send a person to install the app for this workspace.
 ///
 /// Offered even when something is connected already: a workspace can need a second
-/// installation for a second organization.
+/// installation for a second organization. The slug comes from GitHub, never from
+/// configuration alone (see [`Github::app_slug`]).
 ///
 /// # Errors
 ///
-/// [`GithubProblem::NotConfigured`] without a GitHub App.
-pub fn install_url(
+/// [`GithubProblem::NotConfigured`] without a GitHub App or with one whose settings
+/// contradict GitHub; [`GithubProblem::Unavailable`] when GitHub cannot be asked.
+pub async fn install_url(
     github: &Github,
     secret: &[u8],
     workspace_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<String, GithubProblem> {
     let config = github.config().ok_or(GithubProblem::NotConfigured)?;
+    let slug = github.app_slug().await.map_err(GithubProblem::from)?;
     let state = sign_state(secret, workspace_id, now);
     Ok(format!(
-        "{}/apps/{}/installations/new?state={state}",
+        "{}/apps/{slug}/installations/new?state={state}",
         config.web_url.trim_end_matches('/'),
-        config.app_slug
     ))
 }
 

@@ -93,6 +93,7 @@ impl FakeGithub {
             failing: Arc::new(AtomicBool::new(false)),
         };
         let router = Router::new()
+            .route("/app", get(app))
             .route("/app/installations/{id}/access_tokens", post(mint))
             .route("/installation/repositories", get(installation_repositories))
             .route("/repositories/{id}", get(repository))
@@ -113,7 +114,7 @@ impl FakeGithub {
             api_url: self.url.clone(),
             web_url: self.url.clone(),
             app_id: APP_ID.to_owned(),
-            app_slug: "ryokai-test".to_owned(),
+            app_slug: None,
             private_key: PRIVATE_KEY.to_owned(),
             webhook_secret: WEBHOOK_SECRET.to_owned(),
             client_id: "client-id".to_owned(),
@@ -177,6 +178,33 @@ fn installation_of(headers: &HeaderMap) -> Option<String> {
     Some(rest.split('_').next()?.to_owned())
 }
 
+/// The slug the fake reports for the test app.
+pub const APP_SLUG: &str = "ryokai-test";
+
+fn app_jwt_is_valid(headers: &HeaderMap) -> bool {
+    let Some(jwt) = bearer(headers) else {
+        return false;
+    };
+    let key = jsonwebtoken::DecodingKey::from_rsa_pem(PUBLIC_KEY.as_bytes()).unwrap();
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
+    validation.set_required_spec_claims(&["exp", "iat", "iss"]);
+    jsonwebtoken::decode::<Value>(&jwt, &key, &validation).is_ok_and(|claims| {
+        let lifetime =
+            claims.claims["exp"].as_i64().unwrap() - claims.claims["iat"].as_i64().unwrap();
+        claims.claims["iss"] == APP_ID && lifetime <= 600
+    })
+}
+
+async fn app(State(state): State<FakeState>, headers: HeaderMap) -> Response {
+    if count(&state) {
+        return failed();
+    }
+    if !app_jwt_is_valid(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    Json(json!({ "id": APP_ID.parse::<u64>().unwrap(), "slug": APP_SLUG })).into_response()
+}
+
 async fn mint(
     State(state): State<FakeState>,
     Path(id): Path<String>,
@@ -185,17 +213,7 @@ async fn mint(
     if count(&state) {
         return failed();
     }
-    let Some(jwt) = bearer(&headers) else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    let key = jsonwebtoken::DecodingKey::from_rsa_pem(PUBLIC_KEY.as_bytes()).unwrap();
-    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
-    validation.set_required_spec_claims(&["exp", "iat", "iss"]);
-    let Ok(claims) = jsonwebtoken::decode::<Value>(&jwt, &key, &validation) else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    let lifetime = claims.claims["exp"].as_i64().unwrap() - claims.claims["iat"].as_i64().unwrap();
-    if claims.claims["iss"] != APP_ID || lifetime > 600 {
+    if !app_jwt_is_valid(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if !state.world.lock().unwrap().installations.contains_key(&id) {

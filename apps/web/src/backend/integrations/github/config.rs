@@ -9,8 +9,11 @@ pub struct GithubConfig {
     /// `https://github.com`, for the install page and the OAuth code exchange.
     pub web_url: String,
     pub app_id: String,
-    /// The app's URL name, as in `github.com/apps/<slug>`.
-    pub app_slug: String,
+    /// The app's URL name, as in `github.com/apps/<slug>`, if the operator set one.
+    /// Never used to build a link: the slug is asked of GitHub for this app id, and
+    /// this value is only compared against GitHub's answer. A wrong slug here would
+    /// otherwise send people to install somebody else's app.
+    pub app_slug: Option<String>,
     /// PEM, PKCS#1 or PKCS#8.
     pub private_key: String,
     pub webhook_secret: String,
@@ -53,7 +56,7 @@ impl GithubConfig {
             api_url: var("GITHUB_API_URL").unwrap_or_else(|| "https://api.github.com".to_owned()),
             web_url: var("GITHUB_WEB_URL").unwrap_or_else(|| "https://github.com".to_owned()),
             app_id: var("GITHUB_APP_ID")?,
-            app_slug: var("GITHUB_APP_SLUG")?,
+            app_slug: var("GITHUB_APP_SLUG"),
             private_key,
             webhook_secret: var("GITHUB_WEBHOOK_SECRET")?,
             client_id: var("GITHUB_CLIENT_ID")?,

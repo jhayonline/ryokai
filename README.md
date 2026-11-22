@@ -104,20 +104,24 @@ up. To connect real repositories, register a GitHub App of your own for developm
 5. **Repository permissions:** Contents, read-only; Metadata, read-only; Pull
    requests, read-only. **Subscribe to events:** Push, Pull request.
 6. **Where can this GitHub App be installed:** only on this account.
-7. Create the app. On its page, note the **App ID** and the **slug** (the last part
-   of `github.com/apps/<slug>`), **generate a client secret**, and **generate a
-   private key** (a `.pem` file downloads).
+7. Create the app. On its page, note the **App ID**, **generate a client secret**,
+   and under **Credentials → Key pairs**, **generate a private key** (a `.pem` file
+   downloads).
 
 Then set these in `.env` and load it again:
 
 ```sh
 GITHUB_APP_ID="123456"
-GITHUB_APP_SLUG="ryokai-dev-you"
 GITHUB_APP_PRIVATE_KEY_PATH="/path/to/ryokai-dev-you.private-key.pem"
 GITHUB_WEBHOOK_SECRET="the secret from step 4"
 GITHUB_CLIENT_ID="Iv1..."
 GITHUB_CLIENT_SECRET="the secret from step 7"
 ```
+
+Ryokai asks GitHub which app that ID belongs to and builds the install link from
+GitHub's answer. `GITHUB_APP_SLUG` is optional; if you set it and it disagrees, no
+install link is offered and the server log says why, rather than sending people to
+install somebody else's app.
 
 Forward the webhooks to the dev server in another terminal:
 

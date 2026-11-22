@@ -356,28 +356,50 @@ async fn installations_stay_inside_their_workspace() {
     );
 }
 
-#[test]
-fn the_install_link_carries_a_state_for_its_workspace() {
-    let fake_config = Github::new(Some(
-        ryokai_web_ui::backend::integrations::github::GithubConfig {
-            api_url: "http://api.invalid".to_owned(),
-            web_url: "https://github.com".to_owned(),
-            app_id: "1".to_owned(),
-            app_slug: "ryokai-test".to_owned(),
-            private_key: support::fake_github::PRIVATE_KEY.to_owned(),
-            webhook_secret: String::new(),
-            client_id: String::new(),
-            client_secret: String::new(),
-        },
-    ));
+#[tokio::test]
+async fn the_install_link_names_the_app_github_reports_and_carries_a_state() {
+    let fake = FakeGithub::start().await;
+    let github = Github::new(Some(fake.config()));
     let now = Utc::now();
-    let url = github::install_url(&fake_config, SECRET, MINE, now).unwrap();
+
+    let url = github::install_url(&github, SECRET, MINE, now)
+        .await
+        .unwrap();
+    let prefix = format!("{}/apps/ryokai-test/installations/new?state=", fake.url);
     let state = url
-        .strip_prefix("https://github.com/apps/ryokai-test/installations/new?state=")
+        .strip_prefix(&prefix)
         .expect("the link should open the app's install page");
     assert_eq!(github::verify_state(SECRET, state, now), Some(MINE));
+
+    // Asked of GitHub once, then remembered.
+    github::install_url(&github, SECRET, MINE, now)
+        .await
+        .unwrap();
+    assert_eq!(fake.requests(), 1);
+
     assert_eq!(
-        github::install_url(&Github::new(None), SECRET, MINE, now),
+        github::install_url(&Github::new(None), SECRET, MINE, now).await,
         Err(GithubProblem::NotConfigured)
+    );
+}
+
+#[tokio::test]
+async fn a_configured_slug_that_github_contradicts_offers_no_link() {
+    let fake = FakeGithub::start().await;
+    let mut config = fake.config();
+    // The app id belongs to `ryokai-test`; this names somebody else's app.
+    config.app_slug = Some("someone-elses-app".to_owned());
+    let github = Github::new(Some(config));
+    assert_eq!(
+        github::install_url(&github, SECRET, MINE, Utc::now()).await,
+        Err(GithubProblem::NotConfigured)
+    );
+
+    let mut matching = fake.config();
+    matching.app_slug = Some("ryokai-test".to_owned());
+    assert!(
+        github::install_url(&Github::new(Some(matching)), SECRET, MINE, Utc::now())
+            .await
+            .is_ok()
     );
 }

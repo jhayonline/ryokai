@@ -405,8 +405,24 @@ pub async fn load_new_project(
         }));
     }
     let secret = flows::github_state_secret(&ctx)?;
-    let install_url =
-        github::install_url(&client, &secret, access.workspace.id, chrono::Utc::now()).ok();
+    let install_url = match github::install_url(
+        &client,
+        &secret,
+        access.workspace.id,
+        chrono::Utc::now(),
+    )
+    .await
+    {
+        Ok(url) => Some(url),
+        // The app's settings contradict GitHub; the log says how.
+        Err(GithubProblem::NotConfigured) => {
+            return Ok(Some(NewProjectView {
+                can_create,
+                github: GithubState::NotConfigured,
+            }));
+        }
+        Err(_) => None,
+    };
     if !can_create {
         return Ok(Some(NewProjectView {
             can_create,

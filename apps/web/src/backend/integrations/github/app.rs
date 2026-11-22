@@ -144,3 +144,63 @@ pub(super) async fn log_failure(
     let body: String = body.chars().take(300).collect();
     tracing::warn!(%status, %body, "GitHub {what} failed");
 }
+
+#[derive(Deserialize)]
+struct AppBody {
+    slug: String,
+}
+
+impl Github {
+    /// The app's slug, from GitHub, for the configured app id.
+    ///
+    /// The install link is built from this rather than from configuration, so a typo
+    /// in `GITHUB_APP_SLUG` cannot send people to install somebody else's app. When
+    /// that variable is set and disagrees, nothing is offered and the log says why.
+    /// Asked once per process; a slug does not change while the app id stays.
+    ///
+    /// # Errors
+    ///
+    /// [`GithubError::Misconfigured`] on a mismatch, [`GithubError::Unavailable`] when
+    /// GitHub cannot be reached or refuses the app's own credentials.
+    pub async fn app_slug(&self) -> Result<String, GithubError> {
+        let config = self.configured()?;
+        if let Some(slug) = self.slug.lock().await.as_ref() {
+            return Ok(slug.clone());
+        }
+        let response = self
+            .http
+            .get(format!("{}/app", config.trimmed_api()))
+            .bearer_auth(app_jwt(config, Utc::now())?)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "could not reach GitHub to identify the app");
+                GithubError::Unavailable
+            })?;
+        let status = response.status();
+        if !status.is_success() {
+            // A 401 here means the private key does not belong to the app id.
+            log_failure("app lookup", status, response).await;
+            return Err(GithubError::Unavailable);
+        }
+        let body: AppBody = response
+            .json()
+            .await
+            .map_err(|_| GithubError::Unavailable)?;
+        if let Some(configured) = &config.app_slug
+            && configured != &body.slug
+        {
+            tracing::error!(
+                configured = %configured,
+                actual = %body.slug,
+                app_id = %config.app_id,
+                "GITHUB_APP_SLUG does not match the app GITHUB_APP_ID belongs to; not offering an install link"
+            );
+            return Err(GithubError::Misconfigured);
+        }
+        *self.slug.lock().await = Some(body.slug.clone());
+        Ok(body.slug)
+    }
+}
