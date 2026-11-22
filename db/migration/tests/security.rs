@@ -180,7 +180,7 @@ async fn up_is_idempotent_and_records_exact_history() {
             "SELECT count(*)::bigint AS count FROM seaql_migrations"
         )
         .await,
-        39
+        40
     );
 }
 

@@ -70,7 +70,7 @@ async fn final_seven_migrations_complete_platform_schema() {
 }
 
 #[test]
-fn migration_registry_is_exactly_0001_through_0039() {
+fn migration_registry_is_exactly_0001_through_0040() {
     let migrations = Migrator::migrations();
     let actual: Vec<&str> = migrations
         .iter()
@@ -116,6 +116,7 @@ fn migration_registry_is_exactly_0001_through_0039() {
         "m0037_hostnames",
         "m0038_conductor_hostnames",
         "m0039_preview_environments",
+        "m0040_deployments_by_workspace",
     ];
 
     assert_eq!(actual, expected);
