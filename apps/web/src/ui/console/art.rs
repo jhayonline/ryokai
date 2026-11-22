@@ -13,8 +13,6 @@ pub enum Art {
     Projects,
     /// A commit becoming a running box.
     Deploy,
-    /// The dotted globe, Accra lit, as on the landing page. Opens the overview.
-    Globe,
     /// An open crate, for things that have nothing in them yet.
     Empty,
     /// Three people around a lit one: the team.
@@ -49,28 +47,6 @@ pub fn Illustration(art: Art, #[prop(optional, into)] class: String) -> impl Int
                 <path d="M118 28 146 42v30l-28 14-28-14V42z" class="art-fill art-line-lit"/>
                 <path d="M90 42l28 14 28-14M118 56v30" class="art-line-lit"/>
                 <circle cx="132" cy="44" r="2.4" class="art-live"/>
-            </svg>
-        }.into_any(),
-        Art::Globe => view! {
-            <svg viewBox="0 0 160 160" aria-hidden="true" class=class fill="none">
-                <circle cx="80" cy="80" r="62" class="art-line-faint"/>
-                <ellipse cx="80" cy="80" rx="26" ry="62" class="art-line-faint"/>
-                <path d="M18 80h124M26 50h108M26 110h108" class="art-line-faint"/>
-                // A coarse dot field for the land, Africa's west coast towards the middle.
-                <g class="art-dots">
-                    <circle cx="70" cy="62" r="1.6"/><circle cx="76" cy="62" r="1.6"/><circle cx="82" cy="62" r="1.6"/>
-                    <circle cx="64" cy="68" r="1.6"/><circle cx="70" cy="68" r="1.6"/><circle cx="76" cy="68" r="1.6"/><circle cx="82" cy="68" r="1.6"/><circle cx="88" cy="68" r="1.6"/>
-                    <circle cx="64" cy="74" r="1.6"/><circle cx="70" cy="74" r="1.6"/><circle cx="76" cy="74" r="1.6"/><circle cx="82" cy="74" r="1.6"/><circle cx="88" cy="74" r="1.6"/><circle cx="94" cy="74" r="1.6"/>
-                    <circle cx="76" cy="80" r="1.6"/><circle cx="82" cy="80" r="1.6"/><circle cx="88" cy="80" r="1.6"/><circle cx="94" cy="80" r="1.6"/>
-                    <circle cx="82" cy="86" r="1.6"/><circle cx="88" cy="86" r="1.6"/><circle cx="94" cy="86" r="1.6"/>
-                    <circle cx="86" cy="92" r="1.6"/><circle cx="92" cy="92" r="1.6"/>
-                    <circle cx="88" cy="98" r="1.6"/>
-                    <circle cx="104" cy="54" r="1.6"/><circle cx="110" cy="54" r="1.6"/><circle cx="110" cy="60" r="1.6"/>
-                    <circle cx="44" cy="58" r="1.6"/><circle cx="50" cy="58" r="1.6"/><circle cx="50" cy="64" r="1.6"/>
-                </g>
-                // Accra, lit, with a ring around it.
-                <circle cx="76" cy="80" r="3" class="art-live"/>
-                <circle cx="76" cy="80" r="8" class="art-ring"/>
             </svg>
         }.into_any(),
         Art::Empty => view! {

@@ -3,10 +3,11 @@
 use leptos::prelude::*;
 
 use super::actions::{ChecklistStep, DeploymentListRow, OverviewView, load_overview};
-use super::art::{Art, Illustration};
+use super::art::Art;
 use super::kit::{EmptyState, Skeleton, StatTile};
 use super::projects::ProjectCard;
 use super::shell::{ConsoleSection, ConsoleShell, Status, workspace_slug};
+use crate::hero::Globe;
 
 #[component]
 pub fn OverviewPage() -> impl IntoView {
@@ -71,7 +72,7 @@ fn Overview(workspace: String, overview: OverviewView) -> impl IntoView {
                 <h2 class="overview-hero__greeting">{greeting}</h2>
                 <p class="overview-hero__summary">{summary}</p>
             </div>
-            <Illustration art=Art::Globe class="overview-hero__globe"/>
+            <div class="overview-hero__globe" aria-hidden="true"><Globe compact=true/></div>
         </section>
 
         <div class="mt-5 grid grid-cols-2 gap-4 lg:grid-cols-4">

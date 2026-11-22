@@ -200,8 +200,12 @@ fn Stroke() -> impl IntoView {
     }
 }
 
+/// The globe: Ryokai's regions as a point cloud, with arcs leaving Accra.
+///
+/// `compact` is the console's small version: the same globe, routes and motion,
+/// without the name tags, which would crowd it at that size.
 #[component]
-fn Globe() -> impl IntoView {
+pub fn Globe(#[prop(optional)] compact: bool) -> impl IntoView {
     let host = NodeRef::<html::Div>::new();
 
     #[cfg(feature = "hydrate")]
@@ -216,7 +220,7 @@ fn Globe() -> impl IntoView {
 
     view! {
         <div
-            class="rx-globe"
+            class=if compact { "rx-globe rx-globe--compact" } else { "rx-globe" }
             data-globe-host
             data-initial-longitude=20
             data-route-loop-seconds=5

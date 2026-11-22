@@ -1863,11 +1863,15 @@ html:has(.console) {
     color: var(--color-ink-soft);
   }
 
+  /* The landing page's globe, small: same dots, same routes out of Accra, same
+   * drift, and it can still be turned by hand. */
   .overview-hero__globe {
     position: relative;
     z-index: 1;
-    width: 9.5rem;
+    width: 15rem;
+    height: 15rem;
     flex: none;
+    margin-block: -1.5rem;
   }
 
   @media (max-width: 40rem) {
@@ -3512,6 +3516,13 @@ html:has(.console) {
   inset: 0;
   touch-action: pan-y;
   cursor: grab;
+}
+
+/* The console's small globe keeps the routes and the landing dots, and drops the
+ * name tags and their leader lines, which would crowd it. */
+.rx-globe--compact .rx-pin,
+.rx-globe--compact [data-leader] {
+  display: none;
 }
 
 .rx-globe:active {
