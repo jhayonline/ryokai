@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod audit;
 pub mod deployments;
 pub mod github;
+pub mod log_streams;
 pub mod memberships;
 pub mod projects;
 pub mod sessions;

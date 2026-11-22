@@ -99,13 +99,14 @@
 - Create: `apps/web/src/backend/services/log_streams.rs`, `apps/web/tests/log_streams.rs`
 - Modify: config for `RELAY_ORIGIN` (default `http://localhost:8081`), `.env.example`
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - with the same key and payload as `relay`'s test, the minted token is byte-identical to `MINTED_BY_THE_API`;
   - a build stream needs `environment.view` on the deployment's workspace;
   - the URL is `<relay>/v1/builds/<id>/log?token=…` or `<relay>/v1/environments/<id>/log?token=…`;
   - expiry is five minutes.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): mint log stream tokens for relay`.
+- [x] **Step 2: Implement.**
+  - Outcome: two traps the contract test guards against. `relay` signs with the base64-decoded key bytes, not the key text. And the payload's fields must stay in the order `k, i, w, e`: a JSON map would sort them alphabetically and break every signature, so the payload is a struct.
+- [x] **Step 3: Commit** `feat(web): mint log stream tokens for relay`.
 
 ### Task 5: Site previews (`lens`)
 
