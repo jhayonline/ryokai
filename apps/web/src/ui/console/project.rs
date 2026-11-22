@@ -52,7 +52,10 @@ pub fn ProjectDetailPage() -> impl IntoView {
 
     view! {
         <ConsoleShell active=ConsoleSection::Projects>
-            <Suspense>
+            // A transition, not a plain suspense: after Deploy, Roll back or Take a new
+            // picture the page refreshes its data, and a suspense would tear the page
+            // down while it does, losing the message that says what just happened.
+            <Transition>
                 {move || Suspend::new(async move {
                     let workspace = workspace.get_untracked();
                     match page.await.ok().flatten() {
@@ -66,7 +69,7 @@ pub fn ProjectDetailPage() -> impl IntoView {
                         }.into_any(),
                     }
                 })}
-            </Suspense>
+            </Transition>
         </ConsoleShell>
     }
 }
