@@ -300,9 +300,18 @@ fn VariablesSection(
     }
 }
 
+/// Which panel is open under a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Panel {
+    Replace,
+    Remove,
+}
+
 /// One variable: its name, its value masked until revealed, and the changes the
-/// viewer may make. Replace and Remove open in place, so neither needs a script.
+/// viewer may make. Replace and Remove open a panel under the row rather than inside
+/// it, so the row's own controls never move.
 #[component]
+#[allow(clippy::too_many_arguments)]
 fn VariableRow(
     workspace: String,
     environment_id: String,
@@ -313,22 +322,26 @@ fn VariableRow(
     remove: ServerAction<RemoveVariable>,
     last: RwSignal<Option<Change>>,
 ) -> impl IntoView {
-    // After a successful replace, the panel closes and its box empties, so a saved
-    // value does not look like one still waiting to be saved.
-    let replace_panel = NodeRef::<leptos::html::Details>::new();
-    let replace_form = NodeRef::<leptos::html::Form>::new();
+    let panel = RwSignal::new(None::<Panel>);
+    let toggle = move |which: Panel| {
+        panel.update(|open| {
+            *open = if *open == Some(which) {
+                None
+            } else {
+                Some(which)
+            }
+        });
+    };
+    // After a successful replace the panel closes, so a saved value does not look
+    // like one still waiting to be saved.
     Effect::new(move |_| {
         let saved = last.get() == Some(Change::Replace)
             && matches!(set.value().get(), Some(Ok(ref state)) if state.notice.is_some());
         if saved {
-            if let Some(form) = replace_form.get() {
-                form.reset();
-            }
-            if let Some(panel) = replace_panel.get() {
-                panel.set_open(false);
-            }
+            panel.set(None);
         }
     });
+
     let shown = RwSignal::new(None::<String>);
     let failed = RwSignal::new(false);
     let reveal = {
@@ -353,48 +366,92 @@ fn VariableRow(
         }
     };
 
+    let link = "text-sm underline decoration-rule hover:decoration-ink";
+    let tab = move |which: Panel| {
+        move || {
+            if panel.get() == Some(which) {
+                format!("{link} decoration-ink")
+            } else {
+                link.to_owned()
+            }
+        }
+    };
+    let label = name.clone();
+    let panel_view = move || {
+        let (workspace, environment_id, name) =
+            (workspace.clone(), environment_id.clone(), name.clone());
+        match panel.get() {
+            Some(Panel::Replace) => Some(view! {
+                <ActionForm action=set attr:class="mt-3 border-t border-rule pt-3">
+                    <input type="hidden" name="workspace" value=workspace/>
+                    <input type="hidden" name="environment_id" value=environment_id/>
+                    <input type="hidden" name="name" value=name.clone()/>
+                    <label for=format!("replace-{name}") class="block text-sm text-ink-soft">
+                        {format!("New value for {name}")}
+                    </label>
+                    <textarea
+                        id=format!("replace-{name}")
+                        name="value"
+                        rows="2"
+                        class="control mt-2 w-full font-mono"
+                        autocomplete="off"
+                        spellcheck="false"
+                    ></textarea>
+                    <div class="mt-3 flex items-center gap-3">
+                        <button type="submit" class="border border-ink px-4 py-1.5 text-sm transition-colors hover:bg-ink hover:text-paper" disabled=move || set.pending().get()>
+                            {move || if set.pending().get() { "Saving…" } else { "Save" }}
+                        </button>
+                        <button type="button" class="text-sm text-ink-soft hover:text-ink" on:click=move |_| panel.set(None)>
+                            "Cancel"
+                        </button>
+                    </div>
+                </ActionForm>
+            }.into_any()),
+            Some(Panel::Remove) => Some(view! {
+                <ActionForm action=remove attr:class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-fail/30 bg-fail/5 px-4 py-3">
+                    <input type="hidden" name="workspace" value=workspace/>
+                    <input type="hidden" name="environment_id" value=environment_id/>
+                    <input type="hidden" name="name" value=name.clone()/>
+                    <p class="flex-1 text-sm text-ink">
+                        {format!("Remove {name}? Your site keeps it until the next deploy.")}
+                    </p>
+                    <button type="submit" class="border border-fail bg-fail px-4 py-1.5 text-sm text-paper transition-opacity hover:opacity-90" disabled=move || remove.pending().get()>
+                        {move || if remove.pending().get() { "Removing…".to_owned() } else { format!("Remove {name}") }}
+                    </button>
+                    <button type="button" class="text-sm text-ink-soft hover:text-ink" on:click=move |_| panel.set(None)>
+                        "Cancel"
+                    </button>
+                </ActionForm>
+            }.into_any()),
+            None => None,
+        }
+    };
+
     view! {
         <li class="bg-paper px-4 py-3">
             <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <code class="min-w-[12rem] font-mono text-[0.9375rem] font-semibold">{name.clone()}</code>
+                <code class="min-w-[12rem] font-mono text-[0.9375rem] font-semibold">{label}</code>
                 <span class="min-w-0 flex-1 truncate font-mono text-sm text-ink-soft">
                     {move || shown.get().map_or_else(|| "••••••••".to_owned(), |value| if value.is_empty() { "(empty)".to_owned() } else { value })}
                 </span>
-                {move || shown.get().map(|value| view! { <CopyButton text=value label="Copy the value"/> })}
-                {can_reveal.then(|| view! {
-                    <button type="button" class="text-sm underline decoration-rule hover:decoration-ink" on:click=reveal.clone()>
-                        {move || if shown.get().is_some() { "Hide" } else { "Reveal" }}
-                    </button>
-                })}
-                {can_write.then(move || {
-                    let (replace_ws, replace_env, replace_name) = (workspace.clone(), environment_id.clone(), name.clone());
-                    let (remove_ws, remove_env, remove_name) = (workspace, environment_id, name.clone());
-                    let replace_label = format!("New value for {name}");
-                    let remove_prompt = format!("Remove {name}?");
-                    view! {
-                        <details class="text-sm" node_ref=replace_panel>
-                            <summary class="cursor-pointer underline decoration-rule hover:decoration-ink">"Replace"</summary>
-                            <ActionForm action=set node_ref=replace_form attr:class="mt-2 flex flex-wrap items-start gap-2">
-                                <input type="hidden" name="workspace" value=replace_ws/>
-                                <input type="hidden" name="environment_id" value=replace_env/>
-                                <input type="hidden" name="name" value=replace_name/>
-                                <textarea name="value" rows="2" aria-label=replace_label class="control w-72 font-mono" autocomplete="off" spellcheck="false"></textarea>
-                                <button type="submit" class="border border-ink px-3 py-1.5 text-sm transition-colors hover:bg-ink hover:text-paper">"Save"</button>
-                            </ActionForm>
-                        </details>
-                        <details class="text-sm">
-                            <summary class="cursor-pointer text-fail underline decoration-rule hover:decoration-fail">"Remove"</summary>
-                            <ActionForm action=remove attr:class="mt-2 flex items-center gap-2">
-                                <input type="hidden" name="workspace" value=remove_ws/>
-                                <input type="hidden" name="environment_id" value=remove_env/>
-                                <input type="hidden" name="name" value=remove_name/>
-                                <span class="text-ink-soft">{remove_prompt}</span>
-                                <button type="submit" class="border border-fail px-3 py-1.5 text-sm text-fail transition-colors hover:bg-fail hover:text-paper">"Remove"</button>
-                            </ActionForm>
-                        </details>
-                    }
-                })}
+                <div class="flex items-center gap-4">
+                    {move || shown.get().map(|value| view! { <CopyButton text=value label="Copy the value"/> })}
+                    {can_reveal.then(|| view! {
+                        <button type="button" class=link on:click=reveal.clone()>
+                            {move || if shown.get().is_some() { "Hide" } else { "Reveal" }}
+                        </button>
+                    })}
+                    {can_write.then(|| view! {
+                        <button type="button" class=tab(Panel::Replace) aria-expanded=move || (panel.get() == Some(Panel::Replace)).to_string() on:click=move |_| toggle(Panel::Replace)>
+                            "Replace"
+                        </button>
+                        <button type="button" class="text-sm text-fail underline decoration-rule hover:decoration-fail" aria-expanded=move || (panel.get() == Some(Panel::Remove)).to_string() on:click=move |_| toggle(Panel::Remove)>
+                            "Remove"
+                        </button>
+                    })}
+                </div>
             </div>
+            {panel_view}
             {move || failed.get().then(|| view! {
                 <p class="mt-1 text-sm text-fail" role="alert">"That value could not be shown. Reload and try again."</p>
             })}
