@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 axum = { workspace = true, optional = true }
 axum-extra = { version = "0.10", default-features = false, features = ["cookie"], optional = true }
+aes-gcm = { version = "0.10", optional = true }
 base64 = { workspace = true, optional = true }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"], optional = true }
 cookie = { version = "0.18", optional = true }
@@ -60,6 +61,7 @@ hydrate = ["leptos/hydrate", "dep:serde_json", "dep:wasm-bindgen", "dep:web-sys"
 ssr = [
   "leptos/ssr",
   "leptos_axum",
+  "dep:aes-gcm",
   "dep:axum",
   "dep:axum-extra",
   "dep:base64",

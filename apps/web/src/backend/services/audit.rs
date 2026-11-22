@@ -34,10 +34,13 @@ pub enum AuditAction {
     ProjectConnected,
     DeploymentQueued,
     EnvironmentRolledBack,
+    EnvironmentUpdated,
+    SecretUpdated,
+    SecretRevealed,
 }
 
 impl AuditAction {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::WorkspaceCreated,
         Self::WorkspaceUpdated,
         Self::MemberInvited,
@@ -51,6 +54,9 @@ impl AuditAction {
         Self::ProjectConnected,
         Self::DeploymentQueued,
         Self::EnvironmentRolledBack,
+        Self::EnvironmentUpdated,
+        Self::SecretUpdated,
+        Self::SecretRevealed,
     ];
 
     #[must_use]
@@ -69,6 +75,9 @@ impl AuditAction {
             Self::ProjectConnected => "project.connected",
             Self::DeploymentQueued => "deployment.queued",
             Self::EnvironmentRolledBack => "environment.rolled_back",
+            Self::EnvironmentUpdated => "environment.updated",
+            Self::SecretUpdated => "secret.updated",
+            Self::SecretRevealed => "secret.revealed",
         }
     }
 }

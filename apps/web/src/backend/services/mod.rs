@@ -9,6 +9,7 @@ pub mod log_streams;
 pub mod memberships;
 pub mod previews;
 pub mod projects;
+pub mod secrets;
 pub mod sessions;
 pub mod slug;
 pub mod verification;
