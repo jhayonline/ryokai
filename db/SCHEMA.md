@@ -711,6 +711,25 @@ One attempt to make an environment run new code, and the thing a developer watch
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
 
+### `site_previews`
+
+A picture of a live site's first screen, shown on the project page and in the project list. The web tier may only ask for one (a `queued` row with no image and no deployment); `lens` takes it in a credential-less browser and records the result. One per deployment.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `uuid` | no | — |
+| `workspace_id` | `uuid` | no | — |
+| `environment_id` | `uuid` | no | — |
+| `deployment_id` | `uuid` | yes | The live deployment that prompted it. Null for a picture someone asked for. |
+| `status` | `preview_status` | no | `queued`, `capturing`, `captured` or `failed`. |
+| `object_key` | `text` | yes | `previews/<environment>/<id>.webp` in object storage. |
+| `width` | `integer` | yes | — |
+| `height` | `integer` | yes | — |
+| `failure_reason` | `text` | yes | In words a person can act on: "The site answered 503". |
+| `requested_at` | `timestamptz` | no | — |
+| `started_at` | `timestamptz` | yes | — |
+| `captured_at` | `timestamptz` | yes | — |
+
 ### `git_events`
 
 Verified webhook deliveries. The web tier appends and holds no other privilege on the table, not even SELECT; the builder matches events to environments, because that is a read across every workspace. Unique on (provider, delivery_id), so a redelivery cannot queue a second build.

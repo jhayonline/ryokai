@@ -40,6 +40,7 @@ mod m0037_hostnames;
 mod m0038_conductor_hostnames;
 mod m0039_preview_environments;
 mod m0040_deployments_by_workspace;
+mod m0041_site_previews;
 mod migration_support;
 pub mod postgres;
 
@@ -91,6 +92,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0038_conductor_hostnames::Migration),
             Box::new(m0039_preview_environments::Migration),
             Box::new(m0040_deployments_by_workspace::Migration),
+            Box::new(m0041_site_previews::Migration),
         ]
     }
 }
