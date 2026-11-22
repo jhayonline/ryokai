@@ -161,6 +161,9 @@ A redelivery is therefore a 204, not a 500 (the old bug that made GitHub redeliv
   - forwarding webhooks with `gh webhook forward` or smee.io;
   - the `GITHUB_*` variables in `.env.example`.
 - [ ] **Step 2: Manual smoke:** connect the development app to a test account, pick a public repository, create the project, and see a `queued` deployment in the database. Then push to the branch and see a `git_events` row; with `forge` running, a second deployment is queued from it.
+  - Outcome, 2026-11-22: connected a development app (`ryokai-dev-jhay`), listed its repository, and created `latest-react-portfolio`. The project, production environment (default branch `master` read from GitHub) and a `queued` manual deployment at the real head commit were written together, with `github.connected` and `project.connected` in the audit log. GitHub does carry the signed `state` through "Request user authorization during installation".
+  - Found on the way and fixed in `faa4a0f`: the install link trusted `GITHUB_APP_SLUG`. A slug naming another account's app sent the installer to that app, which then held write access to a private repository. The slug now comes from GitHub's answer for the app id.
+  - Still to do: the push half (webhook through smee into `git_events`), and a build by `forge`, which needs a public repository until it clones with installation tokens.
 - [x] **Step 3: Full suite and boundary checks** as in the previous plan's Task 8.
 - [x] **Step 4: Docs.** README status, ROADMAP progress note under phase 3, tick this plan.
 - [x] **Step 5: Commit** `docs: record projects and GitHub completion`.
