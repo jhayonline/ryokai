@@ -141,9 +141,10 @@
 
 ### Task 6: Project tabs
 
-- [ ] **Step 1: Tests:** each tab has its own URL and renders its content; the old settings address redirects; the deployments tab filters to this project.
-- [ ] **Step 2: Implement**, restyling the project header, revisions, builds and logs with the kit.
-- [ ] **Step 3: Commit** `feat(web): split the project page into tabs`.
+- [x] **Step 1: Tests:** each tab has its own URL and renders its content; the old settings address redirects; the deployments tab filters to this project.
+- [x] **Step 2: Implement**, restyling the project header, revisions, builds and logs with the kit.
+  - Outcome: one page component takes the tab, and the router gives each tab its own address, so the settings address needed no redirect. Overview shows recent builds next to revisions, Deployments reuses the day-grouped list filtered to the project, and Logs holds the live runtime tail. Settings renders below the header in its own transition, so its forms keep their state while the header refreshes.
+- [x] **Step 3: Commit** `feat(web): split the project page into tabs`.
 
 ### Task 7: Acceptance gate
 

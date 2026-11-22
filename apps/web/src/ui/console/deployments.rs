@@ -84,7 +84,7 @@ pub fn DeploymentsPage() -> impl IntoView {
 
 /// The list, broken into days: a heading per day and that day's deployments under it.
 #[component]
-fn DayGroups(workspace: String, rows: Vec<DeploymentListRow>) -> impl IntoView {
+pub(super) fn DayGroups(workspace: String, rows: Vec<DeploymentListRow>) -> impl IntoView {
     let mut groups: Vec<(String, Vec<DeploymentListRow>)> = Vec::new();
     for row in rows {
         match groups.last_mut() {

@@ -2,7 +2,6 @@
 //! variables, which are listed by name and revealed one at a time.
 
 use leptos::prelude::*;
-use leptos_router::hooks::use_params_map;
 
 use super::actions::{
     DeployEnvironment, ProjectSettingsView, RemoveVariable, SaveBuildSettings, SetVariable,
@@ -10,15 +9,12 @@ use super::actions::{
 };
 use super::copy_button::CopyButton;
 use super::kit::EmptyState;
-use super::shell::{ConsolePage, ConsoleSection, ConsoleShell};
 use super::workspace::{FieldProblem, FormOutcome, state_of};
 use crate::ui::auth::actions::FormState;
 
+/// The project page's Settings tab: what it builds and its variables.
 #[component]
-pub fn ProjectSettingsPage() -> impl IntoView {
-    let params = use_params_map();
-    let workspace = Signal::derive(move || params.read().get("workspace").unwrap_or_default());
-    let project = Signal::derive(move || params.read().get("project").unwrap_or_default());
+pub(super) fn SettingsTab(workspace: Signal<String>, project: Signal<String>) -> impl IntoView {
     let build = ServerAction::<SaveBuildSettings>::new();
     let set = ServerAction::<SetVariable>::new();
     let replace = ServerAction::<SetVariable>::new();
@@ -57,26 +53,17 @@ pub fn ProjectSettingsPage() -> impl IntoView {
     );
 
     view! {
-        <ConsoleShell active=ConsoleSection::Projects>
-            // A transition, so a saved change refreshes the page without tearing it
-            // down and losing the message that says what was saved.
-            <Transition>
-                {move || Suspend::new(async move {
-                    let workspace = workspace.get_untracked();
-                    let project = project.get_untracked();
-                    match page.await.ok().flatten() {
-                        None => view! {
-                            <ConsolePage title="Settings" back_href=format!("/{workspace}/projects") back_label="Projects">
-                                <p class="text-base text-ink-soft">"This project is not available."</p>
-                            </ConsolePage>
-                        }.into_any(),
-                        Some(settings) => view! {
-                            <ConsolePage
-                                title=format!("{} settings", settings.name)
-                                back_href=format!("/{workspace}/projects/{project}")
-                                back_label="Project"
-                                prose=true
-                            >
+        // A transition, so a saved change refreshes the tab without tearing it down and
+        // losing the message that says what was saved.
+        <Transition>
+            {move || Suspend::new(async move {
+                let workspace = workspace.get_untracked();
+                match page.await.ok().flatten() {
+                    None => view! {
+                        <p class="text-ink-soft">"These settings are not available."</p>
+                    }.into_any(),
+                    Some(settings) => view! {
+                        <div class="settings-stack">
                                 <BuildSection workspace=workspace.clone() settings=settings.clone() save=build/>
                                 {settings.variables.clone().map(|variables| view! {
                                     <VariablesSection
@@ -91,12 +78,11 @@ pub fn ProjectSettingsPage() -> impl IntoView {
                                         can_deploy=settings.can_change_build
                                     />
                                 })}
-                            </ConsolePage>
-                        }.into_any(),
-                    }
-                })}
-            </Transition>
-        </ConsoleShell>
+                        </div>
+                    }.into_any(),
+                }
+            })}
+        </Transition>
     }
 }
 
@@ -121,7 +107,7 @@ fn BuildSection(
     });
 
     view! {
-        <section class="mt-8">
+        <section class="panel">
             <h2 class="text-lg">"Build and deploy"</h2>
             <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-base">{repository}</dl>
             {if settings.can_change_build {
@@ -233,7 +219,7 @@ fn VariablesSection(
     let (deploy_workspace, deploy_environment) = (workspace.clone(), environment_id.clone());
 
     view! {
-        <section class="rule mt-10 pt-6">
+        <section class="panel">
             <div class="flex flex-wrap items-baseline justify-between gap-2">
                 <h2 class="text-lg">"Environment variables"</h2>
                 {updated.map(|when| view! { <span class="text-sm text-ink-faint">{format!("Changed {when}")}</span> })}

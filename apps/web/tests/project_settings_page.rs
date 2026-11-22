@@ -85,7 +85,8 @@ async fn the_page_shows_the_build_settings_and_names_but_never_a_value() {
         .text()
         .to_owned();
     for expected in [
-        "web settings",
+        "Build and deploy",
+        "/settings\" aria-current=\"page\" class=\"tabs__item\">Settings<",
         "ama/web",
         "value=\"main\"",
         "value=\"site\"",

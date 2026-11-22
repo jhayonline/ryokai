@@ -128,11 +128,26 @@ async fn the_header_shows_the_real_project_and_its_picture() {
         "serving",
         "Roll back",
         "Ship the hero",
-        "Start watching",
         &format!("/ama-studio/projects/web/preview.webp?v={PICTURE}"),
     ] {
         assert!(html.contains(expected), "missing {expected:?}");
     }
+    // The tabs, each its own address.
+    for tab in ["", "/deployments", "/logs", "/settings"] {
+        assert!(
+            html.contains(&format!("href=\"/ama-studio/projects/web{tab}\"")),
+            "tab {tab:?}"
+        );
+    }
+    let logs = app
+        .get_as("/ama-studio/projects/web/logs", &ama.req())
+        .await;
+    assert!(logs.text().contains("Start watching"));
+    let deployments = app
+        .get_as("/ama-studio/projects/web/deployments", &ama.req())
+        .await;
+    assert!(deployments.text().contains("Ship the hero"));
+    assert!(deployments.text().contains("day-group"));
     for fixture in [
         "Storefront",
         "northstar",
