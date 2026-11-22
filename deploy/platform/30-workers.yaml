@@ -71,7 +71,7 @@ spec:
             - name: RYOKAI_METRICS_LISTEN
               value: 0.0.0.0:9101
             - name: RYOKAI_REGION
-              value: accra
+              value: accra-1
             - name: RYOKAI_BASE_DOMAIN
               value: "ryokai.app"
             - name: RYOKAI_INGRESS_CLASS
@@ -163,7 +163,7 @@ spec:
             - name: RYOKAI_METRICS_LISTEN
               value: 0.0.0.0:9102
             - name: RYOKAI_REGION
-              value: accra
+              value: accra-1
             - name: RYOKAI_REGISTRY_API
               value: "http://ryokai-registry:5000"
             - name: RYOKAI_REGISTRY_PUSH_HOST
@@ -173,7 +173,8 @@ spec:
             - name: RYOKAI_INSECURE_REGISTRIES
               value: "ryokai-registry:5000"
           envFrom:
-            # RYOKAI_FORGE_DATABASE_URL.
+            # RYOKAI_FORGE_DATABASE_URL, and GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY
+            # for private repositories.
             - secretRef:
                 name: ryokai-forge
           resources:
@@ -255,7 +256,7 @@ spec:
             - name: RYOKAI_METRICS_LISTEN
               value: 0.0.0.0:9103
             - name: RYOKAI_REGION
-              value: accra
+              value: accra-1
             - name: RYOKAI_READINESS_SECONDS
               value: "180"
           envFrom:
@@ -592,7 +593,7 @@ spec:
             - name: RYOKAI_METRICS_LISTEN
               value: 0.0.0.0:9106
             - name: RYOKAI_REGION
-              value: accra
+              value: accra-1
           envFrom:
             # RYOKAI_WARDEN_DATABASE_URL.
             - secretRef:
@@ -677,7 +678,7 @@ spec:
             - name: RYOKAI_METRICS_LISTEN
               value: 0.0.0.0:9107
             - name: RYOKAI_REGION
-              value: accra
+              value: accra-1
             - name: RYOKAI_DATA_NAMESPACE
               value: "ryokai-data"
             - name: RYOKAI_SHARED_CLUSTER
