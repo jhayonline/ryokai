@@ -56,11 +56,16 @@
    - the last deploy's commit and message, and when.
 
    With no projects, an illustrated empty state over the halftone, with one action.
-5. **Deploy** becomes a vertical stepper on one page:
-   1. **Source:** GitHub is live; GitLab, Upload, Docker image and Dockerfile are marked *Soon*.
-   2. **Repository:** the installations and the search, from today's New project page.
-   3. **Configure:** project name, branch, folder and environment variables, set before the first build.
-   4. **Deploy:** the live build log, in place, ending with a link to the project.
+5. **New project** opens on a start page shaped like Netlify's (asked for in review, in place of a vertical stepper):
+   - **The opening line,** large: "Let's put your project online".
+   - **Import a Git repository:** a row of rounded provider buttons. GitHub is live; GitLab and Bitbucket are present, marked *Soon*, and aren't buttons.
+   - **Upload your project files:** a dashed drop area, marked *Soon* until upload exists.
+   - **No AI-agent box,** because there's no such product.
+
+   Choosing GitHub leads to three focused screens, each with a small "step 2 of 4" line, since they're a real sequence:
+   - **Repository:** the installations and search, from today's page.
+   - **Configure:** project name, branch, folder and environment variables, all set before the first build.
+   - **Deploy:** the live build log in place, ending with a link to the project.
 
    The service behind it gains branch, folder and variables at creation. Variables go through `secrets::set` in the same transaction as the project, so a first deploy that needs `API_URL` doesn't fail and have to be redone.
 6. **Project page** gets tabs under the header (**Overview · Deployments · Logs · Settings**), each its own URL, so a link to a tab works. Settings moves under the tab; the old address redirects.
@@ -120,7 +125,7 @@
 **Files:**
 - `services/projects.rs` (`connect` takes branch, folder and variables);
 - the controller and `ConnectInput`;
-- a new `deploy_flow.rs` page replacing `NewProjectPage`;
+- a new `new_project.rs` page (the start page and its three screens) replacing `NewProjectPage`;
 - tests.
 
 - [ ] **Step 1: Tests:**
