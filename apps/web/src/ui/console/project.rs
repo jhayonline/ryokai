@@ -156,6 +156,7 @@ fn ProjectHeader(
 ) -> impl IntoView {
     let ProjectPage {
         name,
+        slug,
         repository,
         branch,
         region,
@@ -180,7 +181,7 @@ fn ProjectHeader(
     let has_url = url.is_some();
     let retake_env = environment_id.clone();
     let retake_ws = workspace.clone();
-    let settings_href = format!("/{workspace}/settings");
+    let settings_href = format!("/{workspace}/projects/{slug}/settings");
 
     view! {
         <div class="plate bg-paper">

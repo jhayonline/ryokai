@@ -354,6 +354,8 @@ pub struct ProjectDetail {
     pub repository: Option<String>,
     pub environment_id: Uuid,
     pub branch: String,
+    /// The folder it builds, relative to the repository root; empty for the root.
+    pub root_directory: String,
     pub region: String,
     pub status: String,
     /// `https://<hostname>`, once the controller has given the environment one.
@@ -387,7 +389,7 @@ pub async fn detail(
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT p.id, p.name, p.slug, g.repository_full_name, e.id AS environment_id,
-                    e.branch, e.region, e.status::text AS status, e.hostname,
+                    e.branch, e.root_directory, e.region, e.status::text AS status, e.hostname,
                     r.version AS active_version,
                     (SELECT max(d.finished_at) FROM deployments d
                       WHERE d.environment_id = e.id AND d.status = 'live') AS published_at
@@ -412,6 +414,7 @@ pub async fn detail(
         repository: found.try_get("", "repository_full_name")?,
         environment_id: found.try_get("", "environment_id")?,
         branch: found.try_get("", "branch")?,
+        root_directory: found.try_get("", "root_directory")?,
         region: found.try_get("", "region")?,
         status: found.try_get("", "status")?,
         public_url: (!hostname.is_empty()).then(|| format!("https://{hostname}")),

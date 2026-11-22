@@ -319,7 +319,7 @@ fn PaymentMethod(label: &'static str, detail: &'static str, chosen: bool) -> imp
 }
 
 /// The state a console form shows for its last submission.
-fn state_of(result: Option<Result<FormState, ServerFnError>>) -> FormState {
+pub(super) fn state_of(result: Option<Result<FormState, ServerFnError>>) -> FormState {
     match result {
         None => FormState::default(),
         Some(Ok(state)) => state,
@@ -331,7 +331,7 @@ fn state_of(result: Option<Result<FormState, ServerFnError>>) -> FormState {
 
 /// A form's notice or whole-form problem, announced to screen readers.
 #[component]
-fn FormOutcome(state: Signal<FormState>) -> impl IntoView {
+pub(super) fn FormOutcome(state: Signal<FormState>) -> impl IntoView {
     move || {
         let state = state.get();
         if let Some(problem) = state.problem("") {
@@ -348,7 +348,7 @@ fn FormOutcome(state: Signal<FormState>) -> impl IntoView {
 }
 
 #[component]
-fn FieldProblem(state: Signal<FormState>, field: &'static str) -> impl IntoView {
+pub(super) fn FieldProblem(state: Signal<FormState>, field: &'static str) -> impl IntoView {
     move || {
         state.get().problem(field).map(|problem| {
             view! { <p class="mt-1 text-sm text-fail">{problem}</p> }

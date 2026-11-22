@@ -1039,6 +1039,215 @@ pub async fn watch_build(workspace: String, id: String) -> Result<Option<String>
     .map(|stream| stream.url))
 }
 
+/// A project's settings page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSettingsView {
+    pub name: String,
+    pub slug: String,
+    pub repository: Option<String>,
+    pub environment_id: String,
+    pub branch: String,
+    pub root_directory: String,
+    pub can_change_build: bool,
+    /// `None` when the viewer's role cannot see variable names.
+    pub variables: Option<VariablesView>,
+}
+
+/// An environment's variables, as names: values are only ever revealed one at a time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VariablesView {
+    pub names: Vec<String>,
+    /// "3 minutes ago", when anything has been set.
+    pub updated: Option<String>,
+    pub can_reveal: bool,
+    pub can_write: bool,
+}
+
+#[server(prefix = "/_fn", endpoint = "load-project-settings")]
+pub async fn load_project_settings(
+    workspace: String,
+    project: String,
+) -> Result<Option<ProjectSettingsView>, ServerFnError> {
+    use crate::backend::{
+        auth::rbac::Capability,
+        flows,
+        services::{projects, secrets},
+    };
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let ws = access.workspace.id;
+    let Ok(found) = projects::detail(&ctx.db, ws, user.user_id, &project).await? else {
+        return Ok(None);
+    };
+    let key = flows::secret_key(&ctx)?;
+    let variables = secrets::list(&ctx.db, &key, ws, user.user_id, found.environment_id)
+        .await?
+        .ok()
+        .map(|listing| VariablesView {
+            names: listing.names,
+            updated: listing
+                .updated_at
+                .map(|at| server::when(at, chrono::Utc::now())),
+            can_reveal: access.can(Capability::SecretRead),
+            can_write: access.can(Capability::SecretWrite),
+        });
+    Ok(Some(ProjectSettingsView {
+        name: found.name,
+        slug: found.slug,
+        repository: found.repository,
+        environment_id: found.environment_id.to_string(),
+        branch: found.branch,
+        root_directory: found.root_directory,
+        can_change_build: access.can(Capability::EnvironmentDeploy),
+        variables,
+    }))
+}
+
+/// Saves the branch and folder the next deploy uses.
+#[server(prefix = "/_fn", endpoint = "save-build-settings")]
+pub async fn save_build_settings(
+    workspace: String,
+    environment_id: String,
+    branch: String,
+    root_directory: String,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::{flows, services::environments::BuildSettings};
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let Some(environment) = server::uuid(&environment_id) else {
+        return Ok(server::gone());
+    };
+    let settings = BuildSettings::normalized(&branch, &root_directory);
+    Ok(
+        match flows::update_build_settings(
+            &ctx,
+            access.workspace.id,
+            &user,
+            environment,
+            settings,
+            request,
+        )
+        .await?
+        {
+            Ok(true) => FormState::notice("Saved. It takes effect on the next deploy."),
+            Ok(false) => FormState::notice("Nothing changed."),
+            Err(refusal) => server::refused(refusal),
+        },
+    )
+}
+
+/// Adds a variable, or replaces the value of one that exists.
+#[server(prefix = "/_fn", endpoint = "set-variable")]
+pub async fn set_variable(
+    workspace: String,
+    environment_id: String,
+    name: String,
+    value: String,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::flows::{self, VariableChange};
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let Some(environment) = server::uuid(&environment_id) else {
+        return Ok(server::gone());
+    };
+    let name = name.trim().to_owned();
+    let change = VariableChange::Set {
+        name: name.clone(),
+        value,
+    };
+    Ok(
+        match flows::change_variable(
+            &ctx,
+            access.workspace.id,
+            &user,
+            environment,
+            change,
+            request,
+        )
+        .await?
+        {
+            Ok(_) => {
+                FormState::notice(format!("Saved {name}. It takes effect on the next deploy."))
+            }
+            Err(refusal) => server::refused(refusal),
+        },
+    )
+}
+
+#[server(prefix = "/_fn", endpoint = "remove-variable")]
+pub async fn remove_variable(
+    workspace: String,
+    environment_id: String,
+    name: String,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::flows::{self, VariableChange};
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let Some(environment) = server::uuid(&environment_id) else {
+        return Ok(server::gone());
+    };
+    let change = VariableChange::Remove { name: name.clone() };
+    Ok(
+        match flows::change_variable(
+            &ctx,
+            access.workspace.id,
+            &user,
+            environment,
+            change,
+            request,
+        )
+        .await?
+        {
+            Ok(_) => FormState::notice(format!(
+                "Removed {name}. It takes effect on the next deploy."
+            )),
+            Err(refusal) => server::refused(refusal),
+        },
+    )
+}
+
+/// One variable's value, for someone allowed to read it. Audited by name.
+#[server(prefix = "/_fn", endpoint = "reveal-variable")]
+pub async fn reveal_variable(
+    workspace: String,
+    environment_id: String,
+    name: String,
+) -> Result<Option<String>, ServerFnError> {
+    use crate::backend::{flows, services::secrets};
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let Some(environment) = server::uuid(&environment_id) else {
+        return Ok(None);
+    };
+    let key = flows::secret_key(&ctx)?;
+    Ok(secrets::reveal(
+        &ctx.db,
+        &key,
+        access.workspace.id,
+        user.user_id,
+        environment,
+        &name,
+        Some(request),
+    )
+    .await?
+    .ok())
+}
+
 #[cfg(feature = "ssr")]
 mod server {
     use leptos::prelude::*;
