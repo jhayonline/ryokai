@@ -94,7 +94,7 @@ pub fn ConsoleShell(active: ConsoleSection, children: Children) -> impl IntoView
             <Suspense>
                 {move || Suspend::new(async move {
                     let viewer = viewer.await.ok().flatten();
-                    view! { <ConsoleSide active viewer sign_out/> }
+                    view! { <ConsoleSide active viewer/> }
                 })}
             </Suspense>
 
@@ -102,7 +102,7 @@ pub fn ConsoleShell(active: ConsoleSection, children: Children) -> impl IntoView
                 <Suspense>
                     {move || Suspend::new(async move {
                         let viewer = viewer.await.ok().flatten();
-                        view! { <ConsoleTop active viewer/> }
+                        view! { <ConsoleTop active viewer sign_out/> }
                     })}
                 </Suspense>
                 <main class="console__panel">
@@ -133,7 +133,59 @@ pub fn ConsoleShell(active: ConsoleSection, children: Children) -> impl IntoView
 }
 
 #[component]
-fn ConsoleSide(
+fn ConsoleSide(active: ConsoleSection, viewer: Option<Viewer>) -> impl IntoView {
+    let show_audit = viewer
+        .as_ref()
+        .and_then(|viewer| viewer.workspace.as_ref())
+        .is_some_and(|workspace| workspace.can("audit.read"));
+
+    view! {
+        <aside class="console__side">
+            <a href="/" class="rail-brand" aria-label="Ryokai home">
+                "Ryo"<b>"kai"</b>
+            </a>
+            <WorkspaceNav active=active show_audit=show_audit/>
+        </aside>
+    }
+}
+
+/// The signed-in person: a round initial that opens their email, their settings and
+/// the way out.
+#[component]
+fn AccountMenu(email: String, settings: String, sign_out: ServerAction<SignOut>) -> impl IntoView {
+    let initial = email
+        .chars()
+        .next()
+        .map(|first| first.to_uppercase().collect::<String>())
+        .unwrap_or_default();
+
+    view! {
+        <details class="account relative">
+            <summary class="cursor-pointer list-none" title=email.clone()>
+                <span class="account__glyph" aria-hidden="true">{initial}</span>
+                <span class="sr-only">"Your account"</span>
+            </summary>
+            <div class="account__menu">
+                <p class="truncate px-2.5 pb-2 pt-1.5 text-[0.875rem] text-ink-faint">{email}</p>
+                <a href=settings class="account__item">"Settings"</a>
+                <ActionForm action=sign_out>
+                    <button
+                        type="submit"
+                        class="account__item"
+                        disabled=move || sign_out.pending().get()
+                    >
+                        "Sign out"
+                    </button>
+                </ActionForm>
+            </div>
+        </details>
+    }
+}
+
+/// The bar above the panel: which workspace, where in it, and the one thing people
+/// most often come to do.
+#[component]
+fn ConsoleTop(
     active: ConsoleSection,
     viewer: Option<Viewer>,
     sign_out: ServerAction<SignOut>,
@@ -142,49 +194,6 @@ fn ConsoleSide(
         .as_ref()
         .map(|viewer| viewer.email.clone())
         .unwrap_or_default();
-    let show_audit = viewer
-        .as_ref()
-        .and_then(|viewer| viewer.workspace.as_ref())
-        .is_some_and(|workspace| workspace.can("audit.read"));
-    let initial = email
-        .chars()
-        .next()
-        .map(|first| first.to_uppercase().collect::<String>())
-        .unwrap_or_default();
-
-    view! {
-        <aside class="console__side">
-            <a href="/" class="rail-brand" aria-label="Ryokai home">
-                "Ryo"<b>"kai"</b>
-            </a>
-
-            <WorkspaceNav active=active show_audit=show_audit/>
-
-            <div class="account mt-auto hidden lg:flex">
-                <span class="account__glyph" aria-hidden="true">{initial}</span>
-                <span class="min-w-0 flex-1">
-                    <span class="block truncate text-[0.875rem] text-ink" title=email.clone()>
-                        {email.clone()}
-                    </span>
-                    <ActionForm action=sign_out>
-                        <button
-                            type="submit"
-                            class="text-[0.8125rem] text-ink-faint hover:text-ink"
-                            disabled=move || sign_out.pending().get()
-                        >
-                            "Sign out"
-                        </button>
-                    </ActionForm>
-                </span>
-            </div>
-        </aside>
-    }
-}
-
-/// The bar above the panel: which workspace, where in it, and the one thing people
-/// most often come to do.
-#[component]
-fn ConsoleTop(active: ConsoleSection, viewer: Option<Viewer>) -> impl IntoView {
     let joined = viewer
         .as_ref()
         .map(|viewer| viewer.workspaces.clone())
@@ -195,6 +204,7 @@ fn ConsoleTop(active: ConsoleSection, viewer: Option<Viewer>) -> impl IntoView {
         .unwrap_or_default();
     let section_href = format!("/{current}{}", active.path());
     let new_project = format!("/{current}/new");
+    let settings = format!("/{current}/settings");
 
     view! {
         <header class="console__top">
@@ -209,6 +219,7 @@ fn ConsoleTop(active: ConsoleSection, viewer: Option<Viewer>) -> impl IntoView {
                 </svg>
                 "New project"
             </a>
+            <AccountMenu email settings sign_out/>
         </header>
     }
 }
