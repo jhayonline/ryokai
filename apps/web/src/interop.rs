@@ -7,6 +7,7 @@ let activeGeneration = 0;
 let teardown = null;
 let renderCount = 0;
 let threeModule = null;
+let landMask = null;
 let activeMount = null;
 
 function toVector(lat, lon) {
@@ -31,10 +32,22 @@ export async function initGlobe(mount = document.querySelector('[data-globe-host
     revealOrder: Number(element.dataset.revealOrder),
   }));
 
+  // The host can be created before the page puts it in the document: a view rendered
+  // after client-side navigation is built first and inserted a moment later. With the
+  // library and the mask already loaded, the awaits below finish within that moment,
+  // so giving up on a host that is not attached yet left the globe blank until a
+  // reload. Wait for it instead, for as long as this is still the globe wanted.
+  const attached = async () => {
+    for (let frame = 0; frame < 600 && !mount.isConnected; frame++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      if (generation !== activeGeneration) return false;
+    }
+    return generation === activeGeneration && mount.isConnected;
+  };
   const THREE = threeModule ??= await import('/vendor/three.module.min.js');
-  if (generation !== activeGeneration || !mount.isConnected) return;
-  const mask = new Uint8Array(await (await fetch('/assets/land-mask.bin')).arrayBuffer());
-  if (generation !== activeGeneration || !mount.isConnected) return;
+  landMask ??= new Uint8Array(await (await fetch('/assets/land-mask.bin')).arrayBuffer());
+  const mask = landMask;
+  if (!(await attached())) return;
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearAlpha(0);
