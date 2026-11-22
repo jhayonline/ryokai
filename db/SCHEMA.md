@@ -600,7 +600,7 @@ A restore, as its own record rather than a field on the datastore. Restores are 
 
 ### `secret_bundles`
 
-A versioned, encrypted set of environment variables. Decrypted exactly once, by the controller, when it writes the Kubernetes Secret — never returned in bulk by the API and never logged.
+A versioned, encrypted set of environment variables. Append-only for the web tier (m0042): a change writes the next version, so a revision keeps the exact set it shipped with. The controller decrypts a set to write the Kubernetes Secret; the web tier decrypts one only to apply a change or to reveal a single value on request (audited). Values are never returned in bulk and never logged.
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
