@@ -14,7 +14,6 @@ pub enum Art {
     /// A commit becoming a running box.
     Deploy,
     /// The dotted globe, Accra lit, as on the landing page. Opens the overview.
-    #[allow(dead_code)]
     Globe,
     /// An open crate, for things that have nothing in them yet.
     Empty,

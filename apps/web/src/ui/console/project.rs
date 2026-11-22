@@ -62,7 +62,7 @@ pub fn ProjectDetailPage() -> impl IntoView {
                     let workspace = workspace.get_untracked();
                     match page.await.ok().flatten() {
                         None => view! {
-                            <ConsolePage title="Project" back_href=format!("/{workspace}") back_label="Projects">
+                            <ConsolePage title="Project" back_href=format!("/{workspace}/projects") back_label="Projects">
                                 <p class="text-base text-ink-soft">"This project is not available."</p>
                             </ConsolePage>
                         }.into_any(),
@@ -97,7 +97,7 @@ fn ProjectView(
     view! {
         <ConsolePage
             title=project.name.clone()
-            back_href=format!("/{workspace}")
+            back_href=format!("/{workspace}/projects")
             back_label="Projects"
             meta=meta.unwrap_or_default()
         >

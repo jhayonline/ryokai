@@ -1817,6 +1817,152 @@ html:has(.console) {
     }
   }
 
+  /* The overview's opening: the one bold thing in the console. The landing page's
+   * halftone and its globe, Accra lit, beside the greeting and one plain sentence
+   * about what is live. */
+  .overview-hero {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 2rem;
+    min-height: 11rem;
+    padding: 2rem 2.25rem;
+    overflow: hidden;
+    border: 1px solid var(--color-rule);
+    border-radius: 1rem;
+    background:
+      radial-gradient(60% 120% at 85% 50%, color-mix(in oklab, var(--rx-coffee) 16%, transparent), transparent 70%),
+      var(--console-frame);
+  }
+
+  .overview-hero::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13'%3E%3Crect width='4' height='4' fill='%23ffffff' fill-opacity='0.05'/%3E%3C/svg%3E"),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='31' height='31'%3E%3Crect width='5' height='5' x='9' y='13' fill='%23ffffff' fill-opacity='0.035'/%3E%3C/svg%3E");
+    -webkit-mask-image: linear-gradient(90deg, transparent 15%, #000 70%);
+    mask-image: linear-gradient(90deg, transparent 15%, #000 70%);
+  }
+
+  .overview-hero__greeting {
+    font-family: var(--font-display);
+    font-size: clamp(1.75rem, 1.2rem + 1.6vw, 2.5rem);
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    line-height: 1.05;
+    color: #fff;
+  }
+
+  .overview-hero__summary {
+    margin-top: 0.6rem;
+    max-width: 48ch;
+    font-size: 1.0625rem;
+    color: var(--color-ink-soft);
+  }
+
+  .overview-hero__globe {
+    position: relative;
+    z-index: 1;
+    width: 9.5rem;
+    flex: none;
+  }
+
+  @media (max-width: 40rem) {
+    .overview-hero__globe {
+      display: none;
+    }
+  }
+
+  .section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 0.9rem;
+  }
+
+  .section-head h3 {
+    font-size: 1.125rem;
+    font-weight: 600;
+    color: var(--color-ink);
+  }
+
+  .section-head__link {
+    font-size: 0.875rem;
+    color: var(--color-ink-soft);
+  }
+
+  .section-head__link:hover {
+    color: var(--rx-coffee-bright);
+  }
+
+  .checklist {
+    align-self: start;
+    padding: 1.25rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.875rem;
+    background: var(--color-paper);
+  }
+
+  .checklist__bar {
+    height: 0.3rem;
+    margin-top: 0.75rem;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--color-rule-soft);
+  }
+
+  .checklist__bar span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--rx-coffee-bright);
+  }
+
+  .checklist__step {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    padding: 0.5rem 0.5rem;
+    border-radius: 0.5rem;
+    font-size: 0.9375rem;
+    color: var(--color-ink);
+  }
+
+  .checklist__step:hover {
+    background: var(--color-paper-deep);
+  }
+
+  .checklist__step--done {
+    color: var(--color-ink-faint);
+    text-decoration: line-through;
+    text-decoration-color: var(--color-rule);
+  }
+
+  .checklist__tick {
+    display: grid;
+    width: 1.25rem;
+    height: 1.25rem;
+    flex: none;
+    place-items: center;
+    border: 1.5px solid var(--color-rule);
+    border-radius: 999px;
+    color: #fff;
+  }
+
+  .checklist__step--done .checklist__tick {
+    border-color: var(--rx-coffee);
+    background: var(--rx-coffee);
+  }
+
+  .checklist__tick svg {
+    width: 0.8rem;
+    height: 0.8rem;
+  }
+
   /* Projects as cards: the site's picture leads, because that is how people tell
    * their projects apart. The card does not lift or animate on hover; its edge
    * brightens and the picture comes up a little, nothing more. */

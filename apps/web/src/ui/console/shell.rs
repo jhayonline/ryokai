@@ -6,6 +6,7 @@ use crate::ui::auth::actions::{SignOut, Viewer, WorkspaceLink, current_viewer};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleSection {
+    Overview,
     Projects,
     Deployments,
     Usage,
@@ -24,6 +25,7 @@ pub(super) fn workspace_slug() -> Signal<String> {
 impl ConsoleSection {
     const fn label(self) -> &'static str {
         match self {
+            Self::Overview => "Overview",
             Self::Projects => "Projects",
             Self::Deployments => "Deployments",
             Self::Usage => "Usage",
@@ -36,7 +38,8 @@ impl ConsoleSection {
 
     const fn path(self) -> &'static str {
         match self {
-            Self::Projects => "",
+            Self::Overview => "",
+            Self::Projects => "/projects",
             Self::Deployments => "/deployments",
             Self::Usage => "/usage",
             Self::Billing => "/billing",
@@ -50,6 +53,7 @@ impl ConsoleSection {
 /// The navigation, in groups: the work, what is coming, the money, the people.
 const GROUPS: [&[Nav]; 4] = [
     &[
+        Nav::Page(ConsoleSection::Overview),
         Nav::Page(ConsoleSection::Projects),
         Nav::Page(ConsoleSection::Deployments),
     ],
@@ -365,6 +369,12 @@ fn NavGlyph(glyph: Glyph) -> impl IntoView {
             stroke-linejoin="round"
         >
             {match glyph {
+                Glyph::Section(ConsoleSection::Overview) => view! {
+                    <g>
+                        <path d="M2.2 7.4 8 2.6l5.8 4.8"/>
+                        <path d="M3.6 6.4v7h3.2V10h2.4v3.4h3.2v-7"/>
+                    </g>
+                }.into_any(),
                 Glyph::Section(ConsoleSection::Projects) => view! {
                     <g>
                         <rect x="2" y="2" width="5" height="5" rx="1"/>

@@ -168,7 +168,7 @@ async fn the_overview_lists_real_projects_or_says_there_are_none() {
         ))
         .await
         .unwrap();
-    let page = ama.page(&app, &format!("/{}", ama.slug)).await;
+    let page = ama.page(&app, &format!("/{}/projects", ama.slug)).await;
     assert!(page.contains("One project,"), "{page}");
     assert!(page.contains(&format!("href=\"/{}/projects/storefront\"", ama.slug)));
     assert!(!page.contains("No projects yet"));

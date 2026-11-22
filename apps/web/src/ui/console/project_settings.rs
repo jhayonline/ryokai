@@ -66,7 +66,7 @@ pub fn ProjectSettingsPage() -> impl IntoView {
                     let project = project.get_untracked();
                     match page.await.ok().flatten() {
                         None => view! {
-                            <ConsolePage title="Settings" back_href=format!("/{workspace}") back_label="Projects">
+                            <ConsolePage title="Settings" back_href=format!("/{workspace}/projects") back_label="Projects">
                                 <p class="text-base text-ink-soft">"This project is not available."</p>
                             </ConsolePage>
                         }.into_any(),

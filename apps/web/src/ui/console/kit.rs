@@ -1,8 +1,4 @@
 //! Pieces every console page is built from, so the pages agree with each other.
-//!
-//! The page header, stat tiles, search and skeleton are used by the overview and
-//! projects pages, which arrive in the next commits.
-#![allow(dead_code)]
 
 use leptos::prelude::*;
 
@@ -36,14 +32,15 @@ pub fn StatTile(
     #[prop(into)] value: String,
     #[prop(optional, into)] note: Option<String>,
     #[prop(optional, into)] href: Option<String>,
-    /// `cedi`, `fail`, `work` or nothing, for the number's ink.
-    #[prop(optional, into)]
-    tone: Option<String>,
+    /// `cedi`, `fail`, `work`, or empty for the ordinary ink.
+    #[prop(optional)]
+    tone: &'static str,
 ) -> impl IntoView {
-    let value_class = format!(
-        "stat__value {}",
-        tone.map(|tone| format!("text-{tone}")).unwrap_or_default()
-    );
+    let value_class = if tone.is_empty() {
+        "stat__value".to_owned()
+    } else {
+        format!("stat__value text-{tone}")
+    };
     let body = view! {
         <span class="stat__label">{label}</span>
         <span class=value_class>{value}</span>

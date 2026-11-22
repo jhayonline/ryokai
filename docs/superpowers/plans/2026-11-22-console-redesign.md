@@ -107,13 +107,14 @@
 
 **Files:** a new `overview.rs` page, an `overview` read in `services/projects.rs` (counts in one query), routes (`/{workspace}` becomes Overview; Projects moves to `/{workspace}/projects`), and tests.
 
-- [ ] **Step 1: Tests:**
+- [x] **Step 1: Tests:**
   - the counts match seeded data;
   - the checklist ticks from real state;
   - another workspace's numbers never appear;
   - every tile links to its filtered list.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): add the workspace overview`.
+- [x] **Step 2: Implement.**
+  - Outcome: the greeting uses the server's clock, since Ghana keeps UTC all year. The counts come from one statement in the workspace's scope, and the recent deployments and cards reuse the list and card code. The checklist disappears once all four steps are done.
+- [x] **Step 3: Commit** `feat(web): add the workspace overview`.
 
 ### Task 4: Projects as cards
 

@@ -8,6 +8,7 @@ pub mod environments;
 pub mod github;
 pub mod log_streams;
 pub mod memberships;
+pub mod overview;
 pub mod previews;
 pub mod projects;
 pub mod secrets;

@@ -912,18 +912,7 @@ pub async fn load_deployments(
         rows: page
             .rows
             .into_iter()
-            .map(|row| DeploymentListRow {
-                id: row.id.to_string(),
-                project: row.project_name,
-                environment: row.environment_name,
-                source: server::source(&row.branch, &row.commit),
-                status: row.status,
-                framework: row.framework,
-                message: row.message,
-                trigger: row.trigger,
-                when: server::when(row.queued_at, now),
-                failure: row.failure_reason,
-            })
+            .map(|row| server::deployment_line(row, now))
             .collect(),
         next: page.next.map(|id| id.to_string()),
         projects,
@@ -1256,6 +1245,130 @@ pub async fn reveal_variable(
     .ok())
 }
 
+/// The workspace's home.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverviewView {
+    /// "Good morning, Jhay", in Accra time.
+    pub greeting: String,
+    pub projects: i64,
+    pub live: i64,
+    pub deploys_this_week: i64,
+    pub failed_this_week: i64,
+    /// The getting-started steps, each with whether it is done. Empty once all are.
+    pub checklist: Vec<ChecklistStep>,
+    pub recent: Vec<DeploymentListRow>,
+    /// The first six, as cards.
+    pub cards: Vec<ProjectLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChecklistStep {
+    pub label: String,
+    pub done: bool,
+    pub href: String,
+}
+
+#[server(prefix = "/_fn", endpoint = "load-overview")]
+pub async fn load_overview(workspace: String) -> Result<Option<OverviewView>, ServerFnError> {
+    use chrono::Timelike as _;
+
+    use crate::backend::{
+        integrations::storage::Storage,
+        services::{deployments, overview, projects},
+    };
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let ws = access.workspace.id;
+    let Ok(summary) = overview::summary(&ctx.db, ws, user.user_id).await? else {
+        return Ok(None);
+    };
+    let now = chrono::Utc::now();
+    let recent = deployments::list(&ctx.db, ws, user.user_id, None, None)
+        .await?
+        .map(|page| page.rows)
+        .unwrap_or_default()
+        .into_iter()
+        .take(5)
+        .map(|row| server::deployment_line(row, now))
+        .collect();
+    let storage = Storage::from_context(&ctx).is_some();
+    let slug = access.workspace.slug.clone();
+    let cards = projects::list(&ctx.db, ws, user.user_id)
+        .await?
+        .unwrap_or_default()
+        .into_iter()
+        .take(6)
+        .map(|project| server::project_line(&slug, project, storage, now))
+        .collect();
+
+    // Ghana keeps UTC all year, so the server's clock is Accra's.
+    let part = match now.hour() {
+        5..=11 => "Good morning",
+        12..=16 => "Good afternoon",
+        _ => "Good evening",
+    };
+    let first_name = user
+        .name
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let greeting = if first_name.is_empty() {
+        format!("{part}.")
+    } else {
+        format!("{part}, {first_name}.")
+    };
+
+    let steps = [
+        (
+            "Connect GitHub",
+            summary.github_connected,
+            format!("/{slug}/new"),
+        ),
+        (
+            "Put a project online",
+            summary.has_gone_live,
+            format!("/{slug}/new"),
+        ),
+        (
+            "Add an environment variable",
+            summary.has_variable,
+            format!("/{slug}/projects"),
+        ),
+        (
+            "Invite a teammate",
+            summary.has_teammate,
+            format!("/{slug}/team"),
+        ),
+    ];
+    let checklist = if steps.iter().all(|(_, done, _)| *done) {
+        Vec::new()
+    } else {
+        steps
+            .into_iter()
+            .map(|(label, done, href)| ChecklistStep {
+                label: label.to_owned(),
+                done,
+                href,
+            })
+            .collect()
+    };
+
+    Ok(Some(OverviewView {
+        greeting,
+        projects: summary.projects,
+        live: summary.live,
+        deploys_this_week: summary.deploys_this_week,
+        failed_this_week: summary.failed_this_week,
+        checklist,
+        recent,
+        cards,
+    }))
+}
+
 #[cfg(feature = "ssr")]
 mod server {
     use leptos::prelude::*;
@@ -1369,6 +1482,25 @@ mod server {
     }
 
     /// The status dot's word for an environment.
+    /// A deployment as a list shows it.
+    pub(super) fn deployment_line(
+        row: crate::backend::services::deployments::DeploymentRow,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> super::DeploymentListRow {
+        super::DeploymentListRow {
+            id: row.id.to_string(),
+            project: row.project_name,
+            environment: row.environment_name,
+            source: source(&row.branch, &row.commit),
+            status: row.status,
+            framework: row.framework,
+            message: row.message,
+            trigger: row.trigger,
+            when: when(row.queued_at, now),
+            failure: row.failure_reason,
+        }
+    }
+
     /// A project as a card shows it.
     pub(super) fn project_line(
         workspace: &str,

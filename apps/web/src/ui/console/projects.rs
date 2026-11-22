@@ -33,7 +33,7 @@ pub fn DashboardPage() -> impl IntoView {
 }
 
 #[component]
-pub fn WorkspaceOverviewPage() -> impl IntoView {
+pub fn ProjectsPage() -> impl IntoView {
     let slug = workspace_slug();
     let projects = Resource::new_blocking(move || slug.get(), load_projects);
     let query = RwSignal::new(String::new());
