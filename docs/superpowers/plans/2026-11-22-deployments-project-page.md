@@ -1,0 +1,178 @@
+# Deployments and the Project Page Implementation Plan
+
+> **For agentic workers:** Execute task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Commit at the end of each task on `main`.
+
+**Goal:** The project page, the deployment list and the deployment detail show real data. A person can deploy, watch the build log live, see revisions, and roll back without a rebuild. The project page opens with a header in the spirit of Netlify's: a picture of the live site's first screen, the project's name and status, its address with a one-click copy, where it deploys from and when it was last published, and the actions people reach for most. The same picture appears in the project list, so projects are easy to tell apart. This is the second half of the backend design's step 7.
+
+**Architecture:** As before: services own transactions, flows add rate limits, and the API and server functions are thin. Live logs stay in the existing `relay` worker; the web app only mints the short-lived signed tokens `relay` already verifies (`workers/relay/src/token.rs`). Site pictures are taken by a new worker, `lens`, that never runs a browser itself. For each capture it starts a sandboxed Kubernetes Job running headless Chromium, which has no database access and no cluster credentials. The Job uploads one image to a pre-signed object-storage URL and exits. The web app serves pictures through a workspace-checked route.
+
+**Tech Stack:** as before, plus `rusty-s3` (pre-signing only, no SDK) in the web app and `lens`, and a pinned headless Chromium image for the capture Job.
+
+**Spec:** `docs/superpowers/specs/2026-11-19-loco-rust-backend-design.md`, implementation-order step 7.
+
+**Behavior inventory:** `549e49b^:apps/next-server/src/server/{deployments,logs}.ts` and their routes under `549e49b^:apps/next-server/src/app/api/workspaces/[slug]/{deployments,environments/[environmentId]/{deployments,revisions,rollback,log-stream}}`. Workers: `relay` (token format and stream URLs), `releaser` (marks a deployment `live`), `conductor` (hostnames).
+
+## Global Constraints
+
+- Everything from the earlier plans still holds: `ryokai_app` only, transaction-local scope, audit in the changing transaction, no secrets in logs or audit payloads, `hydrate` gains no server dependencies.
+- **No placeholder data on a real project.** Panels whose data is not wired yet (sleep, domains, databases, metrics, environment variables) are not shown on a real project rather than shown with invented numbers. They return as their steps land (step 8 of the spec). The fixtures stay only where a page has no real counterpart yet.
+- Rollback and deploy need `environment.deploy`; viewing needs `environment.view`.
+- The web app never talks to Kubernetes. It writes rows; workers act on them.
+- At most one new migration (m0040, for `site_previews`), forward-only, through the typed helpers.
+- Out of scope: environment controls, secrets editing, domains, databases, metrics and sleep (step 8); private-repository cloning in `forge`; preview environments in the UI.
+
+## Decisions taken (flag in review if you disagree)
+
+1. **A new deploy cancels one still in flight** for the same environment, as before: the newer commit is the one wanted, and finishing the older build spends money on something nobody will use.
+2. **Rollback is a pointer move, not a build.** It inserts a `rollback` deployment in `releasing`, points `environments.active_revision_id` at the chosen revision, and lets `releaser` confirm it like any other release. A revision from another environment is `not_found`.
+3. **Log tokens match `relay` byte for byte:** `v1.<base64url JSON {k,i,w,e}>.<HMAC-SHA256 over "v1.<payload>">`, signed with the token signing key, valid for 5 minutes, scoped to one build or one environment. A contract test checks the token `relay`'s own test calls `MINTED_BY_THE_API`.
+4. **Pictures are taken in a sandbox Job, never in a process holding credentials.** Loading a customer's site is running a customer's code in a browser. The Job:
+   - runs with no service-account token and all capabilities dropped;
+   - has a 30-second deadline and egress to the public internet only (no cluster addresses);
+   - gets nothing but the site URL and one pre-signed `PUT` URL that expires in two minutes.
+5. **What gets pictured:** production environments only, after a deployment goes `live`, at the environment's public URL. The page is loaded at 1280×800, the capture waits for the network to go quiet (at most 8 s), and the image is stored as a ~50 KB WebP resized to 640×400. Each new live deployment takes a new picture; the newest successful one is shown. Previews, sleeping and failing sites, and anything answering non-2xx keep the fallback.
+6. **The fallback is designed, not a hole:** the project's initial on a soft gradient derived from its name, the same size as a picture. While a capture is pending the card says so quietly, never with a spinner over the whole card.
+7. **The copy button is progressive.** Without the script, the address is a plain link you can select. With it, a small copy icon beside the address writes to the clipboard and changes to "Copied" for two seconds, announced to screen readers.
+
+---
+
+### Task 1: Entities for revisions, artifacts and build logs
+
+**Files:**
+- Create: `apps/web/src/backend/models/{revisions,artifacts,deployment_log_lines}.rs`
+- Modify: `apps/web/tests/entity_schema.rs`, `db/SCHEMA.md` where it has fallen behind
+
+- [ ] **Step 1: Failing drift test** for the three tables.
+- [ ] **Step 2: Write the entities**, checking every later migration that alters them.
+- [ ] **Step 3: Commit** `feat(web): add revision, artifact and build log entities`.
+
+### Task 2: Reading projects and deployments
+
+**Files:**
+- Modify: `apps/web/src/backend/services/projects.rs`
+- Create: `apps/web/src/backend/services/deployments.rs`, `apps/web/tests/deployments_read.rs`
+
+**Interfaces:**
+- `projects::detail(db, workspace_id, actor, slug) -> ProjectDetail`, carrying:
+  - the project, repository and branch;
+  - the production environment's id, status, region and public URL;
+  - the active revision's version and when it went live;
+  - the latest preview's key, if one exists.
+- `deployments::list(db, workspace_id, actor, filter: { project, before }) -> Page<DeploymentRow>`, newest first, keyset paged like the audit log.
+- `deployments::detail(db, workspace_id, actor, id) -> DeploymentDetail`, including timing for each stage (queued, building, built, released).
+- `deployments::log(db, workspace_id, actor, id, after_sequence) -> Vec<LogLine>`, the persisted build log already redacted by `forge`.
+- `deployments::revisions(db, workspace_id, actor, environment_id) -> Vec<RevisionRow>`, newest first, with which one is serving.
+
+- [ ] **Step 1: Failing tests:**
+  - an observer can read all of it, and another workspace's deployment or project is `NotFound`;
+  - list paging walks without repeats or gaps;
+  - the log returns lines in sequence order from a cursor;
+  - the serving revision is marked;
+  - a project with no live deployment has no public URL.
+- [ ] **Step 2: Implement.**
+- [ ] **Step 3: Commit** `feat(web): read projects, deployments, revisions and build logs`.
+
+### Task 3: Deploying and rolling back
+
+**Files:**
+- Modify: `apps/web/src/backend/services/{deployments,audit}.rs` (`DeploymentQueued`, `EnvironmentRolledBack`), `apps/web/src/backend/flows/workspace.rs`
+- Create: `apps/web/tests/deploy_rollback.rs`
+
+- [ ] **Step 1: Failing tests:**
+  - a deploy cancels in-flight deployments for the environment and queues one at the environment's branch, with one audit entry;
+  - an observer cannot deploy;
+  - a rollback inserts a `releasing` rollback deployment, moves `active_revision_id`, and cancels anything in flight;
+  - rolling back to the revision already serving is refused;
+  - a revision of another environment is `NotFound`;
+  - the API answers `403 forbidden` and `409 already_serving` as expected.
+- [ ] **Step 2: Implement.**
+- [ ] **Step 3: Commit** `feat(web): deploy and roll back environments`.
+
+### Task 4: Log stream tokens
+
+**Files:**
+- Create: `apps/web/src/backend/services/log_streams.rs`, `apps/web/tests/log_streams.rs`
+- Modify: config for `RELAY_ORIGIN` (default `http://localhost:8081`), `.env.example`
+
+- [ ] **Step 1: Failing tests:**
+  - with the same key and payload as `relay`'s test, the minted token is byte-identical to `MINTED_BY_THE_API`;
+  - a build stream needs `environment.view` on the deployment's workspace;
+  - the URL is `<relay>/v1/builds/<id>/log?token=…` or `<relay>/v1/environments/<id>/log?token=…`;
+  - expiry is five minutes.
+- [ ] **Step 2: Implement.**
+- [ ] **Step 3: Commit** `feat(web): mint log stream tokens for relay`.
+
+### Task 5: Site previews (`lens`)
+
+**Files:**
+- Create: `db/migration/src/m0040_site_previews.rs`. The table `site_previews (id, workspace_id, environment_id, deployment_id, status, object_key, width, height, failure_reason, requested_at, captured_at)` gets a tenant policy. `ryokai_app` gets SELECT and an INSERT for "take a new picture"; a `ryokai_lens` role gets SELECT/UPDATE and SELECT on `deployments` and `environments`.
+- Create: `workers/lens/` (claim loop with `FOR UPDATE SKIP LOCKED`, Job spec, pre-signing, completion), `workers/lens/README.md`
+- Create: `deploy/images/capture/` (pinned headless Chromium and a tiny capture script that writes WebP to the given URL), plus manifests for `lens` and its role
+- Modify: `deploy/platform/30-workers.yaml`
+
+**Behavior:**
+- `lens` notices production deployments that went `live` without a preview row and queues one.
+- For each queued row it creates a Job from the sandbox spec of decision 4, and records `captured` or `failed` with a reason a person can read: "The site answered 503", "It took longer than 30 seconds to load".
+- A "Take a new picture" request from the web app is an inserted row, which `lens` picks up the same way. It is rate limited to one a minute per environment.
+
+- [ ] **Step 1: Failing tests** (workers, no cluster needed):
+  - the claim takes each row once across two concurrent workers;
+  - the Job spec has no service-account token, drops all capabilities, sets the deadline, and receives only the two URLs;
+  - the pre-signed URL expires in two minutes and allows `PUT` of `image/webp` only;
+  - a non-2xx or timed-out capture becomes `failed` with its reason.
+- [ ] **Step 2: Implement**, and a migration test that `ryokai_app` cannot update `site_previews`.
+- [ ] **Step 3: Commit** `feat(lens): take pictures of live sites in a sandbox`, with the migration in its own `feat(db): add site previews` commit first.
+
+### Task 6: The project page
+
+**Files:**
+- Create: `apps/web/src/ui/console/{project_header,copy_button,preview}.rs`
+- Modify: `apps/web/src/ui/console/{project,projects,actions}.rs`, and the web app's picture route `GET /{workspace}/projects/{project}/preview` (workspace-checked; it streams the object or 404s)
+
+**The header**, left to right:
+- **The picture** (or the designed fallback), as a link that opens the site in a new tab.
+- **Name** and a **status dot**: live, building, failed or sleeping.
+- **Address** with the **copy button**.
+- "Deploys from **GitHub** · `owner/repo` · `branch`", and "Published **Nov 22**", relative when recent.
+- Buttons: **Visit site**, **Deploy**, and **Settings** (workspace settings until project settings exist).
+- **Take a new picture** under the picture's menu.
+
+Below the header: **Revisions** (with Roll back), **Recent builds** (linking to their detail pages) and **Logs** (Start watching, through `relay`). Nothing else until step 8.
+
+The **project list** rows gain a small version of the picture.
+
+- [ ] **Step 1: Tests:**
+  - the real project page shows the repository, branch and status, and no fixture names ("Storefront", "northstar");
+  - the copy button's markup carries the URL, and the plain link is still there without the script;
+  - the preview route returns the image for a member and 404 for anyone else;
+  - a project with no picture renders the fallback;
+  - Deploy and Roll back appear only for `environment.deploy`.
+- [ ] **Step 2: Implement**, and check the page at phone width and in both colour schemes.
+- [ ] **Step 3: Commit** `feat(web): show the real project page with a site preview`.
+
+### Task 7: The deployment pages
+
+**Files:**
+- Modify: `apps/web/src/ui/console/deployments.rs`
+
+**Behavior:**
+- The list shows real deployments, filterable by project.
+- The detail page shows the stages as a progress line (queued, detecting, building, publishing, releasing, live), the failure reason in plain words, and the build log: persisted lines first, then live through `relay` while the build runs.
+
+- [ ] **Step 1: Tests** in the same style as Task 6.
+- [ ] **Step 2: Implement.**
+- [ ] **Step 3: Commit** `feat(web): show real deployments and build logs`.
+
+### Task 8: Acceptance gate
+
+- [ ] **Step 1: Full suite**, the workers' tests, and the release build.
+- [ ] **Step 2: Manual smoke** with a public repository and `forge`, `releaser`, `relay` and `lens` running:
+  - deploy, and watch the build log live;
+  - see the picture appear on the project page and in the list, then copy the address;
+  - roll back, and see the revision marked serving.
+- [ ] **Step 3: Docs:** README status, ROADMAP progress under phase 4, `workers/lens/README.md`, tick this plan.
+- [ ] **Step 4: Commit** `docs: record deployments and project page completion`.
+
+## Done when
+
+A person opens a project and sees a picture of their site, its address with a working copy button, and where and when it was published. Deploying shows a build they can watch live, the picture updates when it goes live, and rolling back changes what is serving without a rebuild. No real project shows invented numbers.
