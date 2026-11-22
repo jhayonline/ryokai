@@ -1963,6 +1963,282 @@ html:has(.console) {
     height: 0.8rem;
   }
 
+  /* --- deployments ------------------------------------------------------------ */
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 1.75rem;
+  }
+
+  .chip {
+    padding: 0.4rem 0.9rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 999px;
+    font-size: 0.875rem;
+    color: var(--color-ink-soft);
+    transition:
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .chip:hover {
+    border-color: #3d3d46;
+    color: var(--color-ink);
+  }
+
+  .chip[aria-current="page"] {
+    border-color: transparent;
+    background: color-mix(in oklab, var(--rx-coffee) 34%, var(--console-panel));
+    color: #fff;
+  }
+
+  .day-group + .day-group {
+    margin-top: 1.75rem;
+  }
+
+  .day-group__title {
+    margin-bottom: 0.6rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--color-ink-faint);
+  }
+
+  .deploy-row {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.95rem 1.15rem;
+    background: var(--color-paper);
+    transition: background-color 140ms ease;
+  }
+
+  .deploy-row:hover {
+    background: var(--color-paper-deep);
+  }
+
+  .deploy-row__status {
+    width: 6.5rem;
+    flex: none;
+  }
+
+  .deploy-row__meta {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.15rem;
+    font-size: 0.8125rem;
+    color: var(--color-ink-soft);
+  }
+
+  .commit-chip {
+    flex: none;
+    padding: 0.05rem 0.45rem;
+    border-radius: 0.35rem;
+    background: var(--color-paper-deep);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    color: var(--rx-coffee-bright);
+  }
+
+  .detail-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 1.5rem;
+  }
+
+  .detail-head__title {
+    font-family: var(--font-display);
+    font-size: 1.75rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    color: var(--color-ink);
+  }
+
+  .detail-head__link:hover {
+    color: var(--rx-coffee-bright);
+  }
+
+  .panel {
+    padding: 1.5rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.875rem;
+    background: var(--color-paper);
+  }
+
+  .alert {
+    padding: 0.85rem 1rem;
+    border-radius: 0.6rem;
+    font-size: 0.9375rem;
+  }
+
+  .alert--fail {
+    border: 1px solid color-mix(in oklab, var(--color-fail) 35%, transparent);
+    background: var(--color-fail-wash);
+    color: var(--color-fail);
+  }
+
+  /* The way from queued to live: a node per stage on one line. Done nodes are
+   * filled cedi, the current one rings and pulses, a failure is a red cross, and
+   * the line between two done stages is drawn solid. */
+  .stages {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .stage {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+
+  .stage::before {
+    content: "";
+    position: absolute;
+    top: 0.7rem;
+    left: 1.6rem;
+    right: 0.4rem;
+    height: 2px;
+    border-radius: 999px;
+    background: var(--color-rule);
+  }
+
+  .stage:last-child::before {
+    display: none;
+  }
+
+  .stage--done::before {
+    background: color-mix(in oklab, var(--color-cedi) 55%, var(--color-rule));
+  }
+
+  .stage__node {
+    display: grid;
+    width: 1.4rem;
+    height: 1.4rem;
+    place-items: center;
+    border: 2px solid var(--color-rule);
+    border-radius: 999px;
+    background: var(--color-paper);
+    color: var(--console-frame);
+  }
+
+  .stage__node svg {
+    width: 0.8rem;
+    height: 0.8rem;
+  }
+
+  .stage--done .stage__node {
+    border-color: var(--color-cedi);
+    background: var(--color-cedi);
+  }
+
+  .stage--current .stage__node {
+    border-color: var(--color-work);
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--color-work) 22%, transparent);
+    animation: badge-pulse 1.4s ease-in-out infinite;
+  }
+
+  .stage--failed .stage__node {
+    border-color: var(--color-fail);
+    background: var(--color-fail);
+  }
+
+  .stage__name {
+    font-size: 0.9375rem;
+    color: var(--color-ink-faint);
+  }
+
+  .stage--done .stage__name {
+    color: var(--color-ink);
+  }
+
+  .stage--current .stage__name {
+    color: var(--color-work);
+    font-weight: 600;
+  }
+
+  .stage--failed .stage__name {
+    color: var(--color-fail);
+    font-weight: 600;
+  }
+
+  .stage__at {
+    font-size: 0.75rem;
+    color: var(--color-ink-faint);
+  }
+
+  .facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+    overflow: hidden;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.875rem;
+    background: var(--color-rule-soft);
+    gap: 1px;
+  }
+
+  .facts__item {
+    min-width: 0;
+    padding: 0.9rem 1.1rem;
+    background: var(--color-paper);
+  }
+
+  .facts__item dt {
+    font-size: 0.8125rem;
+    color: var(--color-ink-faint);
+  }
+
+  .facts__item dd {
+    margin-top: 0.25rem;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--color-ink);
+  }
+
+  /* The build log: a terminal, darker than the panel, with line numbers. */
+  .terminal {
+    overflow: hidden;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.875rem;
+    background: var(--console-frame);
+  }
+
+  .terminal__lines {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    line-height: 1.7;
+  }
+
+  .terminal__line {
+    display: flex;
+    gap: 1rem;
+    padding-inline: 1rem;
+  }
+
+  .terminal__line:hover {
+    background: rgba(255, 255, 255, 0.025);
+  }
+
+  .terminal__number {
+    width: 2.5rem;
+    flex: none;
+    text-align: right;
+    color: #4a4a54;
+    user-select: none;
+  }
+
+  .terminal__text {
+    min-width: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
   /* --- putting a project online ---------------------------------------------- */
 
   .flow-hero {

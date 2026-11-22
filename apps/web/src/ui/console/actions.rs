@@ -922,6 +922,10 @@ pub struct DeploymentListRow {
     pub message: String,
     pub trigger: String,
     pub when: String,
+    /// "Today", "Yesterday" or "Fri 20 Nov", for grouping a list by day.
+    pub day: String,
+    /// "14:03", Accra time.
+    pub time: String,
     pub failure: Option<String>,
 }
 
@@ -1546,7 +1550,31 @@ mod server {
             message: row.message,
             trigger: row.trigger,
             when: when(row.queued_at, now),
+            day: day(row.queued_at, now),
+            time: row
+                .queued_at
+                .with_timezone(&chrono::Utc)
+                .format("%H:%M")
+                .to_string(),
             failure: row.failure_reason,
+        }
+    }
+
+    /// "Today", "Yesterday", or the date, in Accra (which keeps UTC).
+    pub(super) fn day(
+        at: chrono::DateTime<chrono::FixedOffset>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> String {
+        let date = at.with_timezone(&chrono::Utc).date_naive();
+        let today = now.date_naive();
+        if date == today {
+            "Today".to_owned()
+        } else if Some(date) == today.pred_opt() {
+            "Yesterday".to_owned()
+        } else if date.format("%Y").to_string() == today.format("%Y").to_string() {
+            date.format("%a %-d %b").to_string()
+        } else {
+            date.format("%a %-d %b %Y").to_string()
         }
     }
 

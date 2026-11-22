@@ -6,8 +6,8 @@ use super::actions::{
 };
 use super::art::Art;
 use super::copy_button::CopyButton;
-use super::kit::EmptyState;
-use super::shell::{ConsolePage, ConsoleSection, ConsoleShell, Status, workspace_slug};
+use super::kit::{EmptyState, PageHeader, Skeleton};
+use super::shell::{ConsoleSection, ConsoleShell, Status, workspace_slug};
 
 #[component]
 pub fn DeploymentsPage() -> impl IntoView {
@@ -22,39 +22,44 @@ pub fn DeploymentsPage() -> impl IntoView {
 
     view! {
         <ConsoleShell active=ConsoleSection::Deployments>
-            <ConsolePage title="Deployments">
-                <Transition>
+            <div class="console__body pt-8">
+                <PageHeader
+                    title="Deployments"
+                    description="Every build of every project, newest first. Open one to see its stages and its log."
+                    art=Art::Deploy
+                />
+                <Transition fallback=|| view! { <Skeleton class="h-64 w-full rounded-xl"/> }>
                     {move || Suspend::new(async move {
                         let slug = slug.get_untracked();
                         let chosen = project.get_untracked().unwrap_or_default();
                         let Some(page) = page.await.ok().flatten() else {
-                            return view! { <p class="text-base text-ink-soft">"Deployments are not available."</p> }.into_any();
+                            return view! { <p class="text-ink-soft">"Deployments are not available."</p> }.into_any();
                         };
                         let older = page.next.map(|next| {
                             let mut href = format!("/{slug}/deployments?before={next}");
                             if !chosen.is_empty() {
                                 href.push_str(&format!("&project={chosen}"));
                             }
-                            view! {
-                                <a href=href class="mt-6 inline-block text-base underline decoration-rule hover:decoration-ink">
-                                    "Older deployments"
-                                </a>
-                            }
+                            view! { <a href=href class="btn btn--ghost mt-6">"Older deployments"</a> }
                         });
+                        let chip = |label: String, value: String| {
+                            let current = value == chosen;
+                            let href = if value.is_empty() {
+                                format!("/{slug}/deployments")
+                            } else {
+                                format!("/{slug}/deployments?project={value}")
+                            };
+                            view! {
+                                <a href=href class="chip" aria-current=current.then_some("page")>{label}</a>
+                            }
+                        };
                         view! {
-                            <form method="get" class="mb-6 flex flex-wrap items-end gap-3">
-                                <label class="block">
-                                    <span class="block text-sm text-ink-soft">"Project"</span>
-                                    <select name="project" class="mt-1 border border-ink bg-paper px-3 py-2 text-base">
-                                        <option value="" selected=chosen.is_empty()>"All projects"</option>
-                                        {page.projects.into_iter().map(|(value, name)| {
-                                            let selected = value == chosen;
-                                            view! { <option value=value selected=selected>{name}</option> }
-                                        }).collect_view()}
-                                    </select>
-                                </label>
-                                <button type="submit" class="border border-ink px-4 py-2 text-base">"Show"</button>
-                            </form>
+                            {(page.projects.len() > 1).then(|| view! {
+                                <nav class="chips" aria-label="Show deployments of">
+                                    {chip("All projects".to_owned(), String::new())}
+                                    {page.projects.iter().map(|(value, name)| chip(name.clone(), value.clone())).collect_view()}
+                                </nav>
+                            })}
                             {if page.rows.is_empty() {
                                 view! {
                                     <EmptyState
@@ -66,19 +71,41 @@ pub fn DeploymentsPage() -> impl IntoView {
                                     />
                                 }.into_any()
                             } else {
-                                view! {
-                                    <ul class="row-list">
-                                        {page.rows.into_iter().map(|row| view! { <DeploymentRow workspace=slug.clone() row/> }).collect_view()}
-                                    </ul>
-                                }.into_any()
+                                view! { <DayGroups workspace=slug.clone() rows=page.rows/> }.into_any()
                             }}
                             {older}
                         }.into_any()
                     })}
                 </Transition>
-            </ConsolePage>
+            </div>
         </ConsoleShell>
     }
+}
+
+/// The list, broken into days: a heading per day and that day's deployments under it.
+#[component]
+fn DayGroups(workspace: String, rows: Vec<DeploymentListRow>) -> impl IntoView {
+    let mut groups: Vec<(String, Vec<DeploymentListRow>)> = Vec::new();
+    for row in rows {
+        match groups.last_mut() {
+            Some((day, group)) if *day == row.day => group.push(row),
+            _ => groups.push((row.day.clone(), vec![row])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(day, rows)| {
+            let workspace = workspace.clone();
+            view! {
+                <section class="day-group">
+                    <h3 class="day-group__title">{day}</h3>
+                    <ul class="row-list">
+                        {rows.into_iter().map(|row| view! { <DeploymentRow workspace=workspace.clone() row/> }).collect_view()}
+                    </ul>
+                </section>
+            }
+        })
+        .collect_view()
 }
 
 #[component]
@@ -88,32 +115,40 @@ fn DeploymentRow(workspace: String, row: DeploymentListRow) -> impl IntoView {
         project,
         environment,
         status,
-        framework,
         source,
         message,
         trigger,
-        when,
+        time,
         failure,
+        ..
     } = row;
+    let started_by = if trigger == "push" {
+        "Pushed"
+    } else {
+        "Deployed by hand"
+    };
     view! {
-        <li class="bg-paper px-4 py-3.5">
-            <a href=format!("/{workspace}/deployments/{id}") class="flex flex-wrap items-baseline gap-x-6 gap-y-1">
-                <div class="min-w-[16rem] flex-1">
-                    <span class="block text-[0.9375rem] font-semibold">
-                        {project}<span class="text-ink-faint">" / "{environment}</span>
+        <li>
+            <a href=format!("/{workspace}/deployments/{id}") class="deploy-row">
+                <span class="deploy-row__status"><Status status/></span>
+                <span class="min-w-0 flex-1">
+                    <span class="block truncate">
+                        <span class="font-semibold text-ink">{project}</span>
+                        <span class="text-ink-faint">{format!("  {environment}")}</span>
                     </span>
-                    <span class="block truncate text-sm text-ink-faint">
-                        <span class="font-mono">{source}</span>
-                        {(!message.is_empty()).then(|| format!(" — {message}"))}
+                    <span class="mt-1 flex min-w-0 items-center gap-2 text-[0.875rem] text-ink-soft">
+                        <code class="commit-chip">{source}</code>
+                        <span class="truncate">{message}</span>
                     </span>
-                </div>
-                <Status status framework/>
-                <span class="text-sm text-ink-faint">{trigger}</span>
-                <span class="text-sm text-ink-faint">{when}</span>
+                    {failure.map(|reason| view! {
+                        <span class="mt-1.5 block text-[0.8125rem] text-fail">{reason}</span>
+                    })}
+                </span>
+                <span class="deploy-row__meta">
+                    <span>{started_by}</span>
+                    <span class="font-mono text-ink-faint">{time}</span>
+                </span>
             </a>
-            {failure.map(|reason| view! {
-                <p class="mt-1.5 max-w-[70ch] text-[0.8125rem] text-fail">{reason}</p>
-            })}
         </li>
     }
 }
@@ -132,19 +167,25 @@ pub fn DeploymentDetailPage() -> impl IntoView {
 
     view! {
         <ConsoleShell active=ConsoleSection::Deployments>
-            <Transition>
-                {move || Suspend::new(async move {
-                    let slug = slug.get_untracked();
-                    match page.await.ok().flatten() {
-                        None => view! {
-                            <ConsolePage title="Deployment" back_href=format!("/{slug}/deployments") back_label="All deployments">
-                                <p class="text-base text-ink-soft">"This deployment is not available."</p>
-                            </ConsolePage>
-                        }.into_any(),
-                        Some(deployment) => view! { <DeploymentDetail workspace=slug deployment refreshed/> }.into_any(),
-                    }
-                })}
-            </Transition>
+            <div class="console__body pt-8">
+                <Transition fallback=|| view! { <Skeleton class="h-72 w-full rounded-xl"/> }>
+                    {move || Suspend::new(async move {
+                        let slug = slug.get_untracked();
+                        match page.await.ok().flatten() {
+                            None => view! {
+                                <a href=format!("/{slug}/deployments") class="flow-back">"← All deployments"</a>
+                                <EmptyState
+                                    title="This deployment is not available."
+                                    text="It may belong to another workspace, or the link is mistyped."
+                                    action_href=format!("/{slug}/deployments")
+                                    action_label="All deployments"
+                                />
+                            }.into_any(),
+                            Some(deployment) => view! { <DeploymentDetail workspace=slug deployment refreshed/> }.into_any(),
+                        }
+                    })}
+                </Transition>
+            </div>
         </ConsoleShell>
     }
 }
@@ -155,110 +196,111 @@ fn DeploymentDetail(
     deployment: DeploymentView,
     refreshed: RwSignal<u32>,
 ) -> impl IntoView {
-    let title = format!("{} / {}", deployment.project_name, deployment.environment);
-    let status = deployment.status.clone();
     let commit_short = deployment
         .commit
         .get(..12)
         .unwrap_or(&deployment.commit)
         .to_owned();
+    let project_href = format!("/{workspace}/projects/{}", deployment.project_slug);
 
     view! {
-        <ConsolePage
-            title=title
-            back_href=format!("/{workspace}/deployments")
-            back_label="All deployments"
-            actions=Box::new(move || view! { <Status status=status.clone()/> }.into_any())
-        >
-            <Stages stages=deployment.stages.clone()/>
-
-            {deployment.failure.clone().map(|reason| view! {
-                <p class="mt-6 max-w-[70ch] rounded-lg border border-fail/30 bg-fail/5 p-4 text-base text-fail" role="alert">
-                    {reason}
-                </p>
-            })}
-
-            <dl class="rule mt-6 grid max-w-2xl grid-cols-[auto_1fr] gap-x-6 gap-y-2 pt-5 text-base">
-                <dt class="text-ink-soft">"Project"</dt>
-                <dd>
-                    <a href=format!("/{workspace}/projects/{}", deployment.project_slug) class="underline decoration-rule hover:decoration-ink">
-                        {deployment.project_name.clone()}
-                    </a>
-                </dd>
-                {deployment.repository.clone().map(|repository| view! {
-                    <dt class="text-ink-soft">"Repository"</dt>
-                    <dd class="font-mono text-[0.9375rem]">{repository}</dd>
-                })}
-                <dt class="text-ink-soft">"Branch"</dt>
-                <dd class="font-mono text-[0.9375rem]">{deployment.branch.clone()}</dd>
-                <dt class="text-ink-soft">"Commit"</dt>
-                <dd>
+        <a href=format!("/{workspace}/deployments") class="flow-back">"← All deployments"</a>
+        <header class="detail-head">
+            <div class="min-w-0 flex-1">
+                <h2 class="detail-head__title">
+                    <a href=project_href.clone() class="detail-head__link">{deployment.project_name.clone()}</a>
+                    <span class="text-ink-faint">{format!(" / {}", deployment.environment)}</span>
+                </h2>
+                <p class="mt-2 flex min-w-0 items-center gap-2 text-ink-soft">
                     {if deployment.commit.is_empty() {
-                        view! { <span class="text-ink-faint">"resolved when the build starts"</span> }.into_any()
+                        view! { <span class="text-ink-faint">"The commit is resolved when the build starts"</span> }.into_any()
                     } else {
                         view! {
-                            <code>{commit_short}</code>
-                            {(!deployment.message.is_empty()).then(|| view! {
-                                <span class="text-ink-soft">{format!(" — {}", deployment.message)}</span>
-                            })}
+                            <code class="commit-chip">{commit_short}</code>
+                            <span class="truncate">{deployment.message.clone()}</span>
                         }.into_any()
                     }}
-                </dd>
-                <dt class="text-ink-soft">"Started by"</dt>
-                <dd>{deployment.trigger.clone()}</dd>
-                {(deployment.framework != "unknown").then(|| view! {
-                    <dt class="text-ink-soft">"Detected"</dt>
-                    <dd>{deployment.framework.clone()}</dd>
-                })}
-                {deployment.revision.map(|version| view! {
-                    <dt class="text-ink-soft">"Revision"</dt>
-                    <dd>{version}</dd>
-                })}
-                {deployment.image_digest.clone().map(|digest| view! {
-                    <dt class="text-ink-soft">"Image"</dt>
-                    <dd class="flex min-w-0 items-center gap-2">
-                        <code class="truncate text-sm">{digest.clone()}</code>
-                        <CopyButton text=digest label="Copy the image digest"/>
-                    </dd>
-                })}
-            </dl>
+                </p>
+            </div>
+            <Status status=deployment.status.clone()/>
+        </header>
 
-            <h2 class="mt-10 text-2xl">"Build log"</h2>
-            <BuildLog
-                workspace=workspace.clone()
-                id=deployment.id.clone()
-                initial=deployment.lines.clone()
-                follow=deployment.in_flight
-                refreshed
-            />
-        </ConsolePage>
+        <div class="panel mt-6">
+            <Stages stages=deployment.stages.clone()/>
+            {deployment.failure.clone().map(|reason| view! {
+                <p class="alert alert--fail mt-5" role="alert">{reason}</p>
+            })}
+        </div>
+
+        <dl class="facts mt-4">
+            <Fact term="Project">
+                <a href=project_href class="underline decoration-rule hover:decoration-ink">{deployment.project_name.clone()}</a>
+            </Fact>
+            {deployment.repository.clone().map(|repository| view! {
+                <Fact term="Repository"><code class="font-mono text-[0.9375rem]">{repository}</code></Fact>
+            })}
+            <Fact term="Branch"><code class="font-mono text-[0.9375rem]">{deployment.branch.clone()}</code></Fact>
+            <Fact term="Started by">{if deployment.trigger == "push" { "A push" } else { "Deploy, by hand" }}</Fact>
+            {(deployment.framework != "unknown").then(|| view! {
+                <Fact term="Detected">{deployment.framework.clone()}</Fact>
+            })}
+            {deployment.revision.map(|version| view! {
+                <Fact term="Revision">{version}</Fact>
+            })}
+            {deployment.image_digest.clone().map(|digest| view! {
+                <Fact term="Image">
+                    <span class="flex min-w-0 items-center gap-2">
+                        <code class="truncate font-mono text-sm">{digest.clone()}</code>
+                        <CopyButton text=digest label="Copy the image digest"/>
+                    </span>
+                </Fact>
+            })}
+        </dl>
+
+        <div class="section-head mt-10">
+            <h3>"Build log"</h3>
+        </div>
+        <BuildLog
+            workspace=workspace.clone()
+            id=deployment.id.clone()
+            initial=deployment.lines.clone()
+            follow=deployment.in_flight
+            refreshed
+        />
     }
 }
 
-/// Queued → detecting → building → publishing → releasing → live, with where this
-/// deployment has got to.
+#[component]
+fn Fact(term: &'static str, children: Children) -> impl IntoView {
+    view! {
+        <div class="facts__item">
+            <dt>{term}</dt>
+            <dd>{children()}</dd>
+        </div>
+    }
+}
+
+/// Queued → detecting → building → publishing → releasing → live, as a line with a
+/// node per stage, filled as far as this deployment has got.
 #[component]
 fn Stages(stages: Vec<Stage>) -> impl IntoView {
     view! {
-        <ol class="mt-2 flex flex-wrap items-start gap-x-2 gap-y-3" aria-label="Progress">
-            {stages.into_iter().enumerate().map(|(index, stage)| {
-                let (dot, text) = match stage.state.as_str() {
-                    "done" => ("bg-cedi", "text-ink"),
-                    "current" => ("animate-pulse bg-work", "text-work"),
-                    "failed" => ("bg-fail", "text-fail"),
-                    _ => ("bg-rule", "text-ink-faint"),
-                };
+        <ol class="stages" aria-label="Progress">
+            {stages.into_iter().map(|stage| {
+                let class = format!("stage stage--{}", stage.state);
                 view! {
-                    <li class="flex items-start gap-2">
-                        {(index > 0).then(|| view! { <span aria-hidden="true" class="mt-[0.55rem] h-px w-6 bg-rule"></span> })}
-                        <span class="flex flex-col">
-                            <span class="flex items-center gap-2">
-                                <span aria-hidden="true" class=format!("inline-block h-2 w-2 rounded-full {dot}")></span>
-                                <span class=format!("text-[0.9375rem] {text}")>{stage.name.clone()}</span>
-                                <span class="sr-only">{format!("({})", stage.state)}</span>
-                            </span>
-                            {stage.at.map(|at| view! { <span class="ml-4 text-[0.75rem] text-ink-faint">{at}</span> })}
+                    <li class=class>
+                        <span class="stage__node" aria-hidden="true">
+                            {(stage.state == "done").then(|| view! {
+                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 8.5 2.5 2.5L12 5.5"/></svg>
+                            })}
+                            {(stage.state == "failed").then(|| view! {
+                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 5l6 6M11 5l-6 6"/></svg>
+                            })}
                         </span>
+                        <span class="stage__name">{stage.name.clone()}</span>
+                        <span class="sr-only">{format!("({})", stage.state)}</span>
+                        {stage.at.map(|at| view! { <span class="stage__at">{at}</span> })}
                     </li>
                 }
             }).collect_view()}
@@ -308,24 +350,24 @@ fn BuildLog(
     }
 
     view! {
-        <div class="mt-4">
-            <div class="plate bg-paper">
-                <div class="max-h-[32rem] overflow-y-auto p-4">
+        <div>
+            <div class="terminal">
+                <div class="max-h-[34rem] overflow-y-auto py-3">
                     {move || {
                         let shown = lines.get();
                         if shown.is_empty() {
-                            view! { <p class="text-sm text-ink-faint">"Nothing has been logged yet."</p> }.into_any()
+                            view! { <p class="px-4 py-2 text-sm text-ink-faint">"Nothing has been logged yet."</p> }.into_any()
                         } else {
                             view! {
-                                <ol class="space-y-0.5 font-mono">
-                                    {shown.into_iter().map(|(_, stream, message)| view! { <LogLine stream message/> }).collect_view()}
+                                <ol class="terminal__lines">
+                                    {shown.into_iter().enumerate().map(|(index, (_, stream, message))| view! { <LogLine number=index + 1 stream message/> }).collect_view()}
                                 </ol>
                             }.into_any()
                         }
                     }}
                 </div>
             </div>
-            <div class="mt-2 flex items-baseline gap-4 text-sm text-ink-faint" role="status">
+            <div class="mt-2.5 flex items-baseline gap-4 text-sm text-ink-faint" role="status">
                 <span>{move || match lines.with(Vec::len) { 1 => "1 line".to_owned(), n => format!("{n} lines") }}</span>
                 {move || match state.get() {
                     Following::Live => Some(view! { <span class="text-cedi">"live"</span> }.into_any()),
@@ -339,13 +381,18 @@ fn BuildLog(
 }
 
 #[component]
-fn LogLine(stream: String, message: String) -> impl IntoView {
+fn LogLine(number: usize, stream: String, message: String) -> impl IntoView {
     let class = match stream.as_str() {
-        "platform" => "whitespace-pre-wrap break-words text-sm leading-relaxed text-work",
-        "stderr" => "whitespace-pre-wrap break-words text-sm leading-relaxed text-charge",
-        _ => "whitespace-pre-wrap break-words text-sm leading-relaxed text-ink",
+        "platform" => "terminal__line text-work",
+        "stderr" => "terminal__line text-charge",
+        _ => "terminal__line text-ink",
     };
-    view! { <li class=class>{message}</li> }
+    view! {
+        <li class=class>
+            <span class="terminal__number" aria-hidden="true">{number}</span>
+            <span class="terminal__text">{message}</span>
+        </li>
+    }
 }
 
 /// The browser side of a build log stream: an `EventSource` on `relay`, which sends

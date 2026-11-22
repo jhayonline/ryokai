@@ -130,7 +130,8 @@ async fn a_live_deployment_shows_every_stage_done_and_its_log() {
         .text()
         .to_owned();
     for expected in [
-        "web / production",
+        ">web</a>",
+        " / production",
         "ama/web",
         "aaaaaaaaaaaa",
         "Ship the hero",
@@ -141,6 +142,9 @@ async fn a_live_deployment_shows_every_stage_done_and_its_log() {
         "$ npm run build",
         "warn: a deprecated option",
         "3 lines",
+        // Line numbers in the log, and a node per stage.
+        "terminal__number",
+        "stage stage--done",
     ] {
         assert!(html.contains(expected), "missing {expected:?}");
     }
