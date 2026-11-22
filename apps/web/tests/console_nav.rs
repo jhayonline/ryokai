@@ -145,7 +145,7 @@ async fn the_overview_lists_real_projects_or_says_there_are_none() {
 
     let page = ama.page(&app, &format!("/{}", ama.slug)).await;
     assert!(page.contains("No projects yet"), "{page}");
-    assert!(page.contains("0 projects"));
+    assert!(page.contains("Add your first project"));
     assert!(page.contains(&format!("href=\"/{}/new\"", ama.slug)));
     for fixture in ["Storefront", "Payments API", "northstar"] {
         assert!(!page.contains(fixture), "fixture {fixture} must be gone");
@@ -153,16 +153,29 @@ async fn the_overview_lists_real_projects_or_says_there_are_none() {
 
     app.owner()
         .execute_unprepared(&format!(
-            "INSERT INTO projects (workspace_id, name, slug)
-             SELECT id, 'Storefront', 'storefront' FROM workspaces WHERE slug = '{}'",
-            ama.slug
+            "INSERT INTO projects (id, workspace_id, name, slug)
+                 SELECT '00000000-0000-0000-0000-000000000100', id, 'Storefront', 'storefront'
+                 FROM workspaces WHERE slug = '{slug}';
+             INSERT INTO environments (id, project_id, workspace_id, name, kind, branch, root_directory, region, hostname)
+                 SELECT '00000000-0000-0000-0000-000000000200', '00000000-0000-0000-0000-000000000100', id,
+                        'production', 'production', 'main', '', 'accra-1', 'storefront.ryokai.app'
+                 FROM workspaces WHERE slug = '{slug}';
+             INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, source_commit, source_message)
+                 SELECT id, '00000000-0000-0000-0000-000000000200', 'push', 'building', 'main', '{commit}', 'Tidy the checkout'
+                 FROM workspaces WHERE slug = '{slug}';",
+            slug = ama.slug,
+            commit = "b".repeat(40),
         ))
         .await
         .unwrap();
     let page = ama.page(&app, &format!("/{}", ama.slug)).await;
-    assert!(page.contains("1 project<"), "{page}");
+    assert!(page.contains("One project,"), "{page}");
     assert!(page.contains(&format!("href=\"/{}/projects/storefront\"", ama.slug)));
     assert!(!page.contains("No projects yet"));
+    // The card: its address, its newest build in flight, and that build's commit.
+    assert!(page.contains("storefront.ryokai.app"));
+    assert!(page.contains("badge--working") && page.contains(">building<"));
+    assert!(page.contains(">bbbbbbb<") && page.contains("Tidy the checkout"));
 }
 
 #[tokio::test]

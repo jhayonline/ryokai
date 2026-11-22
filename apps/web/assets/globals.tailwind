@@ -1817,6 +1817,79 @@ html:has(.console) {
     }
   }
 
+  /* Projects as cards: the site's picture leads, because that is how people tell
+   * their projects apart. The card does not lift or animate on hover; its edge
+   * brightens and the picture comes up a little, nothing more. */
+  .project-grid {
+    display: grid;
+    gap: 1.25rem;
+    grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr));
+  }
+
+  .project-card {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.875rem;
+    background: var(--color-paper);
+    transition: border-color 140ms ease;
+  }
+
+  .project-card:hover {
+    border-color: #3d3d46;
+  }
+
+  .project-card__picture {
+    display: block;
+    aspect-ratio: 16 / 10;
+    overflow: hidden;
+    border-bottom: 1px solid var(--color-rule-soft);
+    background: var(--color-paper-sunk);
+  }
+
+  .project-card__picture > * {
+    filter: brightness(0.92);
+    transition: filter 200ms ease;
+  }
+
+  .project-card:hover .project-card__picture > * {
+    filter: none;
+  }
+
+  .project-card__body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 1rem 1.1rem 1.1rem;
+  }
+
+  .project-card__address {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    color: var(--color-ink-faint);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .project-card__last {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    margin-top: 0.35rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--color-rule-soft);
+    font-size: 0.875rem;
+    color: var(--color-ink-soft);
+  }
+
+  .project-card__commit {
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    color: var(--rx-coffee-bright);
+  }
+
   /* An empty list or page: a drawing on the halftone, a line, and one thing to do. */
   .empty {
     position: relative;

@@ -251,6 +251,22 @@ pub struct ProjectLine {
     pub slug: String,
     /// Where its picture is served, when it has one.
     pub picture: Option<String>,
+    /// What a badge says: a build in flight wins over the environment's own state.
+    pub status: String,
+    /// `latest-react-portfolio.ryokai.app`, once it has one.
+    pub address: Option<String>,
+    pub repository: Option<String>,
+    pub branch: Option<String>,
+    pub last: Option<LastDeployLine>,
+}
+
+/// The newest deployment, as a project card shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastDeployLine {
+    /// Seven characters, or empty before the commit is known.
+    pub commit: String,
+    pub message: String,
+    pub when: String,
 }
 
 #[server(prefix = "/_fn", endpoint = "load-projects")]
@@ -267,18 +283,10 @@ pub async fn load_projects(workspace: String) -> Result<Option<Vec<ProjectLine>>
         .map(|projects| {
             let storage =
                 crate::backend::integrations::storage::Storage::from_context(&ctx).is_some();
+            let now = chrono::Utc::now();
             projects
                 .into_iter()
-                .map(|project| ProjectLine {
-                    picture: project.preview_id.filter(|_| storage).map(|id| {
-                        format!(
-                            "/{}/projects/{}/preview.webp?v={id}",
-                            access.workspace.slug, project.slug
-                        )
-                    }),
-                    name: project.name,
-                    slug: project.slug,
-                })
+                .map(|project| server::project_line(&access.workspace.slug, project, storage, now))
                 .collect()
         }))
 }
@@ -1361,6 +1369,49 @@ mod server {
     }
 
     /// The status dot's word for an environment.
+    /// A project as a card shows it.
+    pub(super) fn project_line(
+        workspace: &str,
+        project: crate::backend::services::projects::ProjectSummary,
+        storage: bool,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> super::ProjectLine {
+        let in_flight = project
+            .last_deployment
+            .as_ref()
+            .map(|last| last.status.as_str())
+            .filter(|status| {
+                matches!(
+                    *status,
+                    "queued" | "detecting" | "building" | "publishing" | "releasing"
+                )
+            });
+        let status = match in_flight {
+            Some(status) => status.to_owned(),
+            None => environment_status(
+                project.environment_status.as_deref().unwrap_or_default(),
+                project.hostname.is_some(),
+            ),
+        };
+        super::ProjectLine {
+            picture: project
+                .preview_id
+                .filter(|_| storage)
+                .map(|id| format!("/{workspace}/projects/{}/preview.webp?v={id}", project.slug)),
+            status,
+            address: project.hostname,
+            repository: project.repository,
+            branch: project.branch,
+            last: project.last_deployment.map(|last| super::LastDeployLine {
+                commit: last.commit.chars().take(7).collect(),
+                message: last.message,
+                when: when(last.queued_at, now),
+            }),
+            name: project.name,
+            slug: project.slug,
+        }
+    }
+
     pub(super) fn environment_status(status: &str, has_address: bool) -> String {
         match status {
             "running" => "live",

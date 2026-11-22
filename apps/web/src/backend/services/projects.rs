@@ -29,6 +29,24 @@ pub struct ProjectSummary {
     pub created_at: DateTimeWithTimeZone,
     /// The newest captured picture of its production environment, if any.
     pub preview_id: Option<Uuid>,
+    /// The production environment's status (`running`, `sleeping`, `failed`, …).
+    pub environment_status: Option<String>,
+    /// Empty until the controller has given it an address.
+    pub hostname: Option<String>,
+    pub branch: Option<String>,
+    pub repository: Option<String>,
+    /// The most recent deployment of production, whatever its outcome.
+    pub last_deployment: Option<LastDeployment>,
+}
+
+/// The newest deployment of a project's production environment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastDeployment {
+    pub id: Uuid,
+    pub status: String,
+    pub commit: String,
+    pub message: String,
+    pub queued_at: DateTimeWithTimeZone,
 }
 
 /// The workspace's live projects, by name. Soft-deleted projects are left out.
@@ -52,8 +70,23 @@ pub async fn list(
         .conn()
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "SELECT p.id, p.name, p.slug, p.created_at, picture.id AS preview_id
+            "SELECT p.id, p.name, p.slug, p.created_at, picture.id AS preview_id,
+                    e.status::text AS environment_status, e.hostname, e.branch,
+                    g.repository_full_name,
+                    last.id AS last_id, last.status AS last_status, last.source_commit,
+                    last.source_message, last.queued_at AS last_queued_at
              FROM projects p
+             LEFT JOIN environments e ON e.project_id = p.id
+                  AND e.kind = 'production' AND e.deleted_at IS NULL
+             LEFT JOIN git_sources g ON g.project_id = p.id
+             LEFT JOIN LATERAL (
+                 SELECT d.id, d.status::text AS status, d.source_commit, d.source_message,
+                        d.queued_at
+                 FROM deployments d
+                 WHERE d.environment_id = e.id
+                 ORDER BY d.queued_at DESC, d.id DESC
+                 LIMIT 1
+             ) last ON true
              LEFT JOIN LATERAL (
                  SELECT sp.id FROM environments e
                  JOIN site_previews sp ON sp.environment_id = e.id AND sp.status = 'captured'
@@ -76,6 +109,22 @@ pub async fn list(
                 slug: row.try_get("", "slug")?,
                 created_at: row.try_get("", "created_at")?,
                 preview_id: row.try_get("", "preview_id")?,
+                environment_status: row.try_get("", "environment_status")?,
+                hostname: row
+                    .try_get::<Option<String>>("", "hostname")?
+                    .filter(|host| !host.is_empty()),
+                branch: row.try_get("", "branch")?,
+                repository: row.try_get("", "repository_full_name")?,
+                last_deployment: match row.try_get::<Option<Uuid>>("", "last_id")? {
+                    Some(id) => Some(LastDeployment {
+                        id,
+                        status: row.try_get("", "last_status")?,
+                        commit: row.try_get("", "source_commit")?,
+                        message: row.try_get("", "source_message")?,
+                        queued_at: row.try_get("", "last_queued_at")?,
+                    }),
+                    None => None,
+                },
             })
         })
         .collect::<loco_rs::Result<_>>()?;

@@ -117,9 +117,10 @@
 
 ### Task 4: Projects as cards
 
-- [ ] **Step 1: Tests:** the cards show the picture or its fallback, the status, the address and the last deploy; the empty state renders; search filters by name.
-- [ ] **Step 2: Implement.** The list's server function also returns each project's last deployment and status, still in one query.
-- [ ] **Step 3: Commit** `feat(web): show projects as cards`.
+- [x] **Step 1: Tests:** the cards show the picture or its fallback, the status, the address and the last deploy; the empty state renders; search filters by name.
+- [x] **Step 2: Implement.** The list's server function also returns each project's last deployment and status, still in one query.
+  - Outcome: done before Task 3, since the overview reuses the cards. A card's badge shows a build in flight over the environment's own state, so a site that's live but rebuilding says building. With no picture yet, the fallback is muted to sit in the dark room. Cards don't lift on hover; their edge brightens and the picture comes up a little.
+- [x] **Step 3: Commit** `feat(web): show projects as cards`.
 
 ### Task 5: Deploy as one flow
 
