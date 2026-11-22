@@ -96,10 +96,17 @@ async fn status_of(app: &TestApp, deployment: Uuid) -> String {
 #[serial_test::file_serial]
 async fn a_deploy_cancels_what_is_in_flight_and_queues_the_branch() {
     let app = boot().await;
-    let queued = deployments::deploy(app.app_db(), MINE, OWNER, WEB_ENV, None)
-        .await
-        .unwrap()
-        .expect("an owner may deploy");
+    let queued = deployments::deploy(
+        app.app_db(),
+        MINE,
+        OWNER,
+        WEB_ENV,
+        deployments::Head::new("c".repeat(40), "Fix the checkout".to_owned()),
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("an owner may deploy");
     assert_eq!(queued.superseded, 2);
     assert_eq!(status_of(&app, QUEUED).await, "cancelled");
     assert_eq!(status_of(&app, BUILDING).await, "cancelled");
@@ -113,12 +120,14 @@ async fn a_deploy_cancels_what_is_in_flight_and_queues_the_branch() {
         &app,
         &format!(
             "SELECT status || ' ' || trigger || ' ' || source_branch || ' ' || root_directory
+                    || ' ' || left(source_commit, 7) || ' ' || source_message
              FROM deployments WHERE id = '{}'",
             queued.deployment_id
         ),
     )
     .await;
-    assert_eq!(row, "queued manual main site");
+    assert_eq!(row, "queued manual main site ccccccc Fix the checkout");
+    assert!(deployments::Head::new("not-a-sha".to_owned(), String::new()).is_none());
     assert_eq!(
         text(
             &app,
@@ -134,7 +143,7 @@ async fn a_deploy_cancels_what_is_in_flight_and_queues_the_branch() {
 async fn an_observer_can_neither_deploy_nor_roll_back() {
     let app = boot().await;
     assert_eq!(
-        deployments::deploy(app.app_db(), MINE, OBSERVER, WEB_ENV, None)
+        deployments::deploy(app.app_db(), MINE, OBSERVER, WEB_ENV, None, None)
             .await
             .unwrap()
             .unwrap_err(),

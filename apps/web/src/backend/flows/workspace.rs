@@ -288,12 +288,29 @@ pub async fn deploy(
     if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
         return Ok(Err(refusal));
     }
+    // The head commit is read before the deploy is queued, and outside its
+    // transaction. If GitHub is slow or unavailable the deploy still goes ahead, and
+    // the builder resolves the branch when it clones.
+    let head =
+        match deployments::source(&ctx.db, workspace_id, actor.user_id, environment_id).await? {
+            Some(source) => Github::from_context(ctx)
+                .head_commit(
+                    &source.installation_id,
+                    &source.repository_full_name,
+                    &source.branch,
+                )
+                .await
+                .ok()
+                .and_then(|commit| deployments::Head::new(commit.sha, commit.message)),
+            None => None,
+        };
     Ok(refused(
         deployments::deploy(
             &ctx.db,
             workspace_id,
             actor.user_id,
             environment_id,
+            head,
             Some(request),
         )
         .await?,
