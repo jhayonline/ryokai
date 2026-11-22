@@ -735,7 +735,7 @@ pub async fn deploy_environment(
     Ok(
         match flows::deploy(&ctx, access.workspace.id, &user, environment, request).await? {
             Ok(queued) if queued.superseded > 0 => FormState::notice(
-                "Deploying. The build that was still running has been stopped in its favour.",
+                "Deploying. An earlier build that had not finished was stopped in its favour.",
             ),
             Ok(_) => FormState::notice("Deploying. It appears under Recent builds."),
             Err(refusal) => server::refused(refusal),
