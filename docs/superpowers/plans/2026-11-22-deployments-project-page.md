@@ -82,15 +82,16 @@
 - Modify: `apps/web/src/backend/services/{deployments,audit}.rs` (`DeploymentQueued`, `EnvironmentRolledBack`), `apps/web/src/backend/flows/workspace.rs`
 - Create: `apps/web/tests/deploy_rollback.rs`
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - a deploy cancels in-flight deployments for the environment and queues one at the environment's branch, with one audit entry;
   - an observer cannot deploy;
   - a rollback inserts a `releasing` rollback deployment, moves `active_revision_id`, and cancels anything in flight;
   - rolling back to the revision already serving is refused;
   - a revision of another environment is `NotFound`;
   - the API answers `403 forbidden` and `409 already_serving` as expected.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): deploy and roll back environments`.
+- [x] **Step 2: Implement.**
+  - Outcome: deploy and rollback lock the environment row (`FOR UPDATE`), so two at once serialize instead of each cancelling the other's work. A deployment already `releasing` is never cancelled.
+- [x] **Step 3: Commit** `feat(web): deploy and roll back environments`.
 
 ### Task 4: Log stream tokens
 

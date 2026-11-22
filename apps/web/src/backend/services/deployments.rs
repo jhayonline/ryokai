@@ -9,7 +9,13 @@ use sea_orm::{
     prelude::{DateTimeWithTimeZone, Uuid},
 };
 
-use super::{Refused, workspaces::role_in};
+use serde_json::json;
+
+use super::{
+    Refused, RequestContext,
+    audit::{self, AuditAction, AuditEntry},
+    workspaces::role_in,
+};
 use crate::backend::{
     auth::rbac::{self, Capability},
     db::{Scope, scope, scope::ScopedTx},
@@ -306,4 +312,219 @@ pub async fn revisions(
         })
         .collect::<loco_rs::Result<_>>()?;
     Ok(Ok(revisions))
+}
+
+/// A deployment that has just been queued or released.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Queued {
+    pub deployment_id: Uuid,
+    /// Deployments still in flight for the environment that this one cancelled.
+    pub superseded: u64,
+}
+
+/// Statuses a new deploy or a rollback cancels. A deployment already `releasing` is
+/// left to finish: it is moments from serving, and cancelling it mid-release would
+/// leave the environment between two revisions.
+const IN_FLIGHT: &str =
+    "ARRAY['queued', 'detecting', 'building', 'publishing']::deployment_status[]";
+
+/// Opens a workspace-scoped transaction for someone allowed to deploy, with the
+/// environment's row locked so two deploys of it serialize.
+async fn deployer(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    environment_id: Uuid,
+) -> loco_rs::Result<Result<(ScopedTx, sea_orm::QueryResult), Refused>> {
+    let tx = scope::begin(db, Scope::workspace(workspace_id, actor)).await?;
+    let Some(role) = role_in(&tx, workspace_id, actor).await? else {
+        return Ok(Err(Refused::NotFound));
+    };
+    if let Err(forbidden) = rbac::require(role, Capability::EnvironmentDeploy) {
+        return Ok(Err(Refused::Forbidden(forbidden.0)));
+    }
+    let environment = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT branch, root_directory, active_revision_id FROM environments
+             WHERE id = $1 AND workspace_id = $2 AND deleted_at IS NULL
+             FOR UPDATE",
+            [environment_id.into(), workspace_id.into()],
+        ))
+        .await?;
+    Ok(environment.map(|row| (tx, row)).ok_or(Refused::NotFound))
+}
+
+async fn cancel_in_flight(tx: &ScopedTx, environment_id: Uuid) -> loco_rs::Result<u64> {
+    Ok(tx
+        .conn()
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!(
+                "UPDATE deployments
+                 SET status = 'cancelled', failure_reason = NULL,
+                     started_at = coalesce(started_at, now()),
+                     finished_at = coalesce(finished_at, now())
+                 WHERE environment_id = $1 AND status = ANY ({IN_FLIGHT})"
+            ),
+            [environment_id.into()],
+        ))
+        .await?
+        .rows_affected())
+}
+
+/// Queues a deployment of the environment's branch.
+///
+/// Anything still in flight for the environment is cancelled rather than queued
+/// behind: deploying twice in a row means the second is the one wanted, and finishing
+/// the first spends build minutes on something nobody will use.
+///
+/// # Errors
+///
+/// Returns the database error if a query fails.
+pub async fn deploy(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    environment_id: Uuid,
+    request: Option<RequestContext>,
+) -> loco_rs::Result<Result<Queued, Refused>> {
+    let (tx, environment) = match deployer(db, workspace_id, actor, environment_id).await? {
+        Ok(found) => found,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    let branch: String = environment.try_get("", "branch")?;
+    let root: String = environment.try_get("", "root_directory")?;
+    let superseded = cancel_in_flight(&tx, environment_id).await?;
+    let deployment_id: Uuid = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO deployments
+                 (workspace_id, environment_id, trigger, source_branch, root_directory)
+             VALUES ($1, $2, 'manual', $3, $4)
+             RETURNING id",
+            [
+                workspace_id.into(),
+                environment_id.into(),
+                branch.clone().into(),
+                root.into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| loco_rs::Error::string("deployment insert returned no row"))?
+        .try_get("", "id")?;
+    audit::record(
+        &tx,
+        AuditEntry {
+            workspace_id,
+            actor_user_id: Some(actor),
+            action: AuditAction::DeploymentQueued,
+            subject_type: "Deployment",
+            subject_id: Some(deployment_id),
+            before: None,
+            after: Some(json!({ "environmentId": environment_id, "branch": branch, "superseded": superseded })),
+            request,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Ok(Queued {
+        deployment_id,
+        superseded,
+    }))
+}
+
+/// Puts an earlier revision back into service, without a build.
+///
+/// A revision already names an image, a configuration and a shape, so going back to
+/// it is a pointer move. That is why revisions are immutable and kept: a rollback in
+/// an incident must not depend on a builder being available, or on the repository
+/// still containing the commit. A `rollback` deployment records it beside the deploys,
+/// and the release step confirms it as it confirms any other.
+///
+/// # Errors
+///
+/// Returns the database error if a query fails.
+pub async fn roll_back(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    environment_id: Uuid,
+    revision_id: Uuid,
+    request: Option<RequestContext>,
+) -> loco_rs::Result<Result<Queued, Refused>> {
+    let (tx, environment) = match deployer(db, workspace_id, actor, environment_id).await? {
+        Ok(found) => found,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    // Scoped to this environment, so a revision of another one cannot be promoted
+    // into it by someone who knows its id.
+    let Some(revision) = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT version, artifact_id, runtime_profile_id FROM revisions
+             WHERE id = $1 AND environment_id = $2",
+            [revision_id.into(), environment_id.into()],
+        ))
+        .await?
+    else {
+        return Ok(Err(Refused::NotFound));
+    };
+    let serving: Option<Uuid> = environment.try_get("", "active_revision_id")?;
+    if serving == Some(revision_id) {
+        return Ok(Err(Refused::AlreadyServing));
+    }
+    let branch: String = environment.try_get("", "branch")?;
+    let version: i32 = revision.try_get("", "version")?;
+    let superseded = cancel_in_flight(&tx, environment_id).await?;
+    let deployment_id: Uuid = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO deployments
+                 (workspace_id, environment_id, trigger, status, source_branch, artifact_id,
+                  runtime_profile_id, revision_id, started_at)
+             VALUES ($1, $2, 'rollback', 'releasing', $3, $4, $5, $6, now())
+             RETURNING id",
+            [
+                workspace_id.into(),
+                environment_id.into(),
+                branch.into(),
+                revision.try_get::<Uuid>("", "artifact_id")?.into(),
+                revision.try_get::<Uuid>("", "runtime_profile_id")?.into(),
+                revision_id.into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| loco_rs::Error::string("deployment insert returned no row"))?
+        .try_get("", "id")?;
+    tx.conn()
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE environments SET active_revision_id = $2, status = 'deploying' WHERE id = $1",
+            [environment_id.into(), revision_id.into()],
+        ))
+        .await?;
+    audit::record(
+        &tx,
+        AuditEntry {
+            workspace_id,
+            actor_user_id: Some(actor),
+            action: AuditAction::EnvironmentRolledBack,
+            subject_type: "Environment",
+            subject_id: Some(environment_id),
+            before: Some(json!({ "revisionId": serving })),
+            after: Some(json!({ "revisionId": revision_id, "version": version })),
+            request,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Ok(Queued {
+        deployment_id,
+        superseded,
+    }))
 }

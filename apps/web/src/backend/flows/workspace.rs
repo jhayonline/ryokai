@@ -12,7 +12,8 @@ use crate::backend::{
     mailers::team::{self as team_mail, TeamMail, TeamMailKind},
     models::enums::MemberRole,
     services::{
-        Refused, RequestContext, github as github_service, memberships, projects, workspaces,
+        Refused, RequestContext, deployments, github as github_service, memberships, projects,
+        workspaces,
     },
 };
 
@@ -268,6 +269,58 @@ pub async fn connect_project(
             actor.user_id,
             input,
             &region(),
+            Some(request),
+        )
+        .await?,
+    ))
+}
+
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+pub async fn deploy(
+    ctx: &AppContext,
+    workspace_id: Uuid,
+    actor: &CurrentUser,
+    environment_id: Uuid,
+    request: RequestContext,
+) -> loco_rs::Result<Result<deployments::Queued, WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    Ok(refused(
+        deployments::deploy(
+            &ctx.db,
+            workspace_id,
+            actor.user_id,
+            environment_id,
+            Some(request),
+        )
+        .await?,
+    ))
+}
+
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+pub async fn roll_back(
+    ctx: &AppContext,
+    workspace_id: Uuid,
+    actor: &CurrentUser,
+    environment_id: Uuid,
+    revision_id: Uuid,
+    request: RequestContext,
+) -> loco_rs::Result<Result<deployments::Queued, WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    Ok(refused(
+        deployments::roll_back(
+            &ctx.db,
+            workspace_id,
+            actor.user_id,
+            environment_id,
+            revision_id,
             Some(request),
         )
         .await?,

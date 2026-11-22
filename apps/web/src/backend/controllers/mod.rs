@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod deployments;
 pub mod error;
 pub mod github;
 pub mod github_webhook;

@@ -38,6 +38,8 @@ pub enum Refused {
     LastOwner,
     /// The invited person already has a membership here, accepted or pending.
     AlreadyMember,
+    /// That revision is already the one serving.
+    AlreadyServing,
     /// Something about GitHub stood in the way.
     Github(GithubProblem),
     /// The workspace, or the thing in it, does not exist or is not visible to the

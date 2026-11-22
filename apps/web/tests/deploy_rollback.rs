@@ -1,0 +1,280 @@
+//! Deploying and rolling back, run as `ryokai_app`, through the services and the API.
+
+mod support;
+
+use ryokai_web_ui::backend::{
+    auth::rbac::Capability,
+    services::{Refused, deployments},
+};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, prelude::Uuid};
+use serde_json::json;
+use support::{Req, TestApp};
+
+const OWNER: Uuid = Uuid::from_u128(0x1A);
+const OBSERVER: Uuid = Uuid::from_u128(0x1B);
+const MINE: Uuid = Uuid::from_u128(0xA);
+const WEB: Uuid = Uuid::from_u128(0x100);
+const WEB_ENV: Uuid = Uuid::from_u128(0x200);
+const OTHER_ENV: Uuid = Uuid::from_u128(0x201);
+const REV_1: Uuid = Uuid::from_u128(0x301);
+const REV_2: Uuid = Uuid::from_u128(0x302);
+const OTHER_REV: Uuid = Uuid::from_u128(0x303);
+const QUEUED: Uuid = Uuid::from_u128(0x401);
+const BUILDING: Uuid = Uuid::from_u128(0x402);
+const RELEASING: Uuid = Uuid::from_u128(0x403);
+
+fn digest(n: u8) -> String {
+    format!("sha256:{}", format!("{n:x}").repeat(64))
+}
+
+/// A project with a production environment (`WEB_ENV`) serving revision 2, and a
+/// second environment of the same project with a revision of its own. Three
+/// deployments are in different stages.
+async fn seed(owner: &DatabaseConnection, workspace: Uuid) {
+    owner
+        .execute_unprepared(&format!(
+            "INSERT INTO projects (id, workspace_id, name, slug) VALUES ('{WEB}', '{workspace}', 'web', 'web');
+             INSERT INTO environments (id, project_id, workspace_id, name, kind, branch, root_directory, region)
+                 VALUES ('{WEB_ENV}', '{WEB}', '{workspace}', 'production', 'production', 'main', 'site', 'accra-1'),
+                        ('{OTHER_ENV}', '{WEB}', '{workspace}', 'staging', 'preview', 'dev', '', 'accra-1');
+             WITH profile AS (
+                 INSERT INTO runtime_profiles (workspace_id, health_check_path) VALUES ('{workspace}', '/') RETURNING id
+             ), artifact AS (
+                 INSERT INTO artifacts (workspace_id, project_id, image_ref, image_digest)
+                 VALUES ('{workspace}', '{WEB}', 'r/web@{d1}', '{d1}') RETURNING id
+             )
+             INSERT INTO revisions (id, workspace_id, environment_id, artifact_id, runtime_profile_id, version)
+                 SELECT v.id, '{workspace}', v.env, (SELECT id FROM artifact), (SELECT id FROM profile), v.version
+                 FROM (VALUES ('{REV_1}'::uuid, '{WEB_ENV}'::uuid, 1), ('{REV_2}'::uuid, '{WEB_ENV}'::uuid, 2),
+                              ('{OTHER_REV}'::uuid, '{OTHER_ENV}'::uuid, 1)) AS v(id, env, version);
+             UPDATE environments SET active_revision_id = '{REV_2}', status = 'running' WHERE id = '{WEB_ENV}';
+             INSERT INTO deployments (id, workspace_id, environment_id, trigger, status, source_branch, started_at)
+                 VALUES ('{QUEUED}', '{workspace}', '{WEB_ENV}', 'push', 'queued', 'main', NULL),
+                        ('{BUILDING}', '{workspace}', '{WEB_ENV}', 'push', 'building', 'main', now()),
+                        ('{RELEASING}', '{workspace}', '{WEB_ENV}', 'push', 'releasing', 'main', now());",
+            d1 = digest(1),
+        ))
+        .await
+        .expect("owner should insert the project");
+}
+
+async fn boot() -> TestApp {
+    let app = TestApp::boot().await;
+    app.owner()
+        .execute_unprepared(&format!(
+            "INSERT INTO users (id, email, name) VALUES
+                 ('{OWNER}', 'o@example.com', 'O'), ('{OBSERVER}', 'v@example.com', 'V');
+             INSERT INTO workspaces (id, name, slug) VALUES ('{MINE}', 'Mine', 'mine');
+             INSERT INTO members (workspace_id, user_id, role, accepted_at) VALUES
+                 ('{MINE}', '{OWNER}', 'owner', now()), ('{MINE}', '{OBSERVER}', 'observer', now());"
+        ))
+        .await
+        .unwrap();
+    seed(app.owner(), MINE).await;
+    app
+}
+
+async fn text(app: &TestApp, sql: &str) -> String {
+    app.owner()
+        .query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index::<String>(0)
+        .unwrap()
+}
+
+async fn status_of(app: &TestApp, deployment: Uuid) -> String {
+    text(
+        app,
+        &format!("SELECT status::text FROM deployments WHERE id = '{deployment}'"),
+    )
+    .await
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_deploy_cancels_what_is_in_flight_and_queues_the_branch() {
+    let app = boot().await;
+    let queued = deployments::deploy(app.app_db(), MINE, OWNER, WEB_ENV, None)
+        .await
+        .unwrap()
+        .expect("an owner may deploy");
+    assert_eq!(queued.superseded, 2);
+    assert_eq!(status_of(&app, QUEUED).await, "cancelled");
+    assert_eq!(status_of(&app, BUILDING).await, "cancelled");
+    assert_eq!(
+        status_of(&app, RELEASING).await,
+        "releasing",
+        "a release is left to finish"
+    );
+
+    let row = text(
+        &app,
+        &format!(
+            "SELECT status || ' ' || trigger || ' ' || source_branch || ' ' || root_directory
+             FROM deployments WHERE id = '{}'",
+            queued.deployment_id
+        ),
+    )
+    .await;
+    assert_eq!(row, "queued manual main site");
+    assert_eq!(
+        text(
+            &app,
+            "SELECT count(*)::text FROM audit_log_entries WHERE action = 'deployment.queued'"
+        )
+        .await,
+        "1"
+    );
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn an_observer_can_neither_deploy_nor_roll_back() {
+    let app = boot().await;
+    assert_eq!(
+        deployments::deploy(app.app_db(), MINE, OBSERVER, WEB_ENV, None)
+            .await
+            .unwrap()
+            .unwrap_err(),
+        Refused::Forbidden(Capability::EnvironmentDeploy)
+    );
+    assert_eq!(
+        deployments::roll_back(app.app_db(), MINE, OBSERVER, WEB_ENV, REV_1, None)
+            .await
+            .unwrap()
+            .unwrap_err(),
+        Refused::Forbidden(Capability::EnvironmentDeploy)
+    );
+    assert_eq!(status_of(&app, QUEUED).await, "queued");
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_rollback_moves_the_pointer_without_a_build() {
+    let app = boot().await;
+    let released = deployments::roll_back(app.app_db(), MINE, OWNER, WEB_ENV, REV_1, None)
+        .await
+        .unwrap()
+        .expect("an earlier revision may be put back");
+    assert_eq!(released.superseded, 2);
+
+    let row = text(
+        &app,
+        &format!(
+            "SELECT status || ' ' || trigger || ' ' || (revision_id = '{REV_1}')::text
+             FROM deployments WHERE id = '{}'",
+            released.deployment_id
+        ),
+    )
+    .await;
+    assert_eq!(row, "releasing rollback true");
+    assert_eq!(
+        text(&app, &format!("SELECT active_revision_id::text || ' ' || status FROM environments WHERE id = '{WEB_ENV}'")).await,
+        format!("{REV_1} deploying")
+    );
+    assert_eq!(
+        text(&app, "SELECT after->>'version' FROM audit_log_entries WHERE action = 'environment.rolled_back'").await,
+        "1"
+    );
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn the_serving_revision_and_another_environments_revision_are_refused() {
+    let app = boot().await;
+    assert_eq!(
+        deployments::roll_back(app.app_db(), MINE, OWNER, WEB_ENV, REV_2, None)
+            .await
+            .unwrap()
+            .unwrap_err(),
+        Refused::AlreadyServing
+    );
+    assert_eq!(
+        deployments::roll_back(app.app_db(), MINE, OWNER, WEB_ENV, OTHER_REV, None)
+            .await
+            .unwrap()
+            .unwrap_err(),
+        Refused::NotFound
+    );
+    assert_eq!(
+        status_of(&app, QUEUED).await,
+        "queued",
+        "a refusal cancels nothing"
+    );
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn the_api_deploys_rolls_back_and_lists() {
+    let app = TestApp::boot_with_valkey().await;
+    let signed_up = app
+        .post_json(
+            "/api/auth/sign-up",
+            json!({
+                "name": "Ama", "email": "ama@example.com",
+                "workspaceName": "Ama Studio", "password": "a long enough passphrase",
+            }),
+            &Req::browser().client_ip("1"),
+        )
+        .await;
+    let access = signed_up.cookie_value("ryokai_access").unwrap();
+    let workspace: Uuid = app
+        .owner()
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT id FROM workspaces WHERE slug = 'ama-studio'",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "id")
+        .unwrap();
+    seed(app.owner(), workspace).await;
+    let req = Req::browser().cookie("ryokai_access", &access);
+    let base = "/api/workspaces/ama-studio";
+
+    let serving = app
+        .post_json(
+            &format!("{base}/environments/{WEB_ENV}/rollback"),
+            json!({ "revisionId": REV_2 }),
+            &req,
+        )
+        .await;
+    assert_eq!(serving.status(), 409, "{}", serving.text());
+    assert_eq!(serving.json()["error"], "already_serving");
+
+    let deployed = app
+        .post_json(
+            &format!("{base}/environments/{WEB_ENV}/deployments"),
+            json!({}),
+            &req,
+        )
+        .await;
+    assert_eq!(deployed.status(), 201, "{}", deployed.text());
+    assert_eq!(deployed.json()["deployment"]["superseded"], 2);
+
+    let listed = app
+        .get_as(&format!("{base}/deployments?project=web"), &req)
+        .await;
+    assert_eq!(listed.status(), 200);
+    assert_eq!(listed.json()["deployments"][0]["trigger"], "manual");
+
+    let project = app.get_as(&format!("{base}/projects/web"), &req).await;
+    assert_eq!(project.json()["project"]["activeVersion"], 2);
+
+    let revisions = app
+        .get_as(&format!("{base}/environments/{WEB_ENV}/revisions"), &req)
+        .await;
+    assert_eq!(revisions.json()["revisions"][0]["serving"], true);
+
+    let missing = app
+        .post_json(
+            &format!("{base}/environments/{}/deployments", Uuid::nil()),
+            json!({}),
+            &req,
+        )
+        .await;
+    assert_eq!(missing.status(), 404);
+}

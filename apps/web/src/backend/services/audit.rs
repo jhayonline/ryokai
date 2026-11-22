@@ -32,10 +32,12 @@ pub enum AuditAction {
     SessionRevoked,
     GithubConnected,
     ProjectConnected,
+    DeploymentQueued,
+    EnvironmentRolledBack,
 }
 
 impl AuditAction {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::WorkspaceCreated,
         Self::WorkspaceUpdated,
         Self::MemberInvited,
@@ -47,6 +49,8 @@ impl AuditAction {
         Self::SessionRevoked,
         Self::GithubConnected,
         Self::ProjectConnected,
+        Self::DeploymentQueued,
+        Self::EnvironmentRolledBack,
     ];
 
     #[must_use]
@@ -63,6 +67,8 @@ impl AuditAction {
             Self::SessionRevoked => "session.revoked",
             Self::GithubConnected => "github.connected",
             Self::ProjectConnected => "project.connected",
+            Self::DeploymentQueued => "deployment.queued",
+            Self::EnvironmentRolledBack => "environment.rolled_back",
         }
     }
 }

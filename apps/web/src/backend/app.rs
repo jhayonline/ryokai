@@ -85,6 +85,7 @@ impl Hooks for RyokaiApp {
             .add_route(controllers::workspaces::routes())
             .add_route(controllers::github_webhook::routes())
             .add_route(controllers::github::routes())
+            .add_route(controllers::deployments::routes())
     }
 
     async fn after_routes(router: axum::Router, ctx: &AppContext) -> Result<axum::Router> {

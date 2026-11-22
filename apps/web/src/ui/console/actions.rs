@@ -726,6 +726,7 @@ mod server {
                 "A workspace must keep at least one owner. Make someone else an owner first.",
             ),
             Refused::NotFound => gone(),
+            Refused::AlreadyServing => FormState::form_problem("That revision is already serving."),
             Refused::Github(problem) => FormState::form_problem(github_message(problem)),
         }
     }
