@@ -12,8 +12,8 @@ use crate::backend::{
     mailers::team::{self as team_mail, TeamMail, TeamMailKind},
     models::enums::MemberRole,
     services::{
-        Refused, RequestContext, deployments, github as github_service, memberships, projects,
-        workspaces,
+        Refused, RequestContext, deployments, environments, github as github_service, memberships,
+        projects, secrets, workspaces,
     },
 };
 
@@ -342,4 +342,96 @@ pub async fn roll_back(
         )
         .await?,
     ))
+}
+
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+pub async fn update_build_settings(
+    ctx: &AppContext,
+    workspace_id: Uuid,
+    actor: &CurrentUser,
+    environment_id: Uuid,
+    settings: environments::BuildSettings,
+    request: RequestContext,
+) -> loco_rs::Result<Result<bool, WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    Ok(refused(
+        environments::update_build(
+            &ctx.db,
+            &Github::from_context(ctx),
+            workspace_id,
+            actor.user_id,
+            environment_id,
+            settings,
+            Some(request),
+        )
+        .await?,
+    ))
+}
+
+/// The key environment variables are sealed with: `RYOKAI_SECRET_KEY`, required in
+/// production, with a development default elsewhere.
+///
+/// # Errors
+///
+/// When the key is missing in production or malformed.
+pub fn secret_key(ctx: &AppContext) -> loco_rs::Result<[u8; 32]> {
+    secrets::key_from_env(matches!(
+        ctx.environment,
+        loco_rs::environment::Environment::Production
+    ))
+}
+
+/// What a change to one variable does.
+pub enum VariableChange {
+    Set { name: String, value: String },
+    Remove { name: String },
+}
+
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+pub async fn change_variable(
+    ctx: &AppContext,
+    workspace_id: Uuid,
+    actor: &CurrentUser,
+    environment_id: Uuid,
+    change: VariableChange,
+    request: RequestContext,
+) -> loco_rs::Result<Result<secrets::Saved, WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    let key = secret_key(ctx)?;
+    let outcome = match change {
+        VariableChange::Set { name, value } => {
+            secrets::set(
+                &ctx.db,
+                &key,
+                workspace_id,
+                actor.user_id,
+                environment_id,
+                &name,
+                &value,
+                Some(request),
+            )
+            .await?
+        }
+        VariableChange::Remove { name } => {
+            secrets::remove(
+                &ctx.db,
+                &key,
+                workspace_id,
+                actor.user_id,
+                environment_id,
+                &name,
+                Some(request),
+            )
+            .await?
+        }
+    };
+    Ok(refused(outcome))
 }
