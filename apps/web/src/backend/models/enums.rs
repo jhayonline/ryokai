@@ -353,3 +353,30 @@ impl SleepBlocker {
         }
     }
 }
+
+/// Which stream a build log line came from. `platform` lines are Ryokai's own.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum, Serialize, Deserialize,
+)]
+#[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "log_stream")]
+#[serde(rename_all = "snake_case")]
+pub enum LogStream {
+    #[sea_orm(string_value = "stdout")]
+    Stdout,
+    #[sea_orm(string_value = "stderr")]
+    Stderr,
+    #[sea_orm(string_value = "platform")]
+    Platform,
+}
+
+impl LogStream {
+    /// The PostgreSQL label.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+            Self::Platform => "platform",
+        }
+    }
+}

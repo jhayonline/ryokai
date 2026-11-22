@@ -4,9 +4,9 @@
 
 **Goal:** The project page, the deployment list and the deployment detail show real data. A person can deploy, watch the build log live, see revisions, and roll back without a rebuild. The project page opens with a header in the spirit of Netlify's: a picture of the live site's first screen, the project's name and status, its address with a one-click copy, where it deploys from and when it was last published, and the actions people reach for most. The same picture appears in the project list, so projects are easy to tell apart. This is the second half of the backend design's step 7.
 
-**Architecture:** As before: services own transactions, flows add rate limits, and the API and server functions are thin. Live logs stay in the existing `relay` worker; the web app only mints the short-lived signed tokens `relay` already verifies (`workers/relay/src/token.rs`). Site pictures are taken by a new worker, `lens`, that never runs a browser itself. For each capture it starts a sandboxed Kubernetes Job running headless Chromium, which has no database access and no cluster credentials. The Job uploads one image to a pre-signed object-storage URL and exits. The web app serves pictures through a workspace-checked route.
+**Architecture:** As before: services own transactions, flows add rate limits, and the API and server functions are thin. Live logs stay in the existing `relay` worker; the web app only mints the short-lived signed tokens `relay` already verifies (`workers/relay/src/token.rs`). Site pictures are taken by a new worker, `lens`, that never runs a browser itself. It hands each capture to a warm, credential-less headless Chromium pod, which uploads one image to a pre-signed object-storage URL. The web app serves pictures through a workspace-checked route.
 
-**Tech Stack:** as before, plus `rusty-s3` (pre-signing only, no SDK) in the web app and `lens`, and a pinned headless Chromium image for the capture Job.
+**Tech Stack:** as before, plus `rusty-s3` (pre-signing only, no SDK) in the web app and `lens`, and a pinned headless Chromium image for the warm capture service.
 
 **Spec:** `docs/superpowers/specs/2026-11-19-loco-rust-backend-design.md`, implementation-order step 7.
 
@@ -26,10 +26,12 @@
 1. **A new deploy cancels one still in flight** for the same environment, as before: the newer commit is the one wanted, and finishing the older build spends money on something nobody will use.
 2. **Rollback is a pointer move, not a build.** It inserts a `rollback` deployment in `releasing`, points `environments.active_revision_id` at the chosen revision, and lets `releaser` confirm it like any other release. A revision from another environment is `not_found`.
 3. **Log tokens match `relay` byte for byte:** `v1.<base64url JSON {k,i,w,e}>.<HMAC-SHA256 over "v1.<payload>">`, signed with the token signing key, valid for 5 minutes, scoped to one build or one environment. A contract test checks the token `relay`'s own test calls `MINTED_BY_THE_API`.
-4. **Pictures are taken in a sandbox Job, never in a process holding credentials.** Loading a customer's site is running a customer's code in a browser. The Job:
-   - runs with no service-account token and all capabilities dropped;
-   - has a 30-second deadline and egress to the public internet only (no cluster addresses);
-   - gets nothing but the site URL and one pre-signed `PUT` URL that expires in two minutes.
+4. **Pictures are taken in a sandbox, never in a process holding credentials,** and from a warm browser so they are fast. Loading a customer's site is running a customer's code in a browser.
+   - One long-lived capture pod keeps headless Chromium running, so a capture does not pay for scheduling a pod and starting a browser.
+   - The pod has no service-account token, no database access and all capabilities dropped. A NetworkPolicy lets in only `lens` and lets out only the public internet (no cluster addresses).
+   - Every capture gets a fresh, isolated browser context that is closed afterwards. The pod is restarted after a fixed number of captures and whenever it misbehaves, so nothing a site leaves behind outlives it for long.
+   - `lens` sends it the site URL and one pre-signed `PUT` URL, which expires in two minutes; the pod uploads the image itself.
+   - A picture never delays a release: it is taken after the deployment is `live`, off the critical path.
 5. **What gets pictured:** production environments only, after a deployment goes `live`, at the environment's public URL. The page is loaded at 1280×800, the capture waits for the network to go quiet (at most 8 s), and the image is stored as a ~50 KB WebP resized to 640×400. Each new live deployment takes a new picture; the newest successful one is shown. Previews, sleeping and failing sites, and anything answering non-2xx keep the fallback.
 6. **The fallback is designed, not a hole:** the project's initial on a soft gradient derived from its name, the same size as a picture. While a capture is pending the card says so quietly, never with a spinner over the whole card.
 7. **The copy button is progressive.** Without the script, the address is a plain link you can select. With it, a small copy icon beside the address writes to the clipboard and changes to "Copied" for two seconds, announced to screen readers.
@@ -42,9 +44,10 @@
 - Create: `apps/web/src/backend/models/{revisions,artifacts,deployment_log_lines}.rs`
 - Modify: `apps/web/tests/entity_schema.rs`, `db/SCHEMA.md` where it has fallen behind
 
-- [ ] **Step 1: Failing drift test** for the three tables.
-- [ ] **Step 2: Write the entities**, checking every later migration that alters them.
-- [ ] **Step 3: Commit** `feat(web): add revision, artifact and build log entities`.
+- [x] **Step 1: Failing drift test** for the three tables.
+- [x] **Step 2: Write the entities**, checking every later migration that alters them.
+  - Outcome: the three tables already matched `db/SCHEMA.md` and every later migration; nothing had drifted.
+- [x] **Step 3: Commit** `feat(web): add revision, artifact and build log entities`.
 
 ### Task 2: Reading projects and deployments
 
@@ -106,18 +109,18 @@
 
 **Files:**
 - Create: `db/migration/src/m0040_site_previews.rs`. The table `site_previews (id, workspace_id, environment_id, deployment_id, status, object_key, width, height, failure_reason, requested_at, captured_at)` gets a tenant policy. `ryokai_app` gets SELECT and an INSERT for "take a new picture"; a `ryokai_lens` role gets SELECT/UPDATE and SELECT on `deployments` and `environments`.
-- Create: `workers/lens/` (claim loop with `FOR UPDATE SKIP LOCKED`, Job spec, pre-signing, completion), `workers/lens/README.md`
-- Create: `deploy/images/capture/` (pinned headless Chromium and a tiny capture script that writes WebP to the given URL), plus manifests for `lens` and its role
+- Create: `workers/lens/` (claim loop with `FOR UPDATE SKIP LOCKED`, pre-signing, the call to the capture service, completion), `workers/lens/README.md`
+- Create: `workers/capture/` (a small Rust service driving a warm headless Chromium over CDP; it takes a site URL and an upload URL, captures, encodes WebP, uploads), its pinned image, and manifests for `lens`, `capture`, their NetworkPolicies and the `ryokai_lens` role
 - Modify: `deploy/platform/30-workers.yaml`
 
 **Behavior:**
 - `lens` notices production deployments that went `live` without a preview row and queues one.
-- For each queued row it creates a Job from the sandbox spec of decision 4, and records `captured` or `failed` with a reason a person can read: "The site answered 503", "It took longer than 30 seconds to load".
+- For each queued row it sends the capture pod the site URL and an upload URL (decision 4), and records `captured` or `failed` with a reason a person can read: "The site answered 503", "It took longer than 30 seconds to load".
 - A "Take a new picture" request from the web app is an inserted row, which `lens` picks up the same way. It is rate limited to one a minute per environment.
 
 - [ ] **Step 1: Failing tests** (workers, no cluster needed):
   - the claim takes each row once across two concurrent workers;
-  - the Job spec has no service-account token, drops all capabilities, sets the deadline, and receives only the two URLs;
+  - the capture pod's spec has no service-account token and drops all capabilities, its NetworkPolicy admits only `lens`, and a capture request carries only the two URLs;
   - the pre-signed URL expires in two minutes and allows `PUT` of `image/webp` only;
   - a non-2xx or timed-out capture becomes `failed` with its reason.
 - [ ] **Step 2: Implement**, and a migration test that `ryokai_app` cannot update `site_previews`.

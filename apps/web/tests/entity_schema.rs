@@ -6,13 +6,13 @@ mod support;
 use std::collections::BTreeMap;
 
 use ryokai_web_ui::backend::models::{
-    audit_log_entries, deployments, email_verification_tokens,
+    artifacts, audit_log_entries, deployment_log_lines, deployments, email_verification_tokens,
     enums::{
         Builder, DeploymentStatus, DeploymentTrigger, EnvironmentKind, EnvironmentStatus,
-        Framework, GitProvider, MemberRole, SleepBlocker,
+        Framework, GitProvider, LogStream, MemberRole, SleepBlocker,
     },
     environments, git_sources, github_installations, members, password_reset_tokens, projects,
-    refresh_tokens, sessions, user_credentials, users, wallets, workspaces,
+    refresh_tokens, revisions, sessions, user_credentials, users, wallets, workspaces,
 };
 use sea_orm::{
     ActiveEnum, ColumnTrait, ColumnType, ConnectionTrait, DatabaseConnection, DbBackend,
@@ -105,6 +105,9 @@ async fn identity_and_tenancy_entities_match_the_migrated_schema() {
     assert_matches::<git_sources::Entity>(db).await;
     assert_matches::<environments::Entity>(db).await;
     assert_matches::<deployments::Entity>(db).await;
+    assert_matches::<revisions::Entity>(db).await;
+    assert_matches::<artifacts::Entity>(db).await;
+    assert_matches::<deployment_log_lines::Entity>(db).await;
 }
 
 /// The Rust enum's values, in declaration order, against PostgreSQL's labels in
@@ -145,4 +148,5 @@ async fn enums_match_the_migrated_schema() {
     assert_enum::<Builder>(db).await;
     assert_enum::<Framework>(db).await;
     assert_enum::<SleepBlocker>(db).await;
+    assert_enum::<LogStream>(db).await;
 }
