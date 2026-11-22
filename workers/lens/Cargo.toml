@@ -1,0 +1,40 @@
+# The site picture worker.
+#
+# Notices production deployments that have gone live, queues a picture of each, and
+# has `capture` take it: it signs a short-lived upload URL for the picture and
+# records the result. It never runs a browser and never loads a customer's site
+# itself; `capture` does, with no credentials.
+
+[package]
+name = "ryokai-lens"
+description = "Queues and records pictures of live sites"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+anyhow = "1"
+reqwest = { version = "0.12", features = ["rustls-tls", "json"], default-features = false }
+rusty-s3 = "0.12"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }
+tokio-postgres = { version = "0.7", features = ["with-uuid-1"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+
+[dev-dependencies]
+ryokai-migration = { path = "../../db/migration" }
+sea-orm-migration = { version = "2.0", default-features = false, features = ["runtime-tokio-rustls", "sqlx-postgres", "with-uuid", "with-chrono", "with-json"] }
+testcontainers = "0.27.3"
+testcontainers-modules = { version = "0.15", features = ["postgres"] }
+
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+
+[lints]
+workspace = true
