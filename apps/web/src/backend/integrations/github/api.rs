@@ -119,7 +119,12 @@ impl Github {
                 GithubError::Unavailable
             })?;
         let status = response.status();
-        if status == reqwest::StatusCode::NOT_FOUND {
+        // A read GitHub cannot resolve is 404 for a missing repository, but 422
+        // ("No commit found for SHA: ...") for a branch or commit that is not there.
+        // For a GET, both mean the thing named does not exist.
+        if status == reqwest::StatusCode::NOT_FOUND
+            || status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        {
             return Err(GithubError::NotFound);
         }
         if !status.is_success() {

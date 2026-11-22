@@ -305,7 +305,14 @@ async fn commit(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if branch == "missing" {
-        return StatusCode::NOT_FOUND.into_response();
+        // As GitHub answers it: 422, not 404.
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(
+                json!({ "message": format!("No commit found for SHA: {branch}"), "status": "422" }),
+            ),
+        )
+            .into_response();
     }
     Json(json!({
         "sha": format!("{:0>40}", branch.len()),
