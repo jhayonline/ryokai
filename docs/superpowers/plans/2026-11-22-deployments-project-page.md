@@ -18,7 +18,7 @@
 - **No placeholder data on a real project.** Panels whose data is not wired yet (sleep, domains, databases, metrics, environment variables) are not shown on a real project rather than shown with invented numbers. They return as their steps land (step 8 of the spec). The fixtures stay only where a page has no real counterpart yet.
 - Rollback and deploy need `environment.deploy`; viewing needs `environment.view`.
 - The web app never talks to Kubernetes. It writes rows; workers act on them.
-- At most one new migration (m0040, for `site_previews`), forward-only, through the typed helpers.
+- Two new migrations, forward-only, through the typed helpers: m0040 adds the index the workspace-wide deployment list needs, and m0041 adds `site_previews`.
 - Out of scope: environment controls, secrets editing, domains, databases, metrics and sleep (step 8); private-repository cloning in `forge`; preview environments in the UI.
 
 ## Decisions taken (flag in review if you disagree)
@@ -66,14 +66,15 @@
 - `deployments::log(db, workspace_id, actor, id, after_sequence) -> Vec<LogLine>`, the persisted build log already redacted by `forge`.
 - `deployments::revisions(db, workspace_id, actor, environment_id) -> Vec<RevisionRow>`, newest first, with which one is serving.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - an observer can read all of it, and another workspace's deployment or project is `NotFound`;
   - list paging walks without repeats or gaps;
   - the log returns lines in sequence order from a cursor;
   - the serving revision is marked;
   - a project with no live deployment has no public URL.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): read projects, deployments, revisions and build logs`.
+- [x] **Step 2: Implement.**
+  - Outcome: every query is an index lookup or a bounded range, except the workspace-wide deployment list, which had no index on `(workspace_id, queued_at)` and would have sorted a workspace's whole history. Migration m0040 adds it.
+- [x] **Step 3: Commit** `feat(web): read projects, deployments, revisions and build logs`.
 
 ### Task 3: Deploying and rolling back
 
@@ -108,7 +109,7 @@
 ### Task 5: Site previews (`lens`)
 
 **Files:**
-- Create: `db/migration/src/m0040_site_previews.rs`. The table `site_previews (id, workspace_id, environment_id, deployment_id, status, object_key, width, height, failure_reason, requested_at, captured_at)` gets a tenant policy. `ryokai_app` gets SELECT and an INSERT for "take a new picture"; a `ryokai_lens` role gets SELECT/UPDATE and SELECT on `deployments` and `environments`.
+- Create: `db/migration/src/m0041_site_previews.rs`. The table `site_previews (id, workspace_id, environment_id, deployment_id, status, object_key, width, height, failure_reason, requested_at, captured_at)` gets a tenant policy. `ryokai_app` gets SELECT and an INSERT for "take a new picture"; a `ryokai_lens` role gets SELECT/UPDATE and SELECT on `deployments` and `environments`.
 - Create: `workers/lens/` (claim loop with `FOR UPDATE SKIP LOCKED`, pre-signing, the call to the capture service, completion), `workers/lens/README.md`
 - Create: `workers/capture/` (a small Rust service driving a warm headless Chromium over CDP; it takes a site URL and an upload URL, captures, encodes WebP, uploads), its pinned image, and manifests for `lens`, `capture`, their NetworkPolicies and the `ryokai_lens` role
 - Modify: `deploy/platform/30-workers.yaml`

@@ -332,3 +332,79 @@ fn clean_root(input: &str) -> Result<String, Refused> {
         ))
     }
 }
+
+/// A project's page: where it comes from and what its production environment is
+/// doing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectDetail {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub repository: Option<String>,
+    pub environment_id: Uuid,
+    pub branch: String,
+    pub region: String,
+    pub status: String,
+    /// `https://<hostname>`, once the controller has given the environment one.
+    pub public_url: Option<String>,
+    /// The version of the revision meant to be serving.
+    pub active_version: Option<i32>,
+    /// When the most recent deployment went live.
+    pub published_at: Option<DateTimeWithTimeZone>,
+}
+
+/// A project by slug, with its production environment.
+///
+/// # Errors
+///
+/// Returns the database error if a query fails.
+pub async fn detail(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    slug: &str,
+) -> loco_rs::Result<Result<ProjectDetail, Refused>> {
+    let tx = scope::begin(db, Scope::workspace(workspace_id, actor)).await?;
+    let Some(role) = role_in(&tx, workspace_id, actor).await? else {
+        return Ok(Err(Refused::NotFound));
+    };
+    if let Err(forbidden) = rbac::require(role, Capability::ProjectView) {
+        return Ok(Err(Refused::Forbidden(forbidden.0)));
+    }
+    let found = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT p.id, p.name, p.slug, g.repository_full_name, e.id AS environment_id,
+                    e.branch, e.region, e.status::text AS status, e.hostname,
+                    r.version AS active_version,
+                    (SELECT max(d.finished_at) FROM deployments d
+                      WHERE d.environment_id = e.id AND d.status = 'live') AS published_at
+             FROM projects p
+             LEFT JOIN git_sources g ON g.project_id = p.id
+             JOIN environments e ON e.project_id = p.id
+                  AND e.kind = 'production' AND e.deleted_at IS NULL
+             LEFT JOIN revisions r ON r.id = e.active_revision_id
+             WHERE p.workspace_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL",
+            [workspace_id.into(), slug.into()],
+        ))
+        .await?;
+    tx.commit().await?;
+    let Some(found) = found else {
+        return Ok(Err(Refused::NotFound));
+    };
+    let hostname: String = found.try_get("", "hostname")?;
+    Ok(Ok(ProjectDetail {
+        id: found.try_get("", "id")?,
+        name: found.try_get("", "name")?,
+        slug: found.try_get("", "slug")?,
+        repository: found.try_get("", "repository_full_name")?,
+        environment_id: found.try_get("", "environment_id")?,
+        branch: found.try_get("", "branch")?,
+        region: found.try_get("", "region")?,
+        status: found.try_get("", "status")?,
+        public_url: (!hostname.is_empty()).then(|| format!("https://{hostname}")),
+        active_version: found.try_get("", "active_version")?,
+        published_at: found.try_get("", "published_at")?,
+    }))
+}
