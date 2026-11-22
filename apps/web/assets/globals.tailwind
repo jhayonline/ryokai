@@ -1232,36 +1232,75 @@
 }
 
 /* ===========================================================================
- * The console.
+ * The console: the dark room, lived in.
  *
- * A dark rail and a light workspace. The rail is chrome — where you are, which
- * workspace, the way out — and it stays out of the way by being the one dark thing
- * on the screen. Everything to the right of it is the work, on paper, because a
- * list of deployments and a table of money want light behind them.
+ * The landing page's dark room is where the machine talks; the console is where it
+ * talks to you, so it is the same room. A near-black frame holds the navigation and
+ * the top bar, and the work sits on one inset panel a shade lighter. Depth comes from
+ * that step in value and from hairlines, never from shadows under cards.
  *
- * These rules come after the originals on purpose: they repaint the console in the
- * public page's palette without every console page having to be rewritten.
+ * Every console page reads its colour from the semantic tokens (paper, ink, rule,
+ * cedi, fail, work, charge). They are redefined here, inside `.console`, which
+ * repaints every page at once; a page that needs a new colour needs a new token,
+ * not a hex value.
+ *
+ * Coffee is the one accent and keeps its meaning: the primary action, the selected
+ * item, the focus ring. Status keeps its own inks, lifted for a dark ground. Every
+ * text token is at least 4.5:1 on every surface it sits on.
  * ======================================================================== */
 
+.console,
+.console-frame {
+  --color-paper: #18181c;
+  --color-paper-sunk: #121214;
+  --color-paper-deep: #1e1e23;
+  --color-rule: #2a2a31;
+  --color-rule-soft: #212127;
+  --color-ink: #ededf0;
+  --color-ink-soft: #a6a6b0;
+  --color-ink-faint: #85858f;
+  --color-cedi: #4fc48c;
+  --color-cedi-bright: #6fd6a4;
+  --color-cedi-wash: #13261d;
+  --color-charge: #e5a652;
+  --color-charge-wash: #2a2115;
+  --color-fail: #f2766f;
+  --color-fail-wash: #2c1817;
+  --color-work: #a3b1d1;
+
+  --console-frame: #0a0a0c;
+  --console-panel: #121214;
+  --console-accent: var(--rx-coffee);
+  --console-accent-ink: var(--rx-coffee-bright);
+
+  color-scheme: dark;
+  color: var(--color-ink);
+}
+
+/* No white flash past the end of a console page when the browser overscrolls. */
+html:has(.console) {
+  background: #0a0a0c;
+}
+
 @layer components {
-  .console__side {
-    background: var(--rx-void-deep);
-    color: #fff;
-    border-bottom-color: rgba(255, 255, 255, 0.1);
-    padding: 1.1rem 0.9rem;
-    gap: 1.1rem;
+  .console {
+    background: var(--console-frame);
   }
 
-  @media (min-width: 64rem) {
-    .console__side {
-      border-right-color: rgba(255, 255, 255, 0.1);
-    }
+  /* --- the frame: navigation ---------------------------------------------- */
+
+  .console__side {
+    background: var(--console-frame);
+    border: 0;
+    padding: 1.25rem 0.75rem 1rem;
+    gap: 1.5rem;
   }
 
   .rail-brand {
     display: inline-flex;
     align-items: center;
-    padding-inline: 0.35rem;
+    gap: 0.55rem;
+    padding-inline: 0.6rem;
     font-family: var(--font-display);
     font-weight: 800;
     font-size: 1.15rem;
@@ -1275,235 +1314,347 @@
     font-weight: inherit;
   }
 
-  .console__side .side-nav__item {
-    border-radius: 0;
-    font-family: var(--font-mono);
-    font-size: 0.75rem;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--rx-on-dark-dim);
+  .side-nav {
+    gap: 0.125rem;
   }
 
-  .console__side .side-nav__item:hover {
-    background: rgba(255, 255, 255, 0.07);
-    color: #fff;
+  /* Groups are separated by space, not by labels: four words above four short lists
+   * would be chrome describing chrome. */
+  .side-nav__group + .side-nav__group {
+    margin-top: 1.1rem;
   }
 
-  .console__side .side-nav__item[aria-current="page"] {
-    background: var(--rx-coffee);
-    color: #fff;
+  .side-nav__item {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    padding: 0.5rem 0.6rem;
+    border-radius: 0.5rem;
+    font-size: 0.9375rem;
+    font-weight: 500;
+    color: var(--color-ink-soft);
+    transition:
+      background-color 140ms ease,
+      color 140ms ease;
   }
 
-  .console__side .switcher {
-    border-radius: 0;
-    border-color: rgba(255, 255, 255, 0.14);
-    color: #fff;
+  .side-nav__item svg {
+    color: var(--color-ink-faint);
+    transition: color 140ms ease;
   }
 
-  .console__side .switcher:hover {
-    background: rgba(255, 255, 255, 0.07);
-    border-color: rgba(255, 255, 255, 0.3);
+  .side-nav__item:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--color-ink);
   }
 
-  .console__side .btn {
-    border-radius: 0;
-    border-color: rgba(255, 255, 255, 0.22);
-    background: transparent;
-    color: var(--rx-on-dark-dim);
-    font-family: var(--font-mono);
-    font-size: 0.75rem;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+  .side-nav__item:hover svg {
+    color: var(--color-ink-soft);
   }
 
-  .console__side .btn:hover {
-    border-color: #fff;
-    background: rgba(255, 255, 255, 0.08);
-    color: #fff;
+  /* The current page: a lit panel with a coffee edge, so where you are reads from
+   * across the room without the whole item turning brown. */
+  .side-nav__item[aria-current="page"] {
+    background: var(--console-panel);
+    color: var(--color-ink);
+    box-shadow:
+      inset 2px 0 0 var(--console-accent-ink),
+      inset 0 0 0 1px var(--color-rule-soft);
   }
 
-  .console__side p {
-    color: var(--rx-on-dark-faint);
+  .side-nav__item[aria-current="page"] svg {
+    color: var(--console-accent-ink);
   }
 
-  /* The switcher and the sign-out control were drawn for a light sidebar and set
-   * their own ink. On the rail that put the workspace's name in near-black on
-   * near-black, which is a workspace switcher you cannot read the workspace in. */
-  .console__side .switcher__glyph {
-    background: rgba(255, 255, 255, 0.1);
-    border-radius: 0;
+  /* Something the product will have but does not yet: visible, so its shape is
+   * clear, and plainly not a link. */
+  .side-nav__item--soon,
+  .side-nav__item--soon:hover {
+    cursor: default;
+    background: none;
+    color: var(--color-ink-faint);
   }
 
-  .console__side .switcher__menu {
-    border-radius: 0;
-    border-color: rgba(255, 255, 255, 0.14);
-    background: var(--rx-void-card);
-    color: #fff;
+  .soon-tag {
+    margin-left: auto;
+    padding: 0.05rem 0.4rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 999px;
+    font-size: 0.6875rem;
+    font-weight: 500;
+    color: var(--color-ink-faint);
   }
 
-  .console__side .switcher__option {
-    border-radius: 0;
-    color: var(--rx-on-dark-dim);
+  .account {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.6rem;
+    border-top: 1px solid var(--color-rule-soft);
   }
 
-  .console__side .switcher__option:hover {
-    background: rgba(255, 255, 255, 0.08);
-    color: #fff;
+  .account__glyph {
+    display: grid;
+    width: 1.9rem;
+    height: 1.9rem;
+    flex: none;
+    place-items: center;
+    border-radius: 999px;
+    background: var(--rx-coffee-deep);
+    color: var(--rx-coffee-bright);
+    font-size: 0.8125rem;
+    font-weight: 700;
   }
 
-  .console__side button[class*="underline"] {
-    font-family: var(--font-mono);
-    font-size: 0.75rem;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--rx-on-dark-dim);
-    text-decoration-color: rgba(255, 255, 255, 0.3);
+  /* --- the frame: top bar --------------------------------------------------- */
+
+  .console__main {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    background: var(--console-frame);
+    padding: 0 0.75rem 0.75rem;
   }
 
-  .console__side button[class*="underline"]:hover {
-    color: #fff;
+  @media (max-width: 63.99rem) {
+    .console__main {
+      padding-inline: 0;
+    }
   }
 
-  /* --- the bar ------------------------------------------------------------ */
+  .console__top {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 3.75rem;
+    padding-inline: 0.5rem;
+  }
+
+  .crumbs {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.9375rem;
+    color: var(--color-ink-soft);
+  }
+
+  .crumbs__sep {
+    color: var(--color-rule);
+    font-size: 1.1rem;
+  }
+
+  .crumbs [aria-current="page"] {
+    color: var(--color-ink);
+  }
+
+  /* --- the panel: where the work is ---------------------------------------- */
+
+  .console__panel {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    border: 1px solid var(--color-rule-soft);
+    border-radius: 1rem;
+    background: var(--console-panel);
+  }
+
+  @media (max-width: 63.99rem) {
+    .console__panel {
+      border-radius: 0;
+      border-inline: 0;
+    }
+  }
 
   .console__bar {
-    background: color-mix(in oklab, var(--rx-paper) 86%, transparent);
-    border-bottom-color: rgba(17, 17, 19, 0.11);
-    padding-block: 1.1rem;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    padding: 1.75rem 2rem 1.25rem;
+    border-bottom: 0;
+    border-radius: 1rem 1rem 0 0;
+    background: color-mix(in oklab, var(--console-panel) 92%, transparent);
+    backdrop-filter: blur(10px);
   }
 
   .console__bar h1 {
     font-family: var(--font-display);
-    font-weight: 800;
-    font-size: 1.3rem;
-    letter-spacing: -0.015em;
-    text-transform: uppercase;
+    font-weight: 700;
+    font-size: 1.5rem;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    text-transform: none;
+    color: var(--color-ink);
   }
 
   .console__bar h1 + span,
   .console__bar .meta {
-    font-family: var(--font-mono);
-    font-size: 0.6875rem;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+    font-size: 0.9375rem;
+    color: var(--color-ink-faint);
   }
 
-  .console__main {
-    background: var(--rx-paper);
+  .console__body {
+    padding: 0.5rem 2rem 4rem;
   }
 
-  /* --- controls and surfaces ---------------------------------------------- */
+  /* --- controls ---------------------------------------------------------------- */
 
-  .console__main .btn,
-  .rx-auth .btn {
-    border-radius: 0;
-    font-family: var(--font-mono);
-    font-size: 0.75rem;
-    font-weight: 500;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+  .console .btn {
+    height: 2.5rem;
+    border-radius: 0.55rem;
+    font-family: var(--font-sans);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    text-transform: none;
   }
 
-  .console__main .btn--solid {
-    background: var(--rx-coffee);
-    border-color: var(--rx-coffee);
+  .console .btn--solid {
+    background: var(--console-accent);
+    border: 1px solid color-mix(in oklab, var(--rx-coffee-lift) 55%, var(--console-accent));
     color: #fff;
   }
 
-  .console__main .btn--solid:hover {
+  .console .btn--solid:hover {
     background: var(--rx-coffee-deep);
-    border-color: var(--rx-coffee-deep);
+    border-color: var(--rx-coffee);
   }
 
-  .console__main .btn--ghost {
+  .console .btn--ghost {
     background: transparent;
-    border-color: rgba(17, 17, 19, 0.2);
+    border: 1px solid var(--color-rule);
+    color: var(--color-ink);
   }
 
-  .console__main .btn--ghost:hover {
-    border-color: var(--rx-on-light);
+  .console .btn--ghost:hover {
+    border-color: var(--color-ink-faint);
+    background: rgba(255, 255, 255, 0.03);
   }
 
-  .console__main .plate,
-  .console__main .row-list {
-    border-radius: 0;
-    border-color: rgba(17, 17, 19, 0.11);
-    background: #fff;
+  .console .control {
+    border-color: var(--color-rule);
+    background: var(--console-frame);
+    color: var(--color-ink);
   }
 
-  .console__main .row-list > * + * {
-    border-top-color: rgba(17, 17, 19, 0.09);
+  .console .control:hover {
+    border-color: #3a3a42;
   }
 
-  .console__main .eyebrow {
-    font-family: var(--font-mono);
-    font-size: 0.6875rem;
-    font-weight: 500;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--rx-coffee);
+  .console .control:focus {
+    border-color: var(--console-accent-ink);
+    outline: none;
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--rx-coffee) 45%, transparent);
   }
 
-  .console__main :focus-visible,
-  .console__side :focus-visible {
-    outline-color: var(--rx-coffee);
+  .console :focus-visible {
+    outline: 2px solid var(--console-accent-ink);
+    outline-offset: 2px;
   }
 
-  .console__side :focus-visible {
-    outline-color: var(--rx-coffee-lift);
+  .console ::selection {
+    background: var(--rx-coffee-deep);
+    color: #fff;
   }
 
-  /* An empty screen is an invitation to act, so it gets the display face and the
-   * one thing to do, and nothing else. */
+  /* --- surfaces ------------------------------------------------------------- */
+
+  .console .plate,
+  .console .row-list {
+    border: 1px solid var(--color-rule);
+    border-radius: 0.75rem;
+    background: var(--color-paper);
+  }
+
+  .console .row-list > * + * {
+    border-top-color: var(--color-rule-soft);
+  }
+
+  .console .row {
+    background: var(--color-paper);
+  }
+
+  .console .row:hover {
+    background: var(--color-paper-deep);
+  }
+
+  .console .eyebrow {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--console-accent-ink);
+  }
+
+  /* --- the workspace switcher ------------------------------------------------ */
+
+  .switcher {
+    gap: 0.6rem;
+    padding: 0.35rem 0.6rem 0.35rem 0.35rem;
+    border: 1px solid transparent;
+    border-radius: 0.6rem;
+    color: var(--color-ink);
+  }
+
+  .switcher:not(.switcher--static):hover {
+    background: rgba(255, 255, 255, 0.05);
+    border-color: var(--color-rule-soft);
+  }
+
+  .switcher__glyph {
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: 0.45rem;
+    background: var(--rx-coffee);
+    color: #fff;
+  }
+
+  .switcher__menu {
+    min-width: 17rem;
+    right: auto;
+    border-color: var(--color-rule);
+    border-radius: 0.75rem;
+    background: var(--color-paper);
+    box-shadow: 0 18px 40px -16px rgb(0 0 0 / 0.7);
+  }
+
+  .switcher__option {
+    border-radius: 0.45rem;
+    color: var(--color-ink-soft);
+  }
+
+  .switcher__option:hover,
+  .switcher__option[aria-current="page"] {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--color-ink);
+  }
+
+  /* An empty screen is an invitation to act. */
   .console-empty {
     max-width: 34rem;
     margin: clamp(2rem, 6vh, 4rem) auto 0;
     padding: clamp(2rem, 5vw, 3rem);
-    border: 1px solid rgba(17, 17, 19, 0.11);
-    background: #fff;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.75rem;
+    background: var(--color-paper);
     text-align: center;
   }
 
   .console-empty h2 {
-    font-family: var(--font-display);
-    font-weight: 800;
-    font-size: clamp(1.4rem, 3vw, 2rem);
-    line-height: 1.02;
-    letter-spacing: -0.02em;
-    text-transform: uppercase;
     margin: 0;
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 1.5rem;
+    letter-spacing: -0.02em;
   }
 
   .console-empty p {
-    margin: 1rem auto 0;
+    margin: 0.75rem auto 0;
     max-width: 44ch;
-    font-size: 1rem;
-    line-height: 1.6;
-    color: var(--rx-on-light-dim);
+    color: var(--color-ink-soft);
   }
 
   .console-empty .btn {
-    margin-top: 1.75rem;
+    margin-top: 1.5rem;
   }
-}
-
-/*
- * Outside every cascade layer on purpose.
- *
- * The switcher and the sign-out control set their own ink with utilities, and
- * utilities outrank components in Tailwind's layer order — so a rule in @layer
- * components could not reach them. On the dark rail that left the workspace's name
- * in near-black on near-black, which is a workspace switcher you cannot read the
- * workspace in.
- */
-.console__side .text-ink,
-.console__side .switcher__glyph {
-  color: #fff;
-}
-
-.console__side .text-ink-faint,
-.console__side .text-ink-soft {
-  color: var(--rx-on-dark-dim);
 }
 /*
  * Ryokai, public face.

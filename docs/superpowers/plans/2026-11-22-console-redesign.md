@@ -81,11 +81,12 @@
 
 **Files:** `apps/web/assets/globals.tailwind`, `apps/web/src/ui/console/shell.rs`, `apps/web/src/ui/auth/pages.rs`, `DESIGN.md`
 
-- [ ] **Step 1:** Dark values for every console token inside `.console` (and the auth pages), checked for 4.5:1 contrast. Coffee focus rings. The halftone as a utility.
-- [ ] **Step 2:** The new shell: sidebar groups and icons, *Soon* items, the top bar with the workspace switcher, breadcrumb and New project, and the inset content panel.
-- [ ] **Step 3:** Walk every console page by eye for anything that hard-codes a light colour; fix them in place.
-- [ ] **Step 4:** `DESIGN.md` gains a "Console" section: the room, the tokens and the kit.
-- [ ] **Step 5: Commit** `feat(web): move the console into the dark room`.
+- [x] **Step 1:** Dark values for every console token inside `.console` (and the auth pages), checked for 4.5:1 contrast. Coffee focus rings. The halftone as a utility.
+- [x] **Step 2:** The new shell: sidebar groups and icons, *Soon* items, the top bar with the workspace switcher, breadcrumb and New project, and the inset content panel.
+- [x] **Step 3:** Walk every console page by eye for anything that hard-codes a light colour; fix them in place.
+- [x] **Step 4:** `DESIGN.md` gains a "Console" section: the room, the tokens and the kit.
+  - Outcome: the account pages keep their two panes (a dark brand pane beside the form), which already avoids a white flash, so they were left as they are. The breadcrumb shows the workspace and the section; deeper levels stay in each page's own back link.
+- [x] **Step 5: Commit** `feat(web): move the console into the dark room`.
 
 ### Task 2: The kit
 

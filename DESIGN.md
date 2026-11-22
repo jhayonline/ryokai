@@ -74,6 +74,45 @@ and an instrument panel want different things from colour.
 - Reduced motion stops the globe's drift, the marquee and the stroke animation; the
   word-by-word reveal resolves to fully lit.
 
+## The console
+
+**Name:** The dark room, lived in.
+
+The console is where the machine talks to you, so it is the landing page's dark room:
+a near-black frame (`#0a0a0c`) holds the navigation and the top bar, and the work
+sits on one inset panel (`#121214`) with a hairline edge and a 1rem radius. Depth is
+that one step in value plus hairlines; cards do not float on shadows.
+
+Every console page reads colour from the semantic tokens (`paper`, `ink`, `rule`,
+`cedi`, `fail`, `work`, `charge`), redefined inside `.console` in
+`assets/globals.tailwind`. A page needing a new colour needs a new token, never a hex
+value in a component.
+
+| Token | Dark value | Role |
+| --- | --- | --- |
+| frame | `#0a0a0c` | Sidebar and top bar |
+| panel | `#121214` | Where the work is |
+| `paper` | `#18181c` | Rows, plates, cards on the panel |
+| `paper-deep` | `#1e1e23` | Hover, wells |
+| `rule` / `rule-soft` | `#2a2a31` / `#212127` | Hairlines |
+| `ink` / `ink-soft` / `ink-faint` | `#ededf0` / `#a6a6b0` / `#85858f` | Text; the faintest is 4.5:1 on every surface |
+| `cedi` | `#4fc48c` | Live, running |
+| `fail` | `#f2766f` | Failed |
+| `work` | `#a3b1d1` | In progress |
+| `charge` | `#e5a652` | Charged while asleep |
+
+Coffee stays the one accent: the primary button (`--rx-coffee` fill), the current
+navigation item's edge and icon and every focus ring (`--rx-coffee-bright`).
+
+Rules the console keeps:
+
+- Sentence case everywhere. No tracked-out capitals for navigation, buttons or titles.
+- JetBrains Mono only for what the machine knows: commits, branches, addresses,
+  variable names. Never for labels.
+- Things the product will have but does not yet (Domains, Databases) appear in the
+  navigation with a quiet *Soon* tag and are not links.
+- No invented numbers, no plan limits, no upgrade banners until billing exists.
+
 ## Runtime mapping
 
 `apps/web/src/ui/landing/mod.rs` composes the public surface from Rust Leptos
