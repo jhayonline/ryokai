@@ -1,0 +1,37 @@
+# The site picture service.
+#
+# Keeps one headless Chromium warm and, for each request, opens a fresh isolated
+# browser context, loads one public site, asks the browser for a small WebP of the
+# first screen, and uploads it to a pre-signed URL. It holds no credentials of any
+# kind: no database, no cluster token, no storage key. Everything it is given is in
+# the request.
+
+[package]
+name = "ryokai-capture"
+description = "Takes a picture of a live site's first screen in a warm, credential-less browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+base64 = "0.22"
+chromiumoxide = { version = "0.9", default-features = false }
+futures = "0.3"
+reqwest = { version = "0.12", features = ["rustls-tls"], default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "net", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+reqwest = { version = "0.12", features = ["rustls-tls", "json"], default-features = false }
