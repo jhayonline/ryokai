@@ -270,6 +270,7 @@ fn VariablesSection(
                                 can_write
                                 set=replace
                                 remove
+                                last
                             />
                         }).collect_view()}
                     </ul>
@@ -310,7 +311,24 @@ fn VariableRow(
     can_write: bool,
     set: ServerAction<SetVariable>,
     remove: ServerAction<RemoveVariable>,
+    last: RwSignal<Option<Change>>,
 ) -> impl IntoView {
+    // After a successful replace, the panel closes and its box empties, so a saved
+    // value does not look like one still waiting to be saved.
+    let replace_panel = NodeRef::<leptos::html::Details>::new();
+    let replace_form = NodeRef::<leptos::html::Form>::new();
+    Effect::new(move |_| {
+        let saved = last.get() == Some(Change::Replace)
+            && matches!(set.value().get(), Some(Ok(ref state)) if state.notice.is_some());
+        if saved {
+            if let Some(form) = replace_form.get() {
+                form.reset();
+            }
+            if let Some(panel) = replace_panel.get() {
+                panel.set_open(false);
+            }
+        }
+    });
     let shown = RwSignal::new(None::<String>);
     let failed = RwSignal::new(false);
     let reveal = {
@@ -354,9 +372,9 @@ fn VariableRow(
                     let replace_label = format!("New value for {name}");
                     let remove_prompt = format!("Remove {name}?");
                     view! {
-                        <details class="text-sm">
+                        <details class="text-sm" node_ref=replace_panel>
                             <summary class="cursor-pointer underline decoration-rule hover:decoration-ink">"Replace"</summary>
-                            <ActionForm action=set attr:class="mt-2 flex flex-wrap items-start gap-2">
+                            <ActionForm action=set node_ref=replace_form attr:class="mt-2 flex flex-wrap items-start gap-2">
                                 <input type="hidden" name="workspace" value=replace_ws/>
                                 <input type="hidden" name="environment_id" value=replace_env/>
                                 <input type="hidden" name="name" value=replace_name/>
