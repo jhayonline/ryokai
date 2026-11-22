@@ -1,7 +1,9 @@
 pub mod actions;
 mod audit;
+mod copy_button;
 mod deployments;
 mod github;
+mod preview;
 mod project;
 mod projects;
 mod shell;

@@ -27,6 +27,8 @@ pub struct ProjectSummary {
     pub name: String,
     pub slug: String,
     pub created_at: DateTimeWithTimeZone,
+    /// The newest captured picture of its production environment, if any.
+    pub preview_id: Option<Uuid>,
 }
 
 /// The workspace's live projects, by name. Soft-deleted projects are left out.
@@ -50,9 +52,17 @@ pub async fn list(
         .conn()
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "SELECT id, name, slug, created_at FROM projects
-             WHERE workspace_id = $1 AND deleted_at IS NULL
-             ORDER BY lower(name), slug",
+            "SELECT p.id, p.name, p.slug, p.created_at, picture.id AS preview_id
+             FROM projects p
+             LEFT JOIN LATERAL (
+                 SELECT sp.id FROM environments e
+                 JOIN site_previews sp ON sp.environment_id = e.id AND sp.status = 'captured'
+                 WHERE e.project_id = p.id AND e.kind = 'production' AND e.deleted_at IS NULL
+                 ORDER BY sp.captured_at DESC
+                 LIMIT 1
+             ) picture ON true
+             WHERE p.workspace_id = $1 AND p.deleted_at IS NULL
+             ORDER BY lower(p.name), p.slug",
             [workspace_id.into()],
         ))
         .await?;
@@ -65,6 +75,7 @@ pub async fn list(
                 name: row.try_get("", "name")?,
                 slug: row.try_get("", "slug")?,
                 created_at: row.try_get("", "created_at")?,
+                preview_id: row.try_get("", "preview_id")?,
             })
         })
         .collect::<loco_rs::Result<_>>()?;

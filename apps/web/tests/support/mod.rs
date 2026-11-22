@@ -276,6 +276,11 @@ impl TestApp {
             .insert(std::sync::Arc::new(Github::new(Some(config))));
     }
 
+    /// Points the running application at object storage, such as a fake one.
+    pub fn use_storage(&self, storage: ryokai_web_ui::backend::integrations::storage::Storage) {
+        self.app.shared_store.insert(std::sync::Arc::new(storage));
+    }
+
     /// Posts raw bytes with the given headers, as a webhook sender does.
     pub async fn post_raw(
         &self,

@@ -16,9 +16,10 @@ use super::{error::Result, workspaces::resolve};
 use crate::backend::{
     auth::extract::{CurrentUser, request_context},
     flows,
+    integrations::storage::Storage,
     services::{
         deployments::{self, DeploymentRow},
-        projects,
+        previews, projects,
     },
 };
 
@@ -42,6 +43,7 @@ pub fn routes() -> Routes {
             "/api/workspaces/{slug}/environments/{environment}/rollback",
             post(roll_back),
         )
+        .add("/{slug}/projects/{project}/preview.webp", get(preview))
 }
 
 #[derive(Deserialize)]
@@ -236,4 +238,61 @@ async fn roll_back(
         })),
     )
         .into_response())
+}
+
+/// The project's newest site picture, for members of its workspace.
+///
+/// Anyone else, signed in or not, gets the same plain 404 as for a picture that does
+/// not exist, so the address cannot be used to learn which projects exist. The page
+/// links it with `?v=<picture id>`, so each picture is cached for a year and a new one
+/// always has a new address.
+async fn preview(
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    Path((slug, project)): Path<(String, String)>,
+) -> Response {
+    let not_found = || StatusCode::NOT_FOUND.into_response();
+    let Ok(Some(user)) = CurrentUser::resolve(&ctx, &headers).await else {
+        return not_found();
+    };
+    let Some(storage) = Storage::from_context(&ctx) else {
+        return not_found();
+    };
+    let Ok(Some(access)) =
+        crate::backend::services::workspaces::access(&ctx.db, user.user_id, &slug).await
+    else {
+        return not_found();
+    };
+    let Ok(Ok(found)) =
+        projects::detail(&ctx.db, access.workspace.id, user.user_id, &project).await
+    else {
+        return not_found();
+    };
+    let Ok(Ok(state)) = previews::state(
+        &ctx.db,
+        access.workspace.id,
+        user.user_id,
+        found.environment_id,
+    )
+    .await
+    else {
+        return not_found();
+    };
+    let Some(latest) = state.latest else {
+        return not_found();
+    };
+    let Some(bytes) = storage.get(&latest.object_key).await else {
+        return not_found();
+    };
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "image/webp"),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable",
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
 }

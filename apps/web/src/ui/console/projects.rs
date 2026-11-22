@@ -5,6 +5,7 @@ use super::actions::{
     ConnectRepository, GithubState, ProjectLine, RepositoryLine, home_path, load_new_project,
     load_projects,
 };
+use super::preview::Fallback;
 use super::shell::{ConsolePage, ConsoleSection, ConsoleShell, workspace_slug};
 
 /// `/dashboard` is not a page of its own: it sends the viewer to their first
@@ -110,16 +111,21 @@ fn SearchGlyph() -> impl IntoView {
 #[component]
 fn ProjectRow(workspace: String, project: ProjectLine) -> impl IntoView {
     let href = format!("/{workspace}/projects/{}", project.slug);
-    let glyph = project
-        .name
-        .chars()
-        .next()
-        .map(|first| first.to_uppercase().collect::<String>())
-        .unwrap_or_default();
+    let thumbnail = match project.picture {
+        Some(src) => view! {
+            <img src=src alt="" width="96" height="60" loading="lazy" decoding="async" class="h-full w-full object-cover object-top"/>
+        }.into_any(),
+        None => view! { <Fallback name=project.name.clone() small=true/> }.into_any(),
+    };
 
     view! {
         <a href=href class="row">
-            <span class="row__glyph" aria-hidden="true">{glyph}</span>
+            <span
+                aria-hidden="true"
+                class="block h-[3.75rem] w-24 shrink-0 overflow-hidden rounded-md border border-rule bg-paper-sunk"
+            >
+                {thumbnail}
+            </span>
             <span class="min-w-0 flex-1">
                 <span class="block truncate text-[0.9375rem] font-semibold text-ink">{project.name}</span>
                 <span class="mt-0.5 block truncate font-mono text-[0.8125rem] text-ink-soft">

@@ -19,6 +19,7 @@ use super::{
     integrations::{
         github::{Github, GithubConfig},
         rate_limit::RateLimiter,
+        storage::Storage,
     },
     leptos_host,
 };
@@ -75,6 +76,9 @@ impl Hooks for RyokaiApp {
         // that need GitHub say it is not set up.
         ctx.shared_store
             .insert(Arc::new(Github::new(GithubConfig::from_env())));
+        if let Some(storage) = Storage::from_env() {
+            ctx.shared_store.insert(Arc::new(storage));
+        }
         Ok(ctx)
     }
 

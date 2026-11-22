@@ -150,14 +150,15 @@ Below the header: **Revisions** (with Roll back), **Recent builds** (linking to 
 
 The **project list** rows gain a small version of the picture.
 
-- [ ] **Step 1: Tests:**
+- [x] **Step 1: Tests:**
   - the real project page shows the repository, branch and status, and no fixture names ("Storefront", "northstar");
   - the copy button's markup carries the URL, and the plain link is still there without the script;
   - the preview route returns the image for a member and 404 for anyone else;
   - a project with no picture renders the fallback;
   - Deploy and Roll back appear only for `environment.deploy`.
-- [ ] **Step 2: Implement**, and check the page at phone width and in both colour schemes.
-- [ ] **Step 3: Commit** `feat(web): show the real project page with a site preview`.
+- [x] **Step 2: Implement.** Checking it by eye at phone width and in both colour schemes is part of the acceptance gate's manual smoke.
+  - Outcome: the picture route (`/{workspace}/projects/{project}/preview.webp`) is linked as `?v=<picture id>` and served as immutable for a year, so a picture loads from cache after the first visit and a new picture always has a new address. The project list gets each project's latest picture in its one query, through a lateral join on the `site_previews` index. The placeholder panels were deleted rather than hidden; they return as real panels with step 8.
+- [x] **Step 3: Commit** `feat(web): show the real project page with a site preview`.
 
 ### Task 7: The deployment pages
 

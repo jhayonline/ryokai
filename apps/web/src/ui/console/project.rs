@@ -1,349 +1,550 @@
 use leptos::prelude::*;
+use leptos_router::hooks::use_params_map;
 
+use super::actions::{
+    BuildLine, DeployEnvironment, Picture, ProjectPage, RetakePicture, RevisionLine, RollBackTo,
+    load_project, watch_logs,
+};
+use super::copy_button::CopyButton;
+use super::preview::Fallback;
 use super::shell::{ConsolePage, ConsoleSection, ConsoleShell, Status};
+use crate::ui::auth::actions::FormState;
+
+/// What a form's last submission said, as one line of text.
+fn outcome(result: Option<Result<FormState, ServerFnError>>) -> Option<(bool, String)> {
+    match result? {
+        Ok(state) => state
+            .problem("")
+            .map(|problem| (false, problem))
+            .or_else(|| state.notice.map(|notice| (true, notice))),
+        Err(_) => Some((
+            false,
+            "Something went wrong on our side. Try again in a moment.".to_owned(),
+        )),
+    }
+}
 
 #[component]
 pub fn ProjectDetailPage() -> impl IntoView {
+    let params = use_params_map();
+    let workspace = Signal::derive(move || params.read().get("workspace").unwrap_or_default());
+    let project = Signal::derive(move || params.read().get("project").unwrap_or_default());
+    let deploy = ServerAction::<DeployEnvironment>::new();
+    let roll_back = ServerAction::<RollBackTo>::new();
+    let retake = ServerAction::<RetakePicture>::new();
+    let page = Resource::new_blocking(
+        move || {
+            (
+                workspace.get(),
+                project.get(),
+                deploy.version().get(),
+                roll_back.version().get(),
+                retake.version().get(),
+            )
+        },
+        |(workspace, project, ..)| load_project(workspace, project),
+    );
+    let said = Signal::derive(move || {
+        outcome(deploy.value().get())
+            .or_else(|| outcome(roll_back.value().get()))
+            .or_else(|| outcome(retake.value().get()))
+    });
+
     view! {
         <ConsoleShell active=ConsoleSection::Projects>
-            <ConsolePage
-                title="Storefront"
-                back_href="/northstar"
-                back_label="Projects"
-                meta="northstar/storefront · main"
-                actions=Box::new(|| view! {
-                    <button type="button" class="btn btn--solid">"Deploy"</button>
-                }.into_any())
-            >
-                <div class="plate bg-paper">
-                    <div class="p-6">
-                        <div class="flex flex-wrap items-baseline justify-between gap-4">
-                            <Status status="live"/>
-                            <span class="text-sm text-ink-faint">"revision 18 · accra-1"</span>
-                        </div>
-                        <p class="rule-faint mt-4 break-all pt-4 text-base">
-                            <a
-                                href="https://storefront.ryokai.app"
-                                class="underline decoration-rule hover:decoration-cedi"
-                            >
-                                "https://storefront.ryokai.app"
-                            </a>
-                        </p>
-                    </div>
-                </div>
-
-                <section class="mt-10">
-                    <div class="flex flex-wrap items-baseline justify-between gap-4">
-                        <h2 class="text-2xl">"Sleep"</h2>
-                        <span class="text-sm text-ink-faint">"measured, not estimated"</span>
-                    </div>
-                    <div class="mt-4">
-                        <SleepPanel/>
-                    </div>
-                </section>
-
-                <section class="mt-10">
-                    <DomainPanel/>
-                </section>
-
-                <section class="mt-10">
-                    <DatastorePanel/>
-                </section>
-
-                <section class="mt-10">
-                    <h2 class="text-2xl">"How it is doing"</h2>
-                    <Metrics/>
-                </section>
-
-                <section class="mt-10">
-                    <div class="flex flex-wrap items-baseline justify-between gap-4">
-                        <h2 class="text-2xl">"Revisions"</h2>
-                        <a
-                            href="/northstar/deployments"
-                            class="text-sm text-ink-soft underline decoration-rule hover:text-ink"
-                        >
-                            "All deployments"
-                        </a>
-                    </div>
-                    <RevisionList/>
-                </section>
-
-                <section class="mt-10">
-                    <h2 class="text-2xl">"Recent builds"</h2>
-                    <ul class="mt-4 divide-y divide-rule border-t border-rule">
-                        <li class="py-3">
-                            <a
-                                href="/northstar/deployments/dep_01JQ8DY4F98NR"
-                                class="flex flex-wrap items-baseline gap-x-5 gap-y-1 hover:text-cedi"
-                            >
-                                <Status status="live" framework="nextjs"/>
-                                <span class="text-sm text-ink-faint">"push · 4b1df28"</span>
-                            </a>
-                        </li>
-                        <li class="py-3">
-                            <a
-                                href="/northstar/deployments/dep_01JQ7TXW5HZD2"
-                                class="flex flex-wrap items-baseline gap-x-5 gap-y-1 hover:text-cedi"
-                            >
-                                <Status status="live" framework="nextjs"/>
-                                <span class="text-sm text-ink-faint">"push · d04ebc1"</span>
-                            </a>
-                        </li>
-                    </ul>
-                </section>
-
-                <section class="mt-10">
-                    <h2 class="text-2xl">"Logs"</h2>
-                    <p class="mt-2 max-w-[62ch] text-base leading-relaxed text-ink-soft">
-                        "A live tail of every pod serving the current revision."
-                    </p>
-                    <div class="mt-4">
-                        <div class="flex flex-wrap items-center gap-4">
-                            <button
-                                type="button"
-                                class="border border-ink px-4 py-2 text-base transition-colors hover:bg-ink hover:text-paper"
-                            >
-                                "Start watching"
-                            </button>
-                        </div>
-                    </div>
-                </section>
-
-                <section class="mt-10">
-                    <h2 class="text-2xl">"Environment variables"</h2>
-                    <Secrets/>
-                </section>
-            </ConsolePage>
+            <Suspense>
+                {move || Suspend::new(async move {
+                    let workspace = workspace.get_untracked();
+                    match page.await.ok().flatten() {
+                        None => view! {
+                            <ConsolePage title="Project" back_href=format!("/{workspace}") back_label="Projects">
+                                <p class="text-base text-ink-soft">"This project is not available."</p>
+                            </ConsolePage>
+                        }.into_any(),
+                        Some(project) => view! {
+                            <ProjectView workspace project deploy roll_back retake said/>
+                        }.into_any(),
+                    }
+                })}
+            </Suspense>
         </ConsoleShell>
     }
 }
 
 #[component]
-fn SleepPanel() -> impl IntoView {
+fn ProjectView(
+    workspace: String,
+    project: ProjectPage,
+    deploy: ServerAction<DeployEnvironment>,
+    roll_back: ServerAction<RollBackTo>,
+    retake: ServerAction<RetakePicture>,
+    said: Signal<Option<(bool, String)>>,
+) -> impl IntoView {
+    let meta = project
+        .repository
+        .as_ref()
+        .map(|repository| format!("{repository} · {}", project.branch));
+    let environment_id = project.environment_id.clone();
+    let revisions = project.revisions.clone();
+    let builds = project.builds.clone();
+    let can_deploy = project.can_deploy;
+
+    view! {
+        <ConsolePage
+            title=project.name.clone()
+            back_href=format!("/{workspace}")
+            back_label="Projects"
+            meta=meta.unwrap_or_default()
+        >
+            <ProjectHeader workspace=workspace.clone() project deploy retake/>
+
+            {move || said.get().map(|(fine, text)| view! {
+                <p
+                    class=if fine { "mt-4 text-base text-ink-soft" } else { "mt-4 text-base text-fail" }
+                    role=if fine { "status" } else { "alert" }
+                >
+                    {text}
+                </p>
+            })}
+
+            <section class="mt-10">
+                <div class="flex flex-wrap items-baseline justify-between gap-4">
+                    <h2 class="text-2xl">"Revisions"</h2>
+                    <a
+                        href=format!("/{workspace}/deployments")
+                        class="text-sm text-ink-soft underline decoration-rule hover:text-ink"
+                    >
+                        "All deployments"
+                    </a>
+                </div>
+                <Revisions
+                    workspace=workspace.clone()
+                    environment_id=environment_id.clone()
+                    revisions
+                    can_deploy
+                    roll_back
+                />
+            </section>
+
+            <section class="mt-10">
+                <h2 class="text-2xl">"Recent builds"</h2>
+                <RecentBuilds workspace=workspace.clone() builds/>
+            </section>
+
+            <section class="mt-10">
+                <h2 class="text-2xl">"Logs"</h2>
+                <p class="mt-2 max-w-[62ch] text-base leading-relaxed text-ink-soft">
+                    "A live tail of every instance serving the current revision."
+                </p>
+                <LiveLogs workspace environment_id/>
+            </section>
+        </ConsolePage>
+    }
+}
+
+/// The card at the top: a picture of the site, what it is and where it lives, and
+/// the actions people reach for most.
+#[component]
+fn ProjectHeader(
+    workspace: String,
+    project: ProjectPage,
+    deploy: ServerAction<DeployEnvironment>,
+    retake: ServerAction<RetakePicture>,
+) -> impl IntoView {
+    let ProjectPage {
+        name,
+        repository,
+        branch,
+        region,
+        environment_id,
+        status,
+        url,
+        active_version,
+        published,
+        picture,
+        can_deploy,
+        ..
+    } = project;
+    let picture_note = match &picture {
+        Picture::Pending => Some("Taking a picture of the site…".to_owned()),
+        Picture::Captured {
+            newer_on_its_way: true,
+            ..
+        } => Some("Taking a fresh picture…".to_owned()),
+        Picture::Failed { reason } => Some(format!("No picture yet. {reason}.")),
+        _ => None,
+    };
+    let has_url = url.is_some();
+    let retake_env = environment_id.clone();
+    let retake_ws = workspace.clone();
+    let settings_href = format!("/{workspace}/settings");
+
     view! {
         <div class="plate bg-paper">
-            <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-rule px-6 py-4">
-                <span class="inline-flex items-baseline gap-2">
-                    <span class="inline-block h-2 w-2 translate-y-[-1px] rounded-full bg-charge" aria-hidden="true"></span>
-                    <span class="text-[0.9375rem] font-semibold">"sleeping after 10 minutes idle"</span>
-                </span>
-                <span class="text-sm text-ink-faint">"nano · nextjs"</span>
-            </div>
-            <dl class="grid grid-cols-1 gap-px bg-rule sm:grid-cols-3">
-                <SleepFigure label="Recent wakes" value="18" note="request wakes measured"/>
-                <SleepFigure label="Median wake" value="412 ms" note="this environment"/>
-                <SleepFigure label="95th percentile" value="690 ms" note="this environment"/>
-            </dl>
-            <div class="border-t border-rule px-6 py-5">
-                <div class="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
-                    <div>
-                        <p class="text-[0.9375rem] font-semibold">"Keep this service awake"</p>
-                        <p class="mt-1 max-w-[58ch] text-sm leading-relaxed text-ink-soft">
-                            "Reserve one nano replica so the first request never waits for a wake."
-                        </p>
+            <div class="flex flex-col gap-6 p-5 md:flex-row md:p-6">
+                <div class="w-full shrink-0 md:w-[22rem]">
+                    <SitePicture name=name.clone() url=url.clone() picture/>
+                    {picture_note.map(|note| view! {
+                        <p class="mt-2 text-[0.8125rem] text-ink-faint" role="status">{note}</p>
+                    })}
+                    {(can_deploy && has_url).then(|| view! {
+                        <ActionForm action=retake attr:class="mt-1">
+                            <input type="hidden" name="workspace" value=retake_ws/>
+                            <input type="hidden" name="environment_id" value=retake_env/>
+                            <button type="submit" class="text-[0.8125rem] text-ink-faint underline decoration-rule hover:text-ink">
+                                "Take a new picture"
+                            </button>
+                        </ActionForm>
+                    })}
+                </div>
+
+                <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+                        <h2 class="truncate text-2xl font-semibold">{name}</h2>
+                        <Status status/>
                     </div>
-                    <div class="text-right">
-                        <p class="font-mono text-xl tabular-nums">"₵5.00"</p>
-                        <p class="mt-0.5 text-[0.8125rem] text-ink-faint">"per month, always"</p>
+
+                    {match url.clone() {
+                        Some(address) => view! {
+                            <div class="mt-3 flex min-w-0 items-center gap-2">
+                                <a
+                                    href=address.clone()
+                                    target="_blank"
+                                    rel="noopener"
+                                    class="truncate font-mono text-[0.9375rem] text-cedi underline decoration-cedi/30 hover:decoration-cedi"
+                                >
+                                    {address.trim_start_matches("https://").to_owned()}
+                                </a>
+                                <CopyButton text=address.clone() label="Copy the address"/>
+                            </div>
+                        }.into_any(),
+                        None => view! {
+                            <p class="mt-3 text-[0.9375rem] text-ink-faint">
+                                "No address yet. It appears once the first deploy goes live."
+                            </p>
+                        }.into_any(),
+                    }}
+
+                    <dl class="mt-4 space-y-1.5 text-[0.9375rem] text-ink-soft">
+                        <div>
+                            <dt class="sr-only">"Source"</dt>
+                            <dd>
+                                {match repository {
+                                    Some(repository) => view! {
+                                        "Deploys from "<b class="font-semibold text-ink">"GitHub"</b>
+                                        " · "
+                                        <a
+                                            href=format!("https://github.com/{repository}")
+                                            target="_blank"
+                                            rel="noopener"
+                                            class="font-mono text-[0.875rem] underline decoration-rule hover:text-ink"
+                                        >
+                                            {repository.clone()}
+                                        </a>
+                                        " · "
+                                        <span class="font-mono text-[0.875rem]">{branch}</span>
+                                    }.into_any(),
+                                    None => view! { "No repository connected" }.into_any(),
+                                }}
+                            </dd>
+                        </div>
+                        <div>
+                            <dt class="sr-only">"Published"</dt>
+                            <dd>
+                                {match published {
+                                    Some(when) => view! {
+                                        "Published "<b class="font-semibold text-ink">{when}</b>
+                                    }.into_any(),
+                                    None => view! { "Not published yet" }.into_any(),
+                                }}
+                                {active_version.map(|version| format!(" · revision {version}"))}
+                                {format!(" · {region}")}
+                            </dd>
+                        </div>
+                    </dl>
+
+                    <div class="mt-5 flex flex-wrap items-center gap-3">
+                        {url.map(|address| view! {
+                            <a href=address target="_blank" rel="noopener" class="btn btn--solid">
+                                "Visit site"
+                            </a>
+                        })}
+                        {can_deploy.then(|| view! {
+                            <ActionForm action=deploy attr:class="inline">
+                                <input type="hidden" name="workspace" value=workspace.clone()/>
+                                <input type="hidden" name="environment_id" value=environment_id.clone()/>
+                                <button
+                                    type="submit"
+                                    class="border border-ink px-5 py-2.5 text-base transition-colors hover:bg-ink hover:text-paper disabled:opacity-50"
+                                    disabled=move || deploy.pending().get()
+                                >
+                                    {move || if deploy.pending().get() { "Deploying…" } else { "Deploy" }}
+                                </button>
+                            </ActionForm>
+                        })}
+                        <a
+                            href=settings_href
+                            class="border border-rule px-5 py-2.5 text-base text-ink-soft transition-colors hover:border-ink hover:text-ink"
+                        >
+                            "Settings"
+                        </a>
                     </div>
                 </div>
-                <button type="button" class="btn btn--solid mt-4">"Keep awake"</button>
-                <p class="mt-4 text-[0.8125rem] text-ink-faint">
-                    "Storage and databases keep their own prices whether this service is awake or asleep."
-                </p>
             </div>
         </div>
     }
 }
 
+/// The picture of the site, or a calm stand-in of the same size: the project's
+/// initial on a colour taken from its name, so each project is still recognisable.
 #[component]
-fn SleepFigure(label: &'static str, value: &'static str, note: &'static str) -> impl IntoView {
-    view! {
-        <div class="bg-paper px-6 py-4">
-            <dt class="text-sm text-ink-soft">{label}</dt>
-            <dd class="mt-1 font-mono text-2xl tabular-nums">{value}</dd>
-            <dd class="mt-1 text-[0.8125rem] text-ink-faint">{note}</dd>
-        </div>
+fn SitePicture(name: String, url: Option<String>, picture: Picture) -> impl IntoView {
+    let frame = "relative block aspect-[16/10] w-full overflow-hidden rounded-lg border border-rule bg-paper-sunk";
+    let body = match picture {
+        Picture::Captured { src, .. } => view! {
+            <img
+                src=src
+                alt=format!("The first screen of {name}")
+                width="640"
+                height="400"
+                decoding="async"
+                class="h-full w-full object-cover object-top"
+            />
+        }
+        .into_any(),
+        _ => view! { <Fallback name/> }.into_any(),
+    };
+    match url {
+        Some(address) => view! {
+            <a href=address target="_blank" rel="noopener" class=frame aria-label="Open the site">
+                {body}
+            </a>
+        }
+        .into_any(),
+        None => view! { <div class=frame>{body}</div> }.into_any(),
     }
 }
 
 #[component]
-fn DomainPanel() -> impl IntoView {
-    view! {
-        <div>
-            <div class="flex flex-wrap items-baseline justify-between gap-4">
-                <h2 class="text-2xl">"Domains"</h2>
-                <button type="button" class="text-link text-sm">"Add domain"</button>
-            </div>
-            <div class="mt-4 space-y-4">
-                <div class="plate bg-paper">
-                    <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-rule px-5 py-3.5">
-                        <span class="inline-flex items-baseline gap-2">
-                            <span class="inline-block h-2 w-2 translate-y-[-1px] rounded-full bg-cedi" aria-hidden="true"></span>
-                            <span class="text-[0.9375rem] font-semibold">"store.northstar.dev"</span>
-                        </span>
-                        <span class="text-[0.75rem] text-ink-faint">"canonical"</span>
-                        <span class="text-sm text-ink-soft">"serving over HTTPS"</span>
-                        <span class="ml-auto flex gap-4 text-[0.8125rem]">
-                            <button type="button" class="text-link">"Check again"</button>
-                            <button type="button" class="text-ink-faint underline decoration-rule hover:text-fail">"Remove"</button>
-                        </span>
-                    </div>
-                    <div class="px-5 py-4">
-                        <p class="text-[0.8125rem] text-ink-soft">
-                            "Point these records at Ryokai. DNS changes can take time to appear."
-                        </p>
-                        <table class="mt-3 w-full border-collapse text-[0.875rem]">
-                            <thead>
-                                <tr class="border-b border-rule text-left text-[0.75rem] text-ink-faint">
-                                    <th scope="col" class="py-1.5 pr-4 font-medium">"Type"</th>
-                                    <th scope="col" class="py-1.5 pr-4 font-medium">"Name"</th>
-                                    <th scope="col" class="py-1.5 font-medium">"Value"</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <tr class="border-b border-rule-soft">
-                                    <td class="py-2 pr-4 font-mono text-[0.8125rem]">"CNAME"</td>
-                                    <td class="break-all py-2 pr-4 font-mono text-[0.8125rem]">"store"</td>
-                                    <td class="break-all py-2 font-mono text-[0.8125rem]">"ingress.ryokai.app"</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            </div>
-        </div>
+fn Revisions(
+    workspace: String,
+    environment_id: String,
+    revisions: Vec<RevisionLine>,
+    can_deploy: bool,
+    roll_back: ServerAction<RollBackTo>,
+) -> impl IntoView {
+    if revisions.is_empty() {
+        return view! {
+            <p class="mt-4 text-base text-ink-soft">
+                "No revisions yet. Each successful build becomes one, and you can roll back to any of them without rebuilding."
+            </p>
+        }
+        .into_any();
     }
+    view! {
+        <ul class="mt-4 divide-y divide-rule border-t border-rule">
+            {revisions.into_iter().map(|revision| {
+                let workspace = workspace.clone();
+                let environment_id = environment_id.clone();
+                view! {
+                    <li class="flex flex-wrap items-baseline gap-x-6 gap-y-1 py-3">
+                        <span class="min-w-[7rem] text-base tabular-nums">
+                            {format!("revision {}", revision.version)}
+                            {revision.serving.then(|| view! { <span class="ml-2 text-sm text-cedi">"serving"</span> })}
+                        </span>
+                        <span class="min-w-[14rem] flex-1 font-mono text-sm text-ink-faint">{revision.source}</span>
+                        {(can_deploy && !revision.serving).then(|| view! {
+                            <ActionForm action=roll_back attr:class="inline">
+                                <input type="hidden" name="workspace" value=workspace/>
+                                <input type="hidden" name="environment_id" value=environment_id/>
+                                <input type="hidden" name="revision_id" value=revision.id/>
+                                <button type="submit" class="text-base text-ink-soft underline decoration-rule hover:text-ink">
+                                    "Roll back"
+                                </button>
+                            </ActionForm>
+                        })}
+                    </li>
+                }
+            }).collect_view()}
+        </ul>
+    }
+    .into_any()
 }
 
 #[component]
-fn DatastorePanel() -> impl IntoView {
+fn RecentBuilds(workspace: String, builds: Vec<BuildLine>) -> impl IntoView {
+    if builds.is_empty() {
+        return view! { <p class="mt-4 text-base text-ink-soft">"Nothing has been built yet."</p> }
+            .into_any();
+    }
     view! {
-        <div>
-            <div class="flex flex-wrap items-baseline justify-between gap-4">
-                <h2 class="text-2xl">"Databases"</h2>
-                <button type="button" class="text-link text-sm">"Add database"</button>
-            </div>
-            <ul class="row-list mt-4">
-                <li class="bg-paper px-4 py-3.5">
-                    <div class="flex flex-wrap items-baseline gap-x-5 gap-y-1">
-                        <span class="inline-flex items-baseline gap-2">
-                            <span class="inline-block h-2 w-2 translate-y-[-1px] rounded-full bg-cedi" aria-hidden="true"></span>
-                            <span class="text-[0.9375rem] font-semibold">"storefront-db"</span>
-                        </span>
-                        <span class="text-sm text-ink-faint">"PostgreSQL · nano"</span>
-                        <span class="font-mono text-[0.8125rem] text-ink-soft">"DATABASE_URL"</span>
-                        <span class="ml-auto font-mono text-sm tabular-nums">
-                            "₵7.00"<span class="text-ink-faint">" / month"</span>
-                        </span>
-                    </div>
-                    <div class="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[0.8125rem]">
-                        <span class="text-ink-faint">"12 backups · restore point 8 minutes ago"</span>
-                        <button type="button" class="text-link text-[0.8125rem]">"Restore"</button>
-                        <button type="button" class="text-[0.8125rem] text-ink-faint underline decoration-rule hover:text-fail">"Delete"</button>
-                    </div>
+        <ul class="mt-4 divide-y divide-rule border-t border-rule">
+            {builds.into_iter().map(|build| view! {
+                <li class="py-3">
+                    <a
+                        href=format!("/{workspace}/deployments/{}", build.id)
+                        class="flex flex-wrap items-baseline gap-x-5 gap-y-1 hover:text-cedi"
+                    >
+                        <Status status=build.status framework=build.framework/>
+                        <span class="font-mono text-sm text-ink-faint">{build.source}</span>
+                        <span class="min-w-0 flex-1 truncate text-sm text-ink-soft">{build.message}</span>
+                        <span class="text-sm text-ink-faint">{build.when}</span>
+                    </a>
                 </li>
-            </ul>
-        </div>
+            }).collect_view()}
+        </ul>
     }
+    .into_any()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Watching {
+    Idle,
+    Connecting,
+    Live,
+    Ended(String),
+}
+
+/// The environment's runtime logs, streamed from `relay` while the page is open.
 #[component]
-fn Metrics() -> impl IntoView {
+fn LiveLogs(workspace: String, environment_id: String) -> impl IntoView {
+    let lines = RwSignal::new(Vec::<String>::new());
+    let state = RwSignal::new(Watching::Idle);
+    let start = move |_| {
+        state.set(Watching::Connecting);
+        lines.set(Vec::new());
+        let (workspace, environment_id) = (workspace.clone(), environment_id.clone());
+        leptos::task::spawn_local(async move {
+            match watch_logs(workspace, environment_id).await {
+                Ok(Some(url)) => stream::open(&url, lines, state),
+                _ => state.set(Watching::Ended(
+                    "Logs are not available right now.".to_owned(),
+                )),
+            }
+        });
+    };
+
     view! {
         <div class="mt-4">
-            <div class="flex flex-wrap items-baseline gap-4">
-                <div class="flex gap-3">
-                    <button type="button" class="border-b-2 border-cedi pb-0.5 text-base text-ink">"1h"</button>
-                    <button type="button" class="border-b-2 border-transparent pb-0.5 text-base text-ink-soft">"6h"</button>
-                    <button type="button" class="border-b-2 border-transparent pb-0.5 text-base text-ink-soft">"24h"</button>
-                </div>
-                <span class="text-sm text-ink-faint">"updated just now"</span>
-            </div>
-            <dl class="rule mt-4 grid grid-cols-2 gap-x-8 gap-y-4 pt-5 sm:grid-cols-3">
-                <Metric label="Requests" value="12,840"/>
-                <Metric label="Error rate" value="0.04%"/>
-                <Metric label="p95 latency" value="84 ms"/>
-                <Metric label="CPU" value="18%"/>
-                <Metric label="Memory" value="76 MB"/>
-                <Metric label="Replicas" value="1"/>
-            </dl>
-        </div>
-    }
-}
-
-#[component]
-fn Metric(label: &'static str, value: &'static str) -> impl IntoView {
-    view! {
-        <div>
-            <dt class="text-sm text-ink-faint">{label}</dt>
-            <dd class="mt-0.5 text-lg tabular-nums">{value}</dd>
-        </div>
-    }
-}
-
-#[component]
-fn RevisionList() -> impl IntoView {
-    view! {
-        <div class="mt-4">
-            <ul class="divide-y divide-rule border-t border-rule" data-figures>
-                <Revision version="18" commit="4b1df28 · sha256:918ce8733c9a" active=true/>
-                <Revision version="17" commit="d04ebc1 · sha256:638cd0f9ee32" active=false/>
-                <Revision version="16" commit="688ef3b · sha256:12789ea31f64" active=false/>
-            </ul>
-        </div>
-    }
-}
-
-#[component]
-fn Revision(version: &'static str, commit: &'static str, active: bool) -> impl IntoView {
-    view! {
-        <li class="flex flex-wrap items-baseline gap-x-6 gap-y-1 py-3">
-            <span class="min-w-[7rem] text-base tabular-nums">
-                "revision "{version}
-                {active.then(|| view! { <span class="ml-2 text-sm text-cedi">"serving"</span> })}
-            </span>
-            <span class="min-w-[14rem] flex-1 text-sm text-ink-faint">{commit}</span>
-            {(!active).then(|| view! {
-                <button type="button" class="text-base text-ink-soft underline decoration-rule hover:text-ink">
-                    "Roll back"
+            <div class="flex flex-wrap items-center gap-4">
+                <button
+                    type="button"
+                    on:click=start
+                    disabled=move || matches!(state.get(), Watching::Connecting | Watching::Live)
+                    class="border border-ink px-4 py-2 text-base transition-colors hover:bg-ink hover:text-paper disabled:opacity-50"
+                >
+                    {move || match state.get() {
+                        Watching::Idle => "Start watching",
+                        Watching::Connecting => "Connecting…",
+                        Watching::Live => "Watching",
+                        Watching::Ended(_) => "Watch again",
+                    }}
                 </button>
+                {move || match state.get() {
+                    Watching::Ended(reason) => Some(view! { <span class="text-sm text-ink-faint" role="status">{reason}</span> }),
+                    _ => None,
+                }}
+            </div>
+            {move || (!lines.get().is_empty() || state.get() == Watching::Live).then(|| view! {
+                <pre class="mt-4 max-h-96 overflow-auto rounded-lg bg-ink p-4 font-mono text-[0.8125rem] leading-relaxed text-paper" aria-live="polite">
+                    {move || {
+                        let shown = lines.get();
+                        if shown.is_empty() { "Waiting for output…".to_owned() } else { shown.join("\n") }
+                    }}
+                </pre>
             })}
-        </li>
+        </div>
     }
 }
 
-#[component]
-fn Secrets() -> impl IntoView {
-    view! {
-        <div class="mt-4">
-            <ul class="space-y-3">
-                <li class="flex flex-wrap items-start gap-3">
-                    <div class="min-w-[12rem] flex-1">
-                        <input value="STRIPE_SECRET_KEY" readonly class="w-full border border-ink/40 bg-paper px-3 py-2 text-base"/>
-                    </div>
-                    <div class="min-w-[12rem] flex-1">
-                        <button type="button" class="w-full border border-ink/40 bg-paper px-3 py-2 text-left text-base text-ink-soft hover:border-ink">
-                            "Reveal"
-                        </button>
-                    </div>
-                </li>
-                <li class="flex flex-wrap items-start gap-3">
-                    <div class="min-w-[12rem] flex-1">
-                        <input value="PUBLIC_API_URL" readonly class="w-full border border-ink/40 bg-paper px-3 py-2 text-base"/>
-                    </div>
-                    <div class="min-w-[12rem] flex-1">
-                        <button type="button" class="w-full border border-ink/40 bg-paper px-3 py-2 text-left text-base text-ink-soft hover:border-ink">
-                            "Reveal"
-                        </button>
-                    </div>
-                </li>
-            </ul>
-            <div class="mt-5 flex flex-wrap items-center gap-4">
-                <button type="button" class="border border-ink px-4 py-2 text-base transition-colors hover:bg-ink hover:text-paper">"Add variable"</button>
-                <button type="button" class="btn btn--solid">"Save changes"</button>
-                <span class="text-sm text-ink-faint">"Changes apply on the next deploy."</span>
-            </div>
-        </div>
+/// The browser side of a log stream: an `EventSource` on `relay`.
+mod stream {
+    use leptos::prelude::*;
+
+    use super::Watching;
+
+    /// Most recent lines kept on screen.
+    #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+    const KEEP: usize = 500;
+
+    #[cfg(feature = "hydrate")]
+    pub(super) fn open(url: &str, lines: RwSignal<Vec<String>>, state: RwSignal<Watching>) {
+        use wasm_bindgen::{JsCast as _, closure::Closure};
+
+        let Ok(source) = web_sys::EventSource::new(url) else {
+            state.set(Watching::Ended(
+                "Logs are not available right now.".to_owned(),
+            ));
+            return;
+        };
+        state.set(Watching::Live);
+
+        let on_line = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
+            move |event: web_sys::MessageEvent| {
+                let Some(data) = event.data().as_string() else {
+                    return;
+                };
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) else {
+                    return;
+                };
+                let text = format!(
+                    "{}  {}",
+                    value["pod"].as_str().unwrap_or_default(),
+                    value["message"].as_str().unwrap_or_default()
+                );
+                lines.update(|shown| {
+                    shown.push(text);
+                    if shown.len() > KEEP {
+                        shown.remove(0);
+                    }
+                });
+            },
+        );
+        let _ = source.add_event_listener_with_callback("line", on_line.as_ref().unchecked_ref());
+        on_line.forget();
+
+        let ended = source.clone();
+        let on_end = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(
+            move |event: web_sys::MessageEvent| {
+                let reason = event
+                    .data()
+                    .as_string()
+                    .and_then(|data| serde_json::from_str::<serde_json::Value>(&data).ok())
+                    .and_then(|value| value["reason"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "The stream ended.".to_owned());
+                state.set(Watching::Ended(capitalised(&reason)));
+                ended.close();
+            },
+        );
+        let _ = source.add_event_listener_with_callback("end", on_end.as_ref().unchecked_ref());
+        on_end.forget();
+
+        let failed = source.clone();
+        let on_error = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
+            if state.get_untracked() == Watching::Live {
+                state.set(Watching::Ended(
+                    "The log stream was interrupted.".to_owned(),
+                ));
+            }
+            failed.close();
+        });
+        source.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+        on_error.forget();
     }
+
+    #[cfg(feature = "hydrate")]
+    fn capitalised(text: &str) -> String {
+        let mut chars = text.chars();
+        let sentence = chars.next().map_or_else(String::new, |first| {
+            first.to_uppercase().collect::<String>() + chars.as_str()
+        });
+        if sentence.ends_with('.') {
+            sentence
+        } else {
+            sentence + "."
+        }
+    }
+
+    #[cfg(not(feature = "hydrate"))]
+    pub(super) fn open(_url: &str, _lines: RwSignal<Vec<String>>, _state: RwSignal<Watching>) {}
 }

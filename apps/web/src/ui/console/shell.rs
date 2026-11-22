@@ -360,9 +360,9 @@ fn Tab(href: Signal<String>, label: &'static str, current: bool) -> impl IntoVie
 
 #[component]
 pub fn ConsolePage(
-    title: &'static str,
-    #[prop(optional)] meta: Option<&'static str>,
-    #[prop(optional)] back_href: Option<&'static str>,
+    #[prop(into)] title: String,
+    #[prop(optional, into)] meta: Option<String>,
+    #[prop(optional, into)] back_href: Option<String>,
     #[prop(optional)] back_label: Option<&'static str>,
     #[prop(optional)] prose: bool,
     #[prop(optional)] actions: Option<Children>,
@@ -399,14 +399,14 @@ pub fn ConsolePage(
 
 #[component]
 pub(super) fn Status(
-    status: &'static str,
-    #[prop(optional)] framework: Option<&'static str>,
+    #[prop(into)] status: String,
+    #[prop(optional, into)] framework: Option<String>,
 ) -> impl IntoView {
-    let (dot, colour) = match status {
+    let (dot, colour) = match status.as_str() {
         "failed" => ("bg-fail", "text-fail"),
         "sleeping" => ("bg-charge", "text-charge"),
         "live" | "running" => ("bg-cedi", "text-cedi"),
-        "detecting" | "building" | "publishing" | "releasing" => {
+        "queued" | "detecting" | "building" | "publishing" | "releasing" => {
             ("animate-pulse bg-work", "text-work")
         }
         _ => ("bg-ink-faint", "text-ink-faint"),
@@ -419,7 +419,7 @@ pub(super) fn Status(
                 class=format!("inline-block h-2 w-2 translate-y-[-1px] rounded-full {dot}")
             ></span>
             <span class=format!("text-[0.9375rem] {colour}")>{status}</span>
-            {framework.filter(|value| *value != "unknown").map(|value| view! {
+            {framework.filter(|value| value != "unknown").map(|value| view! {
                 <span class="text-sm text-ink-faint">{value}</span>
             })}
         </span>

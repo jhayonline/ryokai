@@ -249,6 +249,8 @@ pub async fn home_path() -> Result<String, ServerFnError> {
 pub struct ProjectLine {
     pub name: String,
     pub slug: String,
+    /// Where its picture is served, when it has one.
+    pub picture: Option<String>,
 }
 
 #[server(prefix = "/_fn", endpoint = "load-projects")]
@@ -263,9 +265,17 @@ pub async fn load_projects(workspace: String) -> Result<Option<Vec<ProjectLine>>
         .await?
         .ok()
         .map(|projects| {
+            let storage =
+                crate::backend::integrations::storage::Storage::from_context(&ctx).is_some();
             projects
                 .into_iter()
                 .map(|project| ProjectLine {
+                    picture: project.preview_id.filter(|_| storage).map(|id| {
+                        format!(
+                            "/{}/projects/{}/preview.webp?v={id}",
+                            access.workspace.slug, project.slug
+                        )
+                    }),
                     name: project.name,
                     slug: project.slug,
                 })
@@ -559,6 +569,280 @@ pub async fn complete_github_setup(
     )
 }
 
+/// Everything the project page shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectPage {
+    pub name: String,
+    pub slug: String,
+    pub repository: Option<String>,
+    pub branch: String,
+    pub region: String,
+    pub environment_id: String,
+    /// The environment's status, as the status dot names it: `live`, `sleeping`,
+    /// `failed`, `releasing` or `not deployed yet`.
+    pub status: String,
+    pub url: Option<String>,
+    pub active_version: Option<i32>,
+    /// "3 minutes ago", "Nov 22".
+    pub published: Option<String>,
+    pub picture: Picture,
+    pub revisions: Vec<RevisionLine>,
+    pub builds: Vec<BuildLine>,
+    pub can_deploy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Picture {
+    /// The newest picture, at an address that changes when the picture does.
+    Captured { src: String, newer_on_its_way: bool },
+    /// The first picture is being taken.
+    Pending,
+    /// The last attempt failed, and why.
+    Failed { reason: String },
+    /// No picture, and none expected yet.
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionLine {
+    pub id: String,
+    pub version: i32,
+    /// Short commit and digest, `4b1df28 · sha256:918ce8733c9a`.
+    pub source: String,
+    pub serving: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildLine {
+    pub id: String,
+    pub status: String,
+    pub framework: String,
+    /// `push · 4b1df28`, `manual · main`.
+    pub source: String,
+    pub message: String,
+    pub when: String,
+}
+
+#[server(prefix = "/_fn", endpoint = "load-project")]
+pub async fn load_project(
+    workspace: String,
+    project: String,
+) -> Result<Option<ProjectPage>, ServerFnError> {
+    use crate::backend::{
+        auth::rbac::Capability,
+        integrations::storage::Storage,
+        services::{deployments, previews, projects},
+    };
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let ws = access.workspace.id;
+    let Ok(found) = projects::detail(&ctx.db, ws, user.user_id, &project).await? else {
+        return Ok(None);
+    };
+    let now = chrono::Utc::now();
+    let revisions = deployments::revisions(&ctx.db, ws, user.user_id, found.environment_id)
+        .await?
+        .unwrap_or_default();
+    let builds = deployments::list(&ctx.db, ws, user.user_id, Some(&found.slug), None)
+        .await?
+        .map(|page| page.rows)
+        .unwrap_or_default();
+    let preview = previews::state(&ctx.db, ws, user.user_id, found.environment_id)
+        .await?
+        .unwrap_or_default();
+    let storage = Storage::from_context(&ctx).is_some();
+    let picture = match (preview.latest, storage) {
+        (Some(latest), true) => Picture::Captured {
+            src: format!(
+                "/{}/projects/{}/preview.webp?v={}",
+                access.workspace.slug, found.slug, latest.id
+            ),
+            newer_on_its_way: preview.pending,
+        },
+        _ if preview.pending => Picture::Pending,
+        _ => preview
+            .failure
+            .map_or(Picture::None, |reason| Picture::Failed { reason }),
+    };
+
+    Ok(Some(ProjectPage {
+        status: server::environment_status(&found.status, found.public_url.is_some()),
+        name: found.name,
+        slug: found.slug,
+        repository: found.repository,
+        branch: found.branch,
+        region: found.region,
+        environment_id: found.environment_id.to_string(),
+        url: found.public_url,
+        active_version: found.active_version,
+        published: found.published_at.map(|at| server::when(at, now)),
+        picture,
+        revisions: revisions
+            .into_iter()
+            .take(10)
+            .map(|revision| RevisionLine {
+                id: revision.id.to_string(),
+                version: revision.version,
+                source: format!(
+                    "{} · {}",
+                    revision
+                        .commit
+                        .as_deref()
+                        .map_or("—", |commit| &commit[..commit.len().min(7)]),
+                    &revision.image_digest[..revision.image_digest.len().min(19)]
+                ),
+                serving: revision.serving,
+            })
+            .collect(),
+        builds: builds
+            .into_iter()
+            .take(5)
+            .map(|row| BuildLine {
+                id: row.id.to_string(),
+                source: if row.commit.is_empty() {
+                    format!("{} · {}", row.trigger, row.branch)
+                } else {
+                    format!("{} · {}", row.trigger, &row.commit[..7])
+                },
+                status: row.status,
+                framework: row.framework,
+                message: row.message,
+                when: server::when(row.queued_at, now),
+            })
+            .collect(),
+        can_deploy: access.can(Capability::EnvironmentDeploy),
+    }))
+}
+
+/// Queues a deployment of the environment's branch.
+#[server(prefix = "/_fn", endpoint = "deploy-environment")]
+pub async fn deploy_environment(
+    workspace: String,
+    environment_id: String,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::flows;
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let Some(environment) = server::uuid(&environment_id) else {
+        return Ok(server::gone());
+    };
+    Ok(
+        match flows::deploy(&ctx, access.workspace.id, &user, environment, request).await? {
+            Ok(queued) if queued.superseded > 0 => FormState::notice(
+                "Deploying. The build that was still running has been stopped in its favour.",
+            ),
+            Ok(_) => FormState::notice("Deploying. It appears under Recent builds."),
+            Err(refusal) => server::refused(refusal),
+        },
+    )
+}
+
+/// Puts an earlier revision back into service, without a build.
+#[server(prefix = "/_fn", endpoint = "roll-back")]
+pub async fn roll_back_to(
+    workspace: String,
+    environment_id: String,
+    revision_id: String,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::flows;
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let (Some(environment), Some(revision)) =
+        (server::uuid(&environment_id), server::uuid(&revision_id))
+    else {
+        return Ok(server::gone());
+    };
+    Ok(
+        match flows::roll_back(
+            &ctx,
+            access.workspace.id,
+            &user,
+            environment,
+            revision,
+            request,
+        )
+        .await?
+        {
+            Ok(_) => FormState::notice(
+                "Rolling back. The earlier revision is being put back in service.",
+            ),
+            Err(refusal) => server::refused(refusal),
+        },
+    )
+}
+
+/// Asks for a new picture of the site.
+#[server(prefix = "/_fn", endpoint = "retake-picture")]
+pub async fn retake_picture(
+    workspace: String,
+    environment_id: String,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::services::previews;
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let Some(environment) = server::uuid(&environment_id) else {
+        return Ok(server::gone());
+    };
+    Ok(
+        match previews::request(&ctx.db, access.workspace.id, user.user_id, environment).await? {
+            Ok(true) => FormState::notice("Taking a new picture. It takes a few seconds."),
+            Ok(false) => {
+                FormState::notice("A picture was asked for a moment ago; it is on its way.")
+            }
+            Err(refused) => {
+                server::refused(crate::backend::flows::WorkspaceRefusal::Refused(refused))
+            }
+        },
+    )
+}
+
+/// A signed address for the environment's live runtime logs on `relay`.
+#[server(prefix = "/_fn", endpoint = "watch-logs")]
+pub async fn watch_logs(
+    workspace: String,
+    environment_id: String,
+) -> Result<Option<String>, ServerFnError> {
+    use crate::backend::{
+        flows,
+        services::log_streams::{self, StreamScope},
+    };
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let Some(environment) = server::uuid(&environment_id) else {
+        return Ok(None);
+    };
+    let key =
+        log_streams::key_from_secret(&String::from_utf8_lossy(&flows::github_state_secret(&ctx)?))?;
+    Ok(log_streams::open(
+        &ctx.db,
+        &key,
+        &log_streams::relay_origin(),
+        access.workspace.id,
+        user.user_id,
+        StreamScope::Environment,
+        environment,
+        chrono::Utc::now(),
+    )
+    .await?
+    .ok()
+    .map(|stream| stream.url))
+}
+
 #[cfg(feature = "ssr")]
 mod server {
     use leptos::prelude::*;
@@ -668,6 +952,46 @@ mod server {
             GithubProblem::NotVisible => {
                 "Your GitHub account cannot see that installation or repository, so it was not connected."
             }
+        }
+    }
+
+    /// The status dot's word for an environment.
+    pub(super) fn environment_status(status: &str, has_address: bool) -> String {
+        match status {
+            "running" => "live",
+            "sleeping" => "sleeping",
+            "failed" => "failed",
+            "deploying" => "releasing",
+            "suspended" => "suspended",
+            _ if !has_address => "not deployed yet",
+            other => other,
+        }
+        .to_owned()
+    }
+
+    /// "just now", "5 minutes ago", "3 hours ago", "yesterday", "Nov 22",
+    /// "Nov 22, 2025".
+    pub(super) fn when(
+        at: chrono::DateTime<chrono::FixedOffset>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> String {
+        let seconds = (now - at.with_timezone(&chrono::Utc)).num_seconds().max(0);
+        let plural = |n: i64, unit: &str| {
+            if n == 1 {
+                format!("1 {unit} ago")
+            } else {
+                format!("{n} {unit}s ago")
+            }
+        };
+        match seconds {
+            0..60 => "just now".to_owned(),
+            60..3600 => plural(seconds / 60, "minute"),
+            3600..86_400 => plural(seconds / 3600, "hour"),
+            86_400..172_800 => "yesterday".to_owned(),
+            _ if at.format("%Y").to_string() == now.format("%Y").to_string() => {
+                at.format("%b %-d").to_string()
+            }
+            _ => at.format("%b %-d, %Y").to_string(),
         }
     }
 

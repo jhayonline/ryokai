@@ -7,6 +7,7 @@ pub mod deployments;
 pub mod github;
 pub mod log_streams;
 pub mod memberships;
+pub mod previews;
 pub mod projects;
 pub mod sessions;
 pub mod slug;
