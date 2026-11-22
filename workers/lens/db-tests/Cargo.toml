@@ -1,0 +1,29 @@
+# `lens` against real Postgres with every migration applied.
+#
+# A crate of its own, outside the workers workspace, because it depends on the
+# migration crate by path, and the workers' image is built from `workers/` alone:
+# Cargo resolves every member's dev-dependencies even for a release build, so this
+# dependency inside `lens` itself would break the image.
+#
+#   cargo test --manifest-path workers/lens/db-tests/Cargo.toml
+
+[package]
+name = "ryokai-lens-db-tests"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+
+[dev-dependencies]
+ryokai-lens = { path = ".." }
+ryokai-migration = { path = "../../../db/migration" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+sea-orm-migration = { version = "2.0", default-features = false, features = ["runtime-tokio-rustls", "sqlx-postgres", "with-uuid", "with-chrono", "with-json"] }
+serde_json = "1"
+testcontainers = "0.27.3"
+testcontainers-modules = { version = "0.15", features = ["postgres"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+uuid = { version = "1", features = ["v4"] }

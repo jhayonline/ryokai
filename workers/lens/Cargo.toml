@@ -28,13 +28,5 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 
-[dev-dependencies]
-ryokai-migration = { path = "../../db/migration" }
-sea-orm-migration = { version = "2.0", default-features = false, features = ["runtime-tokio-rustls", "sqlx-postgres", "with-uuid", "with-chrono", "with-json"] }
-testcontainers = "0.27.3"
-testcontainers-modules = { version = "0.15", features = ["postgres"] }
-
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-
 [lints]
 workspace = true

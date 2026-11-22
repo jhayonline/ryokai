@@ -1,4 +1,5 @@
-# The eight workers, in one image.
+# The workers, in one image. `capture` has its own (workers/capture/Dockerfile),
+# because it carries a browser the others have no use for.
 #
 # Built from the repository root:
 #
@@ -26,8 +27,10 @@ COPY workers/meter/Cargo.toml workers/meter/
 COPY workers/treasury/Cargo.toml workers/treasury/
 COPY workers/warden/Cargo.toml workers/warden/
 COPY workers/steward/Cargo.toml workers/steward/
+COPY workers/lens/Cargo.toml workers/lens/
+COPY workers/capture/Cargo.toml workers/capture/
 RUN mkdir -p workers/shared/src && echo "" > workers/shared/src/lib.rs && \
-    for crate in conductor forge releaser relay meter treasury warden steward; do \
+    for crate in conductor forge releaser relay meter treasury warden steward lens capture; do \
       mkdir -p "workers/$crate/src" && \
       echo "fn main() {}" > "workers/$crate/src/main.rs"; \
     done && \
@@ -60,10 +63,11 @@ COPY --from=build /repo/workers/target/release/ryokai-meter /usr/local/bin/
 COPY --from=build /repo/workers/target/release/ryokai-treasury /usr/local/bin/
 COPY --from=build /repo/workers/target/release/ryokai-warden /usr/local/bin/
 COPY --from=build /repo/workers/target/release/ryokai-steward /usr/local/bin/
+COPY --from=build /repo/workers/target/release/ryokai-lens /usr/local/bin/
 
 USER ryokai
 
 # No default. Every worker holds different credentials and does different damage, so
 # a container started without being told which one to be should fail rather than pick.
 ENTRYPOINT []
-CMD ["/bin/sh", "-c", "echo 'Name a worker: ryokai-conductor, ryokai-forge, ryokai-releaser, ryokai-relay, ryokai-meter, ryokai-treasury, ryokai-warden or ryokai-steward.' >&2; exit 1"]
+CMD ["/bin/sh", "-c", "echo 'Name a worker: ryokai-conductor, ryokai-forge, ryokai-releaser, ryokai-relay, ryokai-meter, ryokai-treasury, ryokai-warden, ryokai-steward or ryokai-lens.' >&2; exit 1"]

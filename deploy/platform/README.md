@@ -36,6 +36,9 @@ Each worker reads its own Secret, `ryokai-<worker>`, carrying at least
 
 - `ryokai-conductor` also holds `RYOKAI_SECRET_KEY`
 - `ryokai-relay` also holds `TOKEN_SIGNING_KEY`
+- `ryokai-lens` also holds `LENS_STORAGE_ACCESS_KEY` and `LENS_STORAGE_SECRET_KEY`,
+  to sign upload URLs for `capture`, which holds no credentials at all
+  (`40-pictures.yaml`)
 - `ryokai-steward` also holds `RYOKAI_TENANT_ADMIN_URL` and `RYOKAI_CACHE_ADMIN_URL`,
   both required, both superuser credentials on the clusters holding customer data
 
@@ -52,6 +55,7 @@ Built from the repository root:
 
 ```sh
 docker build -f workers/Dockerfile -t ryokai/workers:$(git rev-parse --short HEAD) .
+docker build -f workers/capture/Dockerfile -t ryokai/capture:$(git rev-parse --short HEAD) .
 ```
 
 Tagged by commit rather than `latest`, so a rollback names a thing that exists and a

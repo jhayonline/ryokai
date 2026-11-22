@@ -121,13 +121,16 @@
 - For each queued row it sends the capture pod the site URL and an upload URL (decision 4), and records `captured` or `failed` with a reason a person can read: "The site answered 503", "It took longer than 30 seconds to load".
 - A "Take a new picture" request from the web app is an inserted row, which `lens` picks up the same way. It is rate limited to one a minute per environment.
 
-- [ ] **Step 1: Failing tests** (workers, no cluster needed):
+- [x] **Step 1: Failing tests** (workers, no cluster needed):
   - the claim takes each row once across two concurrent workers;
   - the capture pod's spec has no service-account token and drops all capabilities, its NetworkPolicy admits only `lens`, and a capture request carries only the two URLs;
   - the pre-signed URL expires in two minutes and allows `PUT` of `image/webp` only;
   - a non-2xx or timed-out capture becomes `failed` with its reason.
-- [ ] **Step 2: Implement**, and a migration test that `ryokai_app` cannot update `site_previews`.
-- [ ] **Step 3: Commit** `feat(lens): take pictures of live sites in a sandbox`, with the migration in its own `feat(db): add site previews` commit first.
+- [x] **Step 2: Implement**, and a migration test that `ryokai_app` cannot update `site_previews`.
+  - Outcome: the picture takes about 1 s for a simple page and 2.6 s for a real site fetched over the internet, at 10 to 25 KB. The first real-site picture caught a large photo half-drawn; `capture` now also waits (at most 2.5 s) for fonts and every on-screen image to finish decoding.
+  - Outcome: the `lens` database tests live in `workers/lens/db-tests`, a crate outside the workers workspace. Depending on the migration crate by path from inside `lens` would have broken the workers' image, which is built from `workers/` alone.
+  - Not yet done: building the two images and running them in the cluster, which belongs to the acceptance gate.
+- [x] **Step 3: Commit** `feat(lens): take pictures of live sites in a sandbox`, with the migration in its own `feat(db): add site previews` commit first.
 
 ### Task 6: The project page
 

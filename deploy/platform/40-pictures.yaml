@@ -1,0 +1,266 @@
+# Site pictures: `lens` decides what to picture and records the result; `capture`
+# loads the site in a browser and takes the picture.
+#
+# The split is the security boundary. Loading a customer's site runs that customer's
+# code in a browser, so the process that does it, `capture`, holds no credentials of
+# any kind: no Kubernetes token, no database URL, no storage key. It is given one
+# site URL and one pre-signed upload URL per request, and its network policy lets it
+# reach the public internet and object storage only, never anything inside the
+# cluster. `lens` holds the credentials and never loads a site.
+#
+# Secrets:
+# - `ryokai-lens`: RYOKAI_LENS_DATABASE_URL (as `ryokai_lens`), LENS_STORAGE_ACCESS_KEY,
+#   LENS_STORAGE_SECRET_KEY
+
+---
+# lens — Queues a picture for each production release and records how it went.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lens
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: lens
+    app.kubernetes.io/part-of: ryokai
+    ryokai.dev/worker: lens
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: lens
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: lens
+        app.kubernetes.io/part-of: ryokai
+        ryokai.dev/worker: lens
+    spec:
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      # Speaks to Postgres and to `capture`. Given no token for an API it never calls.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: lens
+          image: ryokai/workers:dev
+          imagePullPolicy: IfNotPresent
+          command: ["ryokai-lens"]
+          env:
+            - name: LENS_CAPTURE_URL
+              value: http://capture.ryokai-system:8090
+            # As `capture` reaches storage: the upload URL is signed for this host.
+            - name: LENS_STORAGE_ENDPOINT
+              value: http://object-storage.ryokai-system:8333
+            - name: LENS_STORAGE_BUCKET
+              value: ryokai
+          envFrom:
+            - secretRef:
+                name: ryokai-lens
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+---
+# capture — A warm headless Chromium. Fresh browser context per picture; the process
+# exits after CAPTURE_MAX_PICTURES and is restarted clean.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: capture
+  namespace: ryokai-system
+  labels:
+    app.kubernetes.io/name: capture
+    app.kubernetes.io/part-of: ryokai
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: capture
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: capture
+        app.kubernetes.io/part-of: ryokai
+    spec:
+      nodeSelector:
+        ryokai.dev/pool: control-plane
+      tolerations:
+        - key: ryokai.dev/control-plane
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: capture
+          image: ryokai/capture:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8090
+          env:
+            - name: CAPTURE_STORAGE_ORIGIN
+              value: http://object-storage.ryokai-system:8333
+            - name: CAPTURE_MAX_PICTURES
+              value: "200"
+            - name: CAPTURE_CONCURRENCY
+              value: "2"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            # Chromium's profile, cache and shared memory. Wiped with the pod.
+            - name: tmp
+              mountPath: /tmp
+            - name: home
+              mountPath: /home/ryokai
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: home
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 128Mi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: capture
+  namespace: ryokai-system
+spec:
+  selector:
+    app.kubernetes.io/name: capture
+  ports:
+    - name: http
+      port: 8090
+      targetPort: http
+
+---
+# Only `lens` may ask for a picture.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: capture-ingress
+  namespace: ryokai-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: capture
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: lens
+      ports:
+        - port: 8090
+          protocol: TCP
+
+---
+# `capture` reaches DNS, object storage (for the upload), and the public internet.
+# Every private, link-local and carrier-grade NAT range is carved out, so a page it
+# loads cannot reach the cloud metadata service, the Kubernetes API, the platform's
+# databases, or another customer's pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: capture-egress
+  namespace: ryokai-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: capture
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: object-storage
+      ports:
+        - port: 8333
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+              - 127.0.0.0/8
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - fc00::/7
+              - fe80::/10
+              - ::1/128
+      ports:
+        - port: 80
+          protocol: TCP
+        - port: 443
+          protocol: TCP

@@ -1,6 +1,6 @@
 # Ryokai's eight workers.
 #
-# Generated — see the note at the end of deploy/platform/README.md. Each is a single
+# Maintained by hand; `lens` and `capture` are in 40-pictures.yaml. Each is a single
 # replica on purpose: every one claims its work with FOR UPDATE SKIP LOCKED or is
 # idempotent per minute key, so a second replica would be safe but buys nothing until
 # there is load to justify it.
