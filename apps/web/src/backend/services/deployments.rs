@@ -52,6 +52,9 @@ pub struct DeploymentDetail {
     pub build_finished_at: Option<DateTimeWithTimeZone>,
     /// The revision this deployment produced or released, once it has one.
     pub revision_version: Option<i32>,
+    pub repository: Option<String>,
+    /// The built image's digest, once the build has published one.
+    pub image_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,9 +200,11 @@ pub async fn detail(
             DbBackend::Postgres,
             format!(
                 "SELECT {ROW_COLUMNS}, d.started_at, d.build_started_at, d.build_finished_at,
-                        r.version AS revision_version
+                        r.version AS revision_version, g.repository_full_name, a.image_digest
                  {ROW_FROM}
                  LEFT JOIN revisions r ON r.id = d.revision_id
+                 LEFT JOIN git_sources g ON g.project_id = p.id
+                 LEFT JOIN artifacts a ON a.id = d.artifact_id
                  WHERE d.id = $1 AND d.workspace_id = $2"
             ),
             [deployment_id.into(), workspace_id.into()],
@@ -215,6 +220,8 @@ pub async fn detail(
         build_started_at: found.try_get("", "build_started_at")?,
         build_finished_at: found.try_get("", "build_finished_at")?,
         revision_version: found.try_get("", "revision_version")?,
+        repository: found.try_get("", "repository_full_name")?,
+        image_digest: found.try_get("", "image_digest")?,
     }))
 }
 
@@ -388,6 +395,7 @@ pub async fn deploy(
     workspace_id: Uuid,
     actor: Uuid,
     environment_id: Uuid,
+    head: Option<Head>,
     request: Option<RequestContext>,
 ) -> loco_rs::Result<Result<Queued, Refused>> {
     let (tx, environment) = match deployer(db, workspace_id, actor, environment_id).await? {
@@ -402,14 +410,19 @@ pub async fn deploy(
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "INSERT INTO deployments
-                 (workspace_id, environment_id, trigger, source_branch, root_directory)
-             VALUES ($1, $2, 'manual', $3, $4)
+                 (workspace_id, environment_id, trigger, source_branch, root_directory,
+                  source_commit, source_message)
+             VALUES ($1, $2, 'manual', $3, $4, $5, $6)
              RETURNING id",
             [
                 workspace_id.into(),
                 environment_id.into(),
                 branch.clone().into(),
                 root.into(),
+                head.as_ref()
+                    .map_or_else(String::new, |head| head.sha.clone())
+                    .into(),
+                head.map_or_else(String::new, |head| head.message).into(),
             ],
         ))
         .await?
@@ -527,4 +540,70 @@ pub async fn roll_back(
         deployment_id,
         superseded,
     }))
+}
+
+/// The commit a deploy is expected to build: the head of the branch, read from GitHub
+/// before the deploy is queued so the build shows what it is building at once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Head {
+    /// 40 lowercase hex characters, as the `deployments_commit_shape` check requires.
+    pub sha: String,
+    /// The first line of the commit message.
+    pub message: String,
+}
+
+impl Head {
+    /// `None` for anything that is not a full commit hash.
+    #[must_use]
+    pub fn new(sha: String, message: String) -> Option<Self> {
+        (sha.len() == 40
+            && sha
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .then_some(Self { sha, message })
+    }
+}
+
+/// Where an environment's code comes from, for reading its branch's head commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub installation_id: String,
+    pub repository_full_name: String,
+    pub branch: String,
+}
+
+/// The environment's repository and branch, if it has one, for someone who may view it.
+///
+/// # Errors
+///
+/// Returns the database error if a query fails.
+pub async fn source(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    environment_id: Uuid,
+) -> loco_rs::Result<Option<Source>> {
+    let tx = match viewer(db, workspace_id, actor).await? {
+        Ok(tx) => tx,
+        Err(_) => return Ok(None),
+    };
+    let row = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT g.installation_id, g.repository_full_name, e.branch
+             FROM environments e JOIN git_sources g ON g.project_id = e.project_id
+             WHERE e.id = $1 AND e.workspace_id = $2 AND e.deleted_at IS NULL",
+            [environment_id.into(), workspace_id.into()],
+        ))
+        .await?;
+    tx.commit().await?;
+    row.map(|row| {
+        Ok(Source {
+            installation_id: row.try_get("", "installation_id")?,
+            repository_full_name: row.try_get("", "repository_full_name")?,
+            branch: row.try_get("", "branch")?,
+        })
+    })
+    .transpose()
 }
