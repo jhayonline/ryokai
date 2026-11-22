@@ -130,6 +130,62 @@ pub fn complaint_about(name: &str) -> Option<String> {
     }
 }
 
+/// Reads variables pasted as a `.env` file: `KEY=value` per line, with blank lines,
+/// `#` comments and a leading `export ` allowed, and one pair of matching quotes around
+/// a value removed. Every line that is not one of those is reported by number.
+///
+/// # Errors
+///
+/// The problems, one per line that could not be read or whose name is not allowed.
+pub fn parse_env(text: &str) -> Result<BTreeMap<String, String>, Vec<String>> {
+    let mut values = BTreeMap::new();
+    let mut problems = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((name, value)) = line.split_once('=') else {
+            problems.push(format!("Line {}: write it as NAME=value.", index + 1));
+            continue;
+        };
+        let name = name.trim();
+        if let Some(complaint) = complaint_about(name) {
+            problems.push(format!("Line {}: {complaint}", index + 1));
+            continue;
+        }
+        let value = value.trim();
+        let value = [('"', '"'), ('\'', '\'')]
+            .iter()
+            .find_map(|(open, close)| {
+                value
+                    .strip_prefix(*open)
+                    .and_then(|rest| rest.strip_suffix(*close))
+            })
+            .unwrap_or(value);
+        if value.len() > MAX_VALUE_BYTES {
+            problems.push(format!(
+                "Line {}: values can be at most {} KB.",
+                index + 1,
+                MAX_VALUE_BYTES / 1024
+            ));
+            continue;
+        }
+        values.insert(name.to_owned(), value.to_owned());
+    }
+    if values.len() > MAX_VARIABLES {
+        problems.push(format!(
+            "An environment can have at most {MAX_VARIABLES} variables."
+        ));
+    }
+    if problems.is_empty() {
+        Ok(values)
+    } else {
+        Err(problems)
+    }
+}
+
 /// What everyone who can see the project sees: names, never values.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Listing {
@@ -333,6 +389,49 @@ pub async fn set(
                 ));
             }
             values.insert(name.to_owned(), value.to_owned());
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// Adds or replaces several variables at once, as one new version. The names and
+/// values are expected to have passed [`parse_env`].
+///
+/// # Errors
+///
+/// As [`list`].
+#[allow(clippy::too_many_arguments)]
+pub async fn set_many(
+    db: &DatabaseConnection,
+    key: &[u8; 32],
+    workspace_id: Uuid,
+    actor: Uuid,
+    environment_id: Uuid,
+    additions: BTreeMap<String, String>,
+    request: Option<RequestContext>,
+) -> loco_rs::Result<Result<Saved, Refused>> {
+    if let Some((name, complaint)) = additions
+        .keys()
+        .find_map(|name| complaint_about(name).map(|complaint| (name, complaint)))
+    {
+        return Ok(Err(invalid("variables", format!("{name}: {complaint}"))));
+    }
+    change(
+        db,
+        key,
+        workspace_id,
+        actor,
+        environment_id,
+        request,
+        |values| {
+            values.extend(additions);
+            if values.len() > MAX_VARIABLES {
+                return Err(invalid(
+                    "variables",
+                    format!("An environment can have at most {MAX_VARIABLES} variables."),
+                ));
+            }
             Ok(())
         },
     )

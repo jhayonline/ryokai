@@ -489,7 +489,8 @@ pub async fn load_new_project(
     }))
 }
 
-/// Creates a project from a repository and opens the overview, where it now appears.
+/// Creates a project from a repository, with any variables pasted for it, and opens
+/// its first deployment so the build can be watched.
 #[server(prefix = "/_fn", endpoint = "connect-repository")]
 pub async fn connect_repository(
     workspace: String,
@@ -497,28 +498,74 @@ pub async fn connect_repository(
     repository_id: String,
     branch: Option<String>,
     root_directory: Option<String>,
+    variables: Option<String>,
 ) -> Result<FormState, ServerFnError> {
-    use crate::backend::{flows, services::projects::ConnectInput};
+    use crate::backend::{
+        auth::rbac::Capability,
+        flows,
+        services::{projects::ConnectInput, secrets},
+    };
 
     let (ctx, request) = crate::ui::auth::actions::server::context()?;
     let Some((user, access)) = server::viewer_in(&workspace).await? else {
         return Ok(server::gone());
     };
+    // Checked before anything is created, so a typo in a variable never leaves a
+    // project behind without the variables it needs.
+    let variables = match secrets::parse_env(variables.as_deref().unwrap_or_default()) {
+        Ok(values) => values,
+        Err(problems) => {
+            return Ok(FormState {
+                problems: vec![("variables".to_owned(), problems.join(" "))],
+                notice: None,
+            });
+        }
+    };
+    if !variables.is_empty() && !access.can(Capability::SecretWrite) {
+        return Ok(FormState {
+            problems: vec![(
+                "variables".to_owned(),
+                "Setting variables needs the maintainer role. Leave them out and ask a maintainer to add them.".to_owned(),
+            )],
+            notice: None,
+        });
+    }
     let input = ConnectInput {
         installation_id,
         repository_id,
         branch: branch.unwrap_or_default(),
         root_directory: root_directory.unwrap_or_default(),
     };
-    Ok(
-        match flows::connect_project(&ctx, access.workspace.id, &user, input, request).await? {
-            Ok(_) => {
-                leptos_axum::redirect(&format!("/{}", access.workspace.slug));
-                FormState::default()
-            }
-            Err(refusal) => server::refused(refusal),
-        },
-    )
+    let connected =
+        match flows::connect_project(&ctx, access.workspace.id, &user, input, request.clone())
+            .await?
+        {
+            Ok(connected) => connected,
+            Err(refusal) => return Ok(server::refused(refusal)),
+        };
+    if !variables.is_empty() {
+        // The releaser attaches the newest variables when the build is released, so
+        // writing them just after the build was queued still reaches the first deploy.
+        let key = flows::secret_key(&ctx)?;
+        if let Err(refused) = secrets::set_many(
+            &ctx.db,
+            &key,
+            access.workspace.id,
+            user.user_id,
+            connected.environment_id,
+            variables,
+            Some(request),
+        )
+        .await?
+        {
+            return Ok(server::refused(flows::WorkspaceRefusal::Refused(refused)));
+        }
+    }
+    leptos_axum::redirect(&format!(
+        "/{}/deployments/{}",
+        access.workspace.slug, connected.deployment_id
+    ));
+    Ok(FormState::default())
 }
 
 /// What GitHub's return to Ryokai came to.
@@ -567,7 +614,9 @@ pub async fn complete_github_setup(
     };
     Ok(
         match flows::complete_github_setup(&ctx, &user, &setup, request).await? {
-            Ok(connected) => SetupOutcome::Connected(format!("/{}/new", connected.workspace_slug)),
+            Ok(connected) => {
+                SetupOutcome::Connected(format!("/{}/new?source=github", connected.workspace_slug))
+            }
             Err(refusal) => {
                 SetupOutcome::Problem(server::refused(refusal).problem("").unwrap_or_else(|| {
                     "That did not work. Start again from the New project page.".to_owned()
@@ -1326,7 +1375,7 @@ pub async fn load_overview(workspace: String) -> Result<Option<OverviewView>, Se
         (
             "Connect GitHub",
             summary.github_connected,
-            format!("/{slug}/new"),
+            format!("/{slug}/new?source=github"),
         ),
         (
             "Put a project online",

@@ -103,7 +103,10 @@ fn state_in(page: &str) -> String {
 async fn connect_github(world: &World, code: &str, installation: &str) -> TestResponse {
     let page = world
         .ama
-        .page(&world.app, &format!("/{}/new", world.ama.slug))
+        .page(
+            &world.app,
+            &format!("/{}/new?source=github", world.ama.slug),
+        )
         .await;
     let state = state_in(&page);
     // As the browser GitHub redirects back sends it.
@@ -137,8 +140,17 @@ async fn installations(world: &World) -> i64 {
 #[serial_test::file_serial]
 async fn github_is_connected_and_a_project_created_from_the_console() {
     let world = boot().await;
-    let new = format!("/{}/new", world.ama.slug);
+    let start = world
+        .ama
+        .page(&world.app, &format!("/{}/new", world.ama.slug))
+        .await;
+    // The start page: GitHub is a way in; the rest are visible and not yet buttons.
+    assert!(start.contains("Let's put your project online"), "{start}");
+    assert!(start.contains("href=\"?source=github\""));
+    assert!(start.contains("GitLab") && start.contains("Bitbucket") && start.contains("Soon"));
+    assert!(!start.contains("What this will cost"), "no invented prices");
 
+    let new = format!("/{}/new?source=github", world.ama.slug);
     let before = world.ama.page(&world.app, &new).await;
     assert!(before.contains("Connect GitHub"), "{before}");
     assert!(before.contains("/apps/ryokai-test/installations/new?state="));
@@ -165,8 +177,17 @@ async fn github_is_connected_and_a_project_created_from_the_console() {
     );
     assert!(!after.contains("else/secret"));
 
-    let filtered = world.ama.page(&world.app, &format!("{new}?q=DOCS")).await;
-    assert!(filtered.contains("northstar/docs") && !filtered.contains("northstar/web"));
+    // Each repository leads to its set-up step.
+    assert!(
+        after.contains("href=\"?source=github&amp;repo=100:7\""),
+        "{after}"
+    );
+    let configure = world
+        .ama
+        .page(&world.app, &format!("{new}&repo=100:7"))
+        .await;
+    assert!(configure.contains("Set it up and deploy") && configure.contains("northstar/web"));
+    assert!(configure.contains("name=\"variables\""));
 
     let created = world
         .app
@@ -178,13 +199,60 @@ async fn github_is_connected_and_a_project_created_from_the_console() {
                 ("repository_id", "7"),
                 ("branch", ""),
                 ("root_directory", ""),
+                (
+                    "variables",
+                    "# pasted from .env\nexport API_URL=\"https://api.example.com\"\nTOKEN=abc",
+                ),
             ],
             &world.ama.req(),
             true,
         )
         .await;
     assert_eq!(created.status(), 302, "{}", created.text());
-    assert_eq!(location(&created), format!("/{}", world.ama.slug));
+    // Straight to the first deployment, to watch it build.
+    assert!(
+        location(&created).starts_with(&format!("/{}/deployments/", world.ama.slug)),
+        "{}",
+        location(&created)
+    );
+    let names: String = world
+        .app
+        .owner()
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT string_agg(a.after->'names'->>0 || ',' || (a.after->'names'->>1), '') FROM audit_log_entries a WHERE action = 'secret.updated'",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index(0)
+        .unwrap();
+    assert_eq!(
+        names, "API_URL,TOKEN",
+        "the pasted variables were saved as one version"
+    );
+
+    // A bad line is refused before anything is created.
+    let refused = world
+        .app
+        .post_form(
+            "/_fn/connect-repository",
+            &[
+                ("workspace", &world.ama.slug),
+                ("installation_id", "100"),
+                ("repository_id", "9"),
+                ("variables", "PORT=3000\nnot a variable"),
+            ],
+            &world.ama.req(),
+            false,
+        )
+        .await;
+    assert!(
+        refused.text().contains("Line 1: PORT is set by Ryokai"),
+        "{}",
+        refused.text()
+    );
+    assert!(refused.text().contains("Line 2: write it as NAME=value."));
 
     let overview = world
         .ama
@@ -307,7 +375,9 @@ async fn the_api_offers_the_same_flow_and_the_same_refusals() {
 async fn without_a_github_app_the_page_says_so() {
     let app = TestApp::boot_with_valkey().await;
     let ama = Person::sign_up(&app, "ama@example.com", "Ama Studio").await;
-    let page = ama.page(&app, &format!("/{}/new", ama.slug)).await;
+    let page = ama
+        .page(&app, &format!("/{}/new?source=github", ama.slug))
+        .await;
     assert!(page.contains("GitHub is not set up"), "{page}");
     let api = ama
         .get(&app, &format!("/api/workspaces/{}/github", ama.slug))

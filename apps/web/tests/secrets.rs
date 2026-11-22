@@ -306,3 +306,27 @@ async fn names_and_sizes_are_checked() {
     // Replacing one that exists is still fine at the limit.
     assert!(set(&app, OWNER, "V0", "changed").await.is_ok());
 }
+
+#[test]
+fn a_pasted_env_file_is_read_line_by_line() {
+    let parsed = secrets::parse_env(
+        "# production\n\nexport API_URL=\"https://api.example.com\"\nTOKEN='a=b=c'\nEMPTY=\nPLAIN = spaced value \n",
+    )
+    .unwrap();
+    assert_eq!(
+        parsed,
+        map(&[
+            ("API_URL", "https://api.example.com"),
+            ("TOKEN", "a=b=c"),
+            ("EMPTY", ""),
+            ("PLAIN", "spaced value"),
+        ])
+    );
+    assert!(secrets::parse_env("").unwrap().is_empty());
+
+    let problems = secrets::parse_env("OK=1\nno equals sign\n9LIVES=x\nPORT=80").unwrap_err();
+    assert_eq!(problems.len(), 3);
+    assert!(problems[0].starts_with("Line 2:"));
+    assert!(problems[1].starts_with("Line 3:"));
+    assert!(problems[2].contains("PORT is set by Ryokai"));
+}

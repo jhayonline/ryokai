@@ -1963,6 +1963,219 @@ html:has(.console) {
     height: 0.8rem;
   }
 
+  /* --- putting a project online ---------------------------------------------- */
+
+  .flow-hero {
+    font-family: var(--font-display);
+    font-size: clamp(2rem, 1.4rem + 2vw, 2.875rem);
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.04;
+    color: #fff;
+  }
+
+  .flow-section {
+    margin-bottom: 1rem;
+    font-size: 1.125rem;
+    font-weight: 600;
+    color: var(--color-ink);
+  }
+
+  .flow-back {
+    display: inline-block;
+    margin-bottom: 1.5rem;
+    font-size: 0.875rem;
+    color: var(--color-ink-faint);
+  }
+
+  .flow-back:hover {
+    color: var(--color-ink);
+  }
+
+  .flow-steps {
+    margin-bottom: 1.75rem;
+  }
+
+  .flow-steps__bar {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.4rem;
+    max-width: 14rem;
+  }
+
+  .flow-steps__segment {
+    height: 0.25rem;
+    border-radius: 999px;
+    background: var(--color-rule);
+  }
+
+  .flow-steps__segment--done {
+    background: var(--rx-coffee-bright);
+  }
+
+  .flow-steps__label {
+    margin-top: 0.9rem;
+    font-size: 0.875rem;
+    color: var(--color-ink-faint);
+  }
+
+  .flow-title {
+    margin-top: 0.2rem;
+    font-family: var(--font-display);
+    font-size: 1.75rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--color-ink);
+  }
+
+  .provider-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+    gap: 0.75rem;
+  }
+
+  .provider {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.6rem;
+    height: 3.25rem;
+    padding-inline: 1rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 999px;
+    background: var(--color-paper);
+    font-size: 1rem;
+    font-weight: 500;
+    color: var(--color-ink);
+    transition:
+      border-color 140ms ease,
+      background-color 140ms ease;
+  }
+
+  a.provider:hover {
+    border-color: var(--rx-coffee-lift);
+    background: color-mix(in oklab, var(--rx-coffee) 14%, var(--color-paper));
+  }
+
+  .provider--soon {
+    cursor: default;
+    color: var(--color-ink-faint);
+  }
+
+  .provider--soon .soon-tag {
+    margin-left: 0.25rem;
+  }
+
+  .dropzone {
+    display: flex;
+    align-items: center;
+    gap: 1.5rem;
+    padding: 1.5rem 1.75rem;
+    border: 1.5px dashed var(--color-rule);
+    border-radius: 0.875rem;
+    background:
+      radial-gradient(40% 140% at 100% 50%, color-mix(in oklab, var(--rx-coffee) 10%, transparent), transparent 70%),
+      var(--color-paper-sunk);
+  }
+
+  .notice {
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.75rem;
+    background: var(--color-paper);
+    color: var(--color-ink-soft);
+  }
+
+  .connect-github {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.25rem;
+    padding: 1.5rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.875rem;
+    background: var(--color-paper);
+  }
+
+  .connect-github__mark {
+    display: grid;
+    width: 3rem;
+    height: 3rem;
+    place-items: center;
+    border-radius: 0.75rem;
+    background: var(--color-paper-deep);
+    color: var(--color-ink);
+  }
+
+  .repo-list {
+    margin-top: 1rem;
+    overflow: hidden;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.875rem;
+    background: var(--color-paper);
+  }
+
+  .repo-list > * + * {
+    border-top: 1px solid var(--color-rule-soft);
+  }
+
+  .repo-row {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    padding: 0.9rem 1.1rem;
+  }
+
+  .repo-row:hover {
+    background: var(--color-paper-deep);
+  }
+
+  .repo-row__mark {
+    display: grid;
+    width: 2.25rem;
+    height: 2.25rem;
+    flex: none;
+    place-items: center;
+    border-radius: 0.55rem;
+    background: var(--color-paper-deep);
+    color: var(--color-ink-soft);
+  }
+
+  .configure {
+    overflow: hidden;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.875rem;
+    background: var(--color-paper);
+  }
+
+  .configure__source {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    padding: 1rem 1.5rem;
+    border-bottom: 1px solid var(--color-rule-soft);
+    background: var(--color-paper-sunk);
+  }
+
+  .configure__form {
+    display: block;
+    padding: 1.5rem;
+  }
+
+  .field-label {
+    display: block;
+    font-size: 0.9375rem;
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+
+  .field-hint {
+    display: block;
+    margin-top: 0.3rem;
+    font-size: 0.8125rem;
+    color: var(--color-ink-faint);
+  }
+
   /* Projects as cards: the site's picture leads, because that is how people tell
    * their projects apart. The card does not lift or animate on hover; its edge
    * brightens and the picture comes up a little, nothing more. */

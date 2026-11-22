@@ -131,12 +131,13 @@
 - a new `new_project.rs` page (the start page and its three screens) replacing `NewProjectPage`;
 - tests.
 
-- [ ] **Step 1: Tests:**
+- [x] **Step 1: Tests:**
   - a project created with variables queues its first deployment with a variable set already in place;
   - a bad variable name or folder refuses the whole creation, and nothing is half-made;
   - the *Soon* sources aren't links.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): deploy a repository in one flow`.
+- [x] **Step 2: Implement.**
+  - Outcome: there are three steps, not four. *Deploy* lands on the new deployment's own page, which already shows the stages and the live build log. Variables are pasted as a `.env` file (comments, `export` and quotes allowed) and checked line by line before anything is created. They're written as one version just after the build is queued; the releaser attaches the newest variables at release, so the first deploy gets them. The made-up cost box is gone until billing is real. GitHub's return now lands on the repository step.
+- [x] **Step 3: Commit** `feat(web): deploy a repository in one flow`.
 
 ### Task 6: Project tabs
 
