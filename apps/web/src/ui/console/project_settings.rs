@@ -11,6 +11,7 @@ use super::actions::{
 use super::copy_button::CopyButton;
 use super::shell::{ConsolePage, ConsoleSection, ConsoleShell};
 use super::workspace::{FieldProblem, FormOutcome, state_of};
+use crate::ui::auth::actions::FormState;
 
 #[component]
 pub fn ProjectSettingsPage() -> impl IntoView {
@@ -19,7 +20,26 @@ pub fn ProjectSettingsPage() -> impl IntoView {
     let project = Signal::derive(move || params.read().get("project").unwrap_or_default());
     let build = ServerAction::<SaveBuildSettings>::new();
     let set = ServerAction::<SetVariable>::new();
+    let replace = ServerAction::<SetVariable>::new();
     let remove = ServerAction::<RemoveVariable>::new();
+    // Which variable change ran last, so only its message is on screen. Kept out
+    // here because the section below is rebuilt each time the page reloads.
+    let last = RwSignal::new(None::<Change>);
+    Effect::new(move |_| {
+        if set.version().get() > 0 {
+            last.set(Some(Change::Add));
+        }
+    });
+    Effect::new(move |_| {
+        if replace.version().get() > 0 {
+            last.set(Some(Change::Replace));
+        }
+    });
+    Effect::new(move |_| {
+        if remove.version().get() > 0 {
+            last.set(Some(Change::Remove));
+        }
+    });
     let deploy = ServerAction::<DeployEnvironment>::new();
     let page = Resource::new_blocking(
         move || {
@@ -28,6 +48,7 @@ pub fn ProjectSettingsPage() -> impl IntoView {
                 project.get(),
                 build.version().get(),
                 set.version().get(),
+                replace.version().get(),
                 remove.version().get(),
             )
         },
@@ -62,7 +83,9 @@ pub fn ProjectSettingsPage() -> impl IntoView {
                                         environment_id=settings.environment_id.clone()
                                         variables
                                         set
+                                        replace
                                         remove
+                                        last
                                         deploy
                                         can_deploy=settings.can_change_build
                                     />
@@ -145,26 +168,59 @@ fn BuildSection(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Add,
+    Replace,
+    Remove,
+}
+
+/// One line for a change made from a row: the notice, or the first problem.
+fn as_one_line(state: FormState) -> FormState {
+    match state.problems.into_iter().next() {
+        Some((_, problem)) => FormState::form_problem(problem),
+        None => FormState {
+            problems: Vec::new(),
+            notice: state.notice,
+        },
+    }
+}
+
 #[component]
+#[allow(clippy::too_many_arguments)]
 fn VariablesSection(
     workspace: String,
     environment_id: String,
     variables: VariablesView,
     set: ServerAction<SetVariable>,
+    replace: ServerAction<SetVariable>,
     remove: ServerAction<RemoveVariable>,
+    last: RwSignal<Option<Change>>,
     deploy: ServerAction<DeployEnvironment>,
     can_deploy: bool,
 ) -> impl IntoView {
-    let set_state = Signal::derive(move || state_of(set.value().get()));
-    let remove_state = Signal::derive(move || state_of(remove.value().get()));
+    // The add form's own outcome, shown under it only while it is the latest.
+    let add_state = Signal::derive(move || match last.get() {
+        Some(Change::Add) => state_of(set.value().get()),
+        _ => FormState::default(),
+    });
+    // A row's outcome, shown above the list where the change was made.
+    let row_state = Signal::derive(move || match last.get() {
+        Some(Change::Replace) => as_one_line(state_of(replace.value().get())),
+        Some(Change::Remove) => as_one_line(state_of(remove.value().get())),
+        _ => FormState::default(),
+    });
     let deploy_state = Signal::derive(move || state_of(deploy.value().get()));
-    // The newest of the two outcomes is the one on screen: whichever ran last.
     let changed = Signal::derive(move || {
-        let (set, remove) = (set_state.get(), remove_state.get());
-        if set.notice.is_some() || remove.notice.is_some() {
-            Some(())
-        } else {
-            None
+        (add_state.get().notice.is_some() || row_state.get().notice.is_some()).then_some(())
+    });
+    // After a variable is added, the form is emptied for the next one.
+    let add_form = NodeRef::<leptos::html::Form>::new();
+    Effect::new(move |_| {
+        if add_state.get().notice.is_some()
+            && let Some(form) = add_form.get()
+        {
+            form.reset();
         }
     });
     let VariablesView {
@@ -185,7 +241,7 @@ fn VariablesSection(
                 "Encrypted when saved, and read by your site as ordinary environment variables. A change takes effect on the next deploy."
             </p>
 
-            <FormOutcome state=remove_state/>
+            <FormOutcome state=row_state/>
             {move || changed.get().filter(|()| can_deploy).map(|()| {
                 let (workspace, environment_id) = (deploy_workspace.clone(), deploy_environment.clone());
                 view! {
@@ -212,7 +268,7 @@ fn VariablesSection(
                                 name
                                 can_reveal
                                 can_write
-                                set
+                                set=replace
                                 remove
                             />
                         }).collect_view()}
@@ -221,22 +277,22 @@ fn VariablesSection(
             }}
 
             {can_write.then(|| view! {
-                <ActionForm action=set attr:novalidate=true attr:class="mt-8 max-w-xl">
+                <ActionForm action=set node_ref=add_form attr:novalidate=true attr:class="mt-8 max-w-xl">
                     <h3 class="text-base font-semibold">"Add a variable"</h3>
                     <input type="hidden" name="workspace" value=workspace.clone()/>
                     <input type="hidden" name="environment_id" value=environment_id.clone()/>
                     <label for="variable-name" class="mt-4 block text-base">"Name"</label>
                     <input id="variable-name" name="name" placeholder="API_URL" class="control mt-2 w-full font-mono" autocomplete="off" spellcheck="false"/>
-                    <FieldProblem state=set_state field="name"/>
+                    <FieldProblem state=add_state field="name"/>
                     <label for="variable-value" class="mt-4 block text-base">"Value"</label>
                     <textarea id="variable-value" name="value" rows="3" class="control mt-2 w-full font-mono" autocomplete="off" spellcheck="false"></textarea>
-                    <FieldProblem state=set_state field="value"/>
+                    <FieldProblem state=add_state field="value"/>
                     <div class="mt-4">
                         <button type="submit" class="btn btn--solid" disabled=move || set.pending().get()>
                             {move || if set.pending().get() { "Saving…" } else { "Save variable" }}
                         </button>
                     </div>
-                    <FormOutcome state=set_state/>
+                    <FormOutcome state=add_state/>
                 </ActionForm>
             })}
         </section>
