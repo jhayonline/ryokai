@@ -72,7 +72,7 @@ This milestone is worth the discipline it takes to stop there. It proves the har
 
 **Done when:** Next.js, Laravel, Django and a static site each build from a real repository and produce a digest-pinned Artifact. Laravel is the one to get working first — it is the inspiration for the product, it is common locally, and php-fpm plus nginx plus a queue worker plus a scheduler is the fiddliest of the four. If Laravel works, the others are easier.
 
-**Progress.** The GitHub App half is in the Rust web app ([plan](./superpowers/plans/2026-11-21-projects-github.md)). A workspace connects an installation that GitHub confirms the person can see, lists its repositories, creates a project with a production environment and a queued first deployment, and receives pushes and pull requests through a signed webhook into `git_events`, which `forge` matches to environments. Private repositories wait on `forge` minting installation tokens for its clone; until then it builds public ones.
+**Progress.** The GitHub App half is in the Rust web app ([plan](./superpowers/plans/2026-11-21-projects-github.md)). A workspace connects an installation that GitHub confirms the person can see, lists its repositories, creates a project with a production environment and a queued first deployment, and receives pushes and pull requests through a signed webhook into `git_events`, which `forge` matches to environments. `forge` clones private repositories with an installation token scoped to the one repository and passed to git as a header, never in the clone URL.
 
 ---
 
@@ -88,6 +88,11 @@ Join phases 2 and 3 into the actual product experience.
 - Readiness-gated cut-over, automatic rollback on probe failure with the probe output shown.
 - Rollback to an earlier Revision without a rebuild.
 - Default `<environment>-<project>-<workspace>.ryokai.app` URLs on the wildcard certificate.
+
+**Progress.** The console side is in the Rust web app ([deployments plan](./superpowers/plans/2026-11-22-deployments-project-page.md), [settings plan](./superpowers/plans/2026-11-22-project-settings-env-vars.md)):
+- **Deploying:** deploy, with the head commit recorded; a deployment list and per-deployment pages showing stages, failure reasons and live build logs through `relay`; revisions with rollback that rebuilds nothing; and a project header with a picture of the live site taken by `lens`.
+- **Environment variables:** encrypted, versioned and append-only. The web tier decrypts a set only to apply one change or to reveal one value, with an audit entry; `conductor` decrypts it for the running site.
+- **Still to do:** the end-to-end run in the cluster. `deploy/local/workers.sh` runs the workers against a local cluster, but a real repository going live through it hasn't been watched yet.
 
 **Done when:** **GitHub → select repository → deploy → live URL, with no manual steps.** This is the product. Everything after this phase makes it sustainable, affordable or safe — but from here the thing can be demonstrated to a real developer and the feedback is worth more than the next three phases of planning.
 

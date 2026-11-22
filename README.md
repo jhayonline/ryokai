@@ -51,8 +51,23 @@ Repositories connect through a GitHub App. A workspace connects an installation
 (checked with GitHub, so nobody can attach someone else's), picks a repository, and
 gets a project with a production environment and a queued first deployment for the
 `forge` worker to build. Pushes and pull requests arrive through a signed webhook
-and are recorded for `forge`. The remaining dashboard pages (deployments, project
-detail, usage and billing) still show fixtures; their data comes next.
+and are recorded for `forge`, which clones private repositories with a short-lived,
+read-only token for that one repository.
+
+Deploying is real. A project page shows a picture of the live site (taken by the
+`lens` worker through a credential-less headless browser), its address with a copy
+button, its revisions with one-click rollback that rebuilds nothing, and its recent
+builds. Deploy records the branch's head commit, cancels a build still in flight,
+and queues a new one. The deployment list and each deployment's page show the stage
+it has reached, the reason in plain words when it failed, and the build log, live
+through `relay` while it runs.
+
+Project settings are real too: the branch and folder a project builds, and its
+environment variables. Variables are encrypted with the same key `conductor` uses
+to hand them to the running site, written as a new version on every change (so a
+rollback restores the variables a revision shipped with), listed by name, and
+revealed one at a time with an audit entry. Usage and billing still show fixtures;
+they wait on metering.
 
 ## Running locally
 

@@ -63,9 +63,9 @@ This is the last missing piece of the roadmap's Phase 4: "SecretBundle managemen
 - Create: `db/migration/src/m0042_secret_bundles_append_only.rs`
 - Modify: `db/migration/src/lib.rs`, migration count tests, `db/SCHEMA.md`
 
-- [ ] **Step 1: Failing test:** as `ryokai_app`, an `UPDATE` or `DELETE` on `secret_bundles` is refused, while `INSERT` and `SELECT` within scope still work.
-- [ ] **Step 2: Migration:** `REVOKE UPDATE, DELETE ON secret_bundles FROM ryokai_app`.
-- [ ] **Step 3: Commit** `feat(db): make environment variable versions append-only`.
+- [x] **Step 1: Failing test:** as `ryokai_app`, an `UPDATE` or `DELETE` on `secret_bundles` is refused, while `INSERT` and `SELECT` within scope still work.
+- [x] **Step 2: Migration:** `REVOKE UPDATE, DELETE ON secret_bundles FROM ryokai_app`.
+- [x] **Step 3: Commit** `feat(db): make environment variable versions append-only`.
 
 ### Task 2: Sealing and the variables service
 
@@ -79,7 +79,7 @@ This is the last missing piece of the roadmap's Phase 4: "SecretBundle managemen
 - `reveal(db, ws, actor, env, name) -> Option<String>` (`secret.read`; audited).
 - `set(db, ws, actor, env, name, value, request)` and `remove(db, ws, actor, env, name, request)`, each returning the new version (`secret.write`; locked; audited).
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Failing tests:**
   - **Encryption:**
     - a round trip;
     - opening the old API's pinned bundle with key `[7; 32]`;
@@ -92,8 +92,8 @@ This is the last missing piece of the roadmap's Phase 4: "SecretBundle managemen
     - two concurrent sets of different names both survive;
     - reveal writes `secret.revealed`, and no audit payload contains a value.
   - **Rules:** reserved names, bad names, the count limit and the size limit are each refused with their reason.
-- [ ] **Step 2: Implement.**
-- [ ] **Step 3: Commit** `feat(web): store environment variables encrypted and versioned`.
+- [x] **Step 2: Implement.**
+- [x] **Step 3: Commit** `feat(web): store environment variables encrypted and versioned`.
 
 ### Task 3: Branch and folder
 
@@ -101,13 +101,13 @@ This is the last missing piece of the roadmap's Phase 4: "SecretBundle managemen
 - Modify: `apps/web/src/backend/services/projects.rs` (or a new `environments.rs`), `apps/web/src/backend/flows/workspace.rs`
 - Create: `apps/web/tests/project_settings.rs`
 
-- [ ] **Step 1: Failing tests** (against the fake GitHub):
+- [x] **Step 1: Failing tests** (against the fake GitHub):
   - changing the branch to one that exists is saved and audited;
   - a branch that doesn't exist is refused with "There is no branch called …";
   - a folder with `..` or a leading `/` is refused;
   - without `environment.deploy`, the change is refused.
-- [ ] **Step 2: Implement.** The GitHub check runs outside the transaction, as Deploy's head-commit lookup does.
-- [ ] **Step 3: Commit** `feat(web): change a project's branch and build folder`.
+- [x] **Step 2: Implement.** The GitHub check runs outside the transaction, as Deploy's head-commit lookup does.
+- [x] **Step 3: Commit** `feat(web): change a project's branch and build folder`.
 
 ### Task 4: The settings page
 
@@ -124,24 +124,26 @@ This is the last missing piece of the roadmap's Phase 4: "SecretBundle managemen
   - **After any change:** a notice that it applies on the next deploy, with **Deploy now**.
 - People without `secret.write` see the names and no editing controls. People without `secret.list` don't see the section at all.
 
-- [ ] **Step 1: Tests:**
+- [x] **Step 1: Tests:**
   - the page renders the real branch and folder, and lists names but no values;
   - reveal returns the value only to `secret.read`;
   - the project page's Settings button links here;
   - an observer sees no forms.
-- [ ] **Step 2: Implement**, with server functions as in earlier pages (`load_project_settings`, `save_build_settings`, `set_variable`, `remove_variable`, `reveal_variable`).
-- [ ] **Step 3: Commit** `feat(web): add project settings with environment variables`.
+- [x] **Step 2: Implement**, with server functions as in earlier pages (`load_project_settings`, `save_build_settings`, `set_variable`, `remove_variable`, `reveal_variable`).
+  - Outcome: the page shows when the variables last changed but not who changed them; who is in the audit log. Replace and Remove open in place with `<details>`, so they work without the script. Reveal needs it.
+- [x] **Step 3: Commit** `feat(web): add project settings with environment variables`.
 
 ### Task 5: Acceptance gate
 
-- [ ] **Step 1:** Full suite, clippy, browser build and release build.
+- [x] **Step 1:** Full suite, clippy, browser build and release build.
+  - Outcome: all green. One run had `project_page`'s sign-up fail under the load of the whole suite; it passed alone three times and in a full rerun of the web suite (250 tests), so it is recorded here in case it recurs.
 - [ ] **Step 2:** Manual check in the browser:
   - add `HELLO=world`, reveal it, replace it and remove it;
   - change the branch to a non-existent one and see the refusal;
   - check the audit log shows names only.
 
   With the cluster (on Wi-Fi), a deploy should then show the variable in the running pod's environment.
-- [ ] **Step 3: Docs:** README status and ROADMAP Phase 4 progress; tick this plan.
+- [x] **Step 3: Docs:** README status and ROADMAP Phase 4 progress; tick this plan.
 - [ ] **Step 4: Commit** `docs: record project settings completion`.
 
 ## Done when

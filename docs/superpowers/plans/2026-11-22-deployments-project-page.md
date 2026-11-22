@@ -176,12 +176,13 @@ The **project list** rows gain a small version of the picture.
 
 ### Task 8: Acceptance gate
 
-- [ ] **Step 1: Full suite**, the workers' tests, and the release build.
-- [ ] **Step 2: Manual smoke** with a public repository and `forge`, `releaser`, `relay` and `lens` running:
+- [x] **Step 1: Full suite**, the workers' tests, and the release build.
+  - Outcome: 461 tests passed, with clippy and the browser build clean, and both release builds made.
+- [ ] **Step 2: Manual smoke** (the browser half done: deploy queues with its commit, the confirmation stays, the deployment page shows its stages; the cluster half waits on a Wi-Fi session, with `deploy/local/workers.sh` ready for it) with a public repository and `forge`, `releaser`, `relay` and `lens` running:
   - deploy, and watch the build log live;
   - see the picture appear on the project page and in the list, then copy the address;
   - roll back, and see the revision marked serving.
-- [ ] **Step 3: Docs:** README status, ROADMAP progress under phase 4, `workers/lens/README.md`, tick this plan.
+- [x] **Step 3: Docs:** README status, ROADMAP progress under phase 4, `workers/lens/README.md`, tick this plan.
 - [ ] **Step 4: Commit** `docs: record deployments and project page completion`.
 
 ## Done when
