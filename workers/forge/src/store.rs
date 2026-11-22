@@ -24,6 +24,8 @@ pub struct Work {
     pub root_directory: String,
     pub repository_full_name: String,
     pub provider: String,
+    /// The GitHub App installation that can read the repository.
+    pub installation_id: String,
 }
 
 impl Store {
@@ -89,7 +91,8 @@ impl Store {
                         p.slug AS project_slug,
                         w.slug AS workspace_slug,
                         gs.repository_full_name,
-                        gs.provider::text AS provider
+                        gs.provider::text AS provider,
+                        gs.installation_id
                  FROM deployments d
                  JOIN environments e ON e.id = d.environment_id
                  JOIN projects    p ON p.id = e.project_id
@@ -111,6 +114,7 @@ impl Store {
             root_directory: row.get("root_directory"),
             repository_full_name: context.get("repository_full_name"),
             provider: context.get("provider"),
+            installation_id: context.get("installation_id"),
         }))
     }
 

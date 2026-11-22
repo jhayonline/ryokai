@@ -11,6 +11,7 @@
 //! customer code.
 
 use crate::detect::Repository;
+use crate::github::GitAuth;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
@@ -48,12 +49,23 @@ pub struct Checkout {
 impl Checkout {
     /// Shallow-clones a single branch and reads what detection needs.
     ///
-    /// `clone_url` may carry a short-lived token and is therefore passed as an
-    /// argument to git, never through a shell.
-    pub async fn fetch(clone_url: &str, branch: &str, root_directory: &str) -> Result<Self> {
+    /// `auth`, for a private repository, goes to git as a header setting on the
+    /// command line, never through a shell and never into the checkout's config.
+    pub async fn fetch(
+        clone_url: &str,
+        auth: Option<&GitAuth>,
+        branch: &str,
+        root_directory: &str,
+    ) -> Result<Self> {
         let directory = std::env::temp_dir().join(format!("ryokai-forge-{}", uuid::Uuid::new_v4()));
 
         let clone = Command::new("git")
+            // Only the credentials given here: no credential helper (a developer's
+            // keychain would quietly answer for a repository the app cannot read),
+            // and no prompt, which would wait forever for a person who is not there.
+            .args(["-c", "credential.helper="])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(auth.map(GitAuth::git_args).into_iter().flatten())
             .args([
                 "clone",
                 "--depth",

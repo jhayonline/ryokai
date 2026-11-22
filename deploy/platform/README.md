@@ -32,10 +32,14 @@ kubectl -n ryokai-system create secret generic ryokai-conductor \
 ```
 
 Each worker reads its own Secret, `ryokai-<worker>`, carrying at least
-`RYOKAI_<WORKER>_DATABASE_URL`. Three carry more:
+`RYOKAI_<WORKER>_DATABASE_URL`. Several carry more:
 
 - `ryokai-conductor` also holds `RYOKAI_SECRET_KEY`
 - `ryokai-relay` also holds `TOKEN_SIGNING_KEY`
+- `ryokai-forge` also holds `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` (the PEM
+  text), the same values the web app uses, to read private repositories. Without
+  them `forge` builds public repositories only. It asks for a token per build that
+  can read that one repository for at most an hour.
 - `ryokai-lens` also holds `LENS_STORAGE_ACCESS_KEY` and `LENS_STORAGE_SECRET_KEY`,
   to sign upload URLs for `capture`, which holds no credentials at all
   (`40-pictures.yaml`)

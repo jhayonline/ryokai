@@ -7,6 +7,7 @@
 
 mod config;
 mod detect;
+mod github;
 mod job;
 mod metrics;
 mod registry;
@@ -57,6 +58,10 @@ async fn main() -> Result<()> {
         .await
         .context("connecting to the Kubernetes API")?;
     let registry = registry::Registry::new(&config.registry_api)?;
+    let github = github::App::from_env().context("reading the GitHub App settings")?;
+    if github.is_none() {
+        tracing::warn!("GITHUB_APP_ID is not set: only public repositories can be built");
+    }
     let mut store = Store::connect(&config.database_url).await?;
 
     let gauges = std::sync::Arc::new(metrics::Metrics::default());
@@ -109,7 +114,7 @@ async fn main() -> Result<()> {
                     gauges.queue_depth.set(waiting);
                 }
 
-                match take_one(&store, &kube, &registry, &config).await {
+                match take_one(&store, &kube, &registry, github.as_ref(), &config).await {
                     Ok(Some(true)) => gauges.builds_succeeded.increment(),
                     Ok(Some(false)) => gauges.builds_failed.increment(),
                     // Nothing was claimed, which is the usual case.
@@ -133,6 +138,7 @@ async fn take_one(
     store: &Store,
     kube: &kube::Client,
     registry: &registry::Registry,
+    github: Option<&github::App>,
     config: &Config,
 ) -> Result<Option<bool>> {
     let Some(work) = store.claim(&config.region).await? else {
@@ -146,7 +152,7 @@ async fn take_one(
     // Every failure path below reports a reason written for the developer. The
     // underlying error goes to the platform's own logs, because it frequently names
     // internals that would mean nothing to them.
-    if let Err(error) = build(store, kube, registry, config, &work, &mut log).await {
+    if let Err(error) = build(store, kube, registry, github, config, &work, &mut log).await {
         tracing::error!(deployment = %work.deployment_id, "build failed: {error:#}");
         log.platform(store, &format!("Build failed: {error}")).await;
         store
@@ -162,6 +168,7 @@ async fn build(
     store: &Store,
     kube: &kube::Client,
     registry: &registry::Registry,
+    github: Option<&github::App>,
     config: &Config,
     work: &Work,
     log: &mut LogWriter,
@@ -178,14 +185,36 @@ async fn build(
     )
     .await;
 
-    let checkout = Checkout::fetch(&clone_url, &work.branch, &work.root_directory)
-        .await
-        .with_context(|| {
-            format!(
-                "could not read {} on branch {}",
-                work.repository_full_name, work.branch
-            )
-        })?;
+    // Asked for on every build, public or private: whether a repository is private
+    // can change, and a token for a public one costs one request. Without the app,
+    // only public repositories can be read.
+    let auth = match github {
+        Some(app) => Some(
+            app.read_access(&work.installation_id, &work.repository_full_name)
+                .await
+                .with_context(|| {
+                    format!(
+                        "Ryokai's GitHub App cannot read {}. Check that it is still installed and has access to this repository",
+                        work.repository_full_name
+                    )
+                })?,
+        ),
+        None => None,
+    };
+
+    let checkout = Checkout::fetch(
+        &clone_url,
+        auth.as_ref(),
+        &work.branch,
+        &work.root_directory,
+    )
+    .await
+    .with_context(|| {
+        format!(
+            "could not read {} on branch {}",
+            work.repository_full_name, work.branch
+        )
+    })?;
 
     let detection = detect::detect(&checkout.repository);
     let commit = checkout.commit.clone();
@@ -238,6 +267,7 @@ async fn build(
         deployment_id: work.deployment_id,
         workspace_id: work.workspace_id,
         clone_url,
+        auth,
         branch: work.branch.clone(),
         root_directory: work.root_directory.clone(),
         image_ref: image_ref.clone(),

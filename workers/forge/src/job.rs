@@ -8,6 +8,7 @@
 //! Pure functions, so what the sandbox actually permits is asserted in unit tests
 //! rather than inferred from a cluster that happens to be configured correctly today.
 
+use crate::github::GitAuth;
 use k8s_openapi::api::batch::v1::{Job, JobSpec};
 use k8s_openapi::api::core::v1::{
     Capabilities, Container, EmptyDirVolumeSource, EnvVar, PodSecurityContext, PodSpec,
@@ -52,9 +53,13 @@ pub struct BuildRequest {
     pub deployment_id: Uuid,
     pub workspace_id: Uuid,
 
-    /// Clone URL. For a private repository this already carries a short-lived
-    /// installation token, which is why it is never logged.
+    /// Clone URL, without credentials.
     pub clone_url: String,
+
+    /// For a private repository: a short-lived, read-only token for this one
+    /// repository, given to git as a header so it is never written into the
+    /// checkout that the build reads.
+    pub auth: Option<GitAuth>,
     pub branch: String,
 
     /// Subdirectory to build, or empty for the repository root.
@@ -182,20 +187,26 @@ fn fetch_container(request: &BuildRequest) -> Container {
     Container {
         name: "fetch".to_owned(),
         image: Some("alpine/git:2.49.1".to_owned()),
-        // The URL is passed as an argument rather than interpolated into a shell
-        // string. It can carry an installation token, and a token that reaches a
-        // command line can reach a log.
+        // Arguments rather than a shell string: the header setting carries an
+        // installation token, and a token interpolated into shell text can reach a log.
         command: Some(vec!["git".to_owned()]),
-        args: Some(vec![
-            "clone".to_owned(),
-            "--depth".to_owned(),
-            "1".to_owned(),
-            "--single-branch".to_owned(),
-            "--branch".to_owned(),
-            request.branch.clone(),
-            request.clone_url.clone(),
-            "/workspace".to_owned(),
-        ]),
+        args: Some(
+            request
+                .auth
+                .iter()
+                .flat_map(GitAuth::git_args)
+                .chain([
+                    "clone".to_owned(),
+                    "--depth".to_owned(),
+                    "1".to_owned(),
+                    "--single-branch".to_owned(),
+                    "--branch".to_owned(),
+                    request.branch.clone(),
+                    request.clone_url.clone(),
+                    "/workspace".to_owned(),
+                ])
+                .collect(),
+        ),
         volume_mounts: Some(vec![mount("workspace", "/workspace")]),
         security_context: Some(hardened()),
         resources: Some(resources("250m", "256Mi", "500m", "512Mi")),
@@ -364,7 +375,8 @@ mod tests {
         BuildRequest {
             deployment_id: Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap(),
             workspace_id: Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
-            clone_url: "https://x-access-token:ghs_secret@github.com/ama/checkout.git".to_owned(),
+            clone_url: "https://github.com/ama/checkout.git".to_owned(),
+            auth: Some(GitAuth::installation_token("ghs_secret")),
             branch: "main".to_owned(),
             root_directory: String::new(),
             image_ref: "registry:5000/ama/checkout:abc123".to_owned(),
@@ -457,11 +469,18 @@ mod tests {
         let spec = pod(&request());
         let fetch = &spec.init_containers.as_ref().unwrap()[0];
 
-        // The URL carries a short-lived installation token for a private repository.
-        // Interpolated into `sh -c`, it would end up in the pod's command line, which
-        // anyone who can describe the pod can read.
+        // The token travels as a header setting given straight to git: not shell
+        // text, and not in the URL, which git would save into the checkout's
+        // `.git/config` where the build could read it.
         assert_eq!(fetch.command.clone().unwrap(), vec!["git".to_owned()]);
-        assert!(fetch.args.clone().unwrap().contains(&request().clone_url));
+        let args = fetch.args.clone().unwrap();
+        assert_eq!(args[..2], request().auth.unwrap().git_args());
+        assert_eq!(args[2], "clone");
+        assert!(args.contains(&request().clone_url));
+        assert!(
+            args.iter().all(|arg| !arg.contains("ghs_secret")),
+            "only base64 in the header"
+        );
         assert!(
             !fetch
                 .command

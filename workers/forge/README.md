@@ -21,7 +21,23 @@ RYOKAI_BUILDER_IMAGE="ryokai-registry:5000/paketo/builder:jammy-full" \
 RYOKAI_REGISTRY_PUSH_HOST="ryokai-registry:5000" \
 RYOKAI_REGISTRY_API="http://localhost:5050" \
 RYOKAI_INSECURE_REGISTRIES="ryokai-registry:5000" \
+GITHUB_APP_ID=... GITHUB_APP_PRIVATE_KEY_PATH=~/path/to/app.private-key.pem \
   workers/target/debug/ryokai-forge
+```
+
+With `GITHUB_APP_ID` and the key (`GITHUB_APP_PRIVATE_KEY` as PEM text, or
+`GITHUB_APP_PRIVATE_KEY_PATH`), forge reads private repositories: for each build it
+asks the Ryokai GitHub App for a token that can read that one repository, for an hour
+at most. The token reaches git as a header setting, never in the clone URL, because
+git saves the URL into the checkout's `.git/config` and the build, which runs the
+customer's code, reads the checkout. Without the app, only public repositories build.
+
+To check against real GitHub (it clones the repository, then checks that it cannot
+without the token):
+
+```sh
+FORGE_LIVE_INSTALLATION=<installation id> FORGE_LIVE_REPOSITORY=owner/name FORGE_LIVE_BRANCH=main \
+  cargo test --manifest-path workers/Cargo.toml -p ryokai-forge live
 ```
 
 The builder image has to be reachable from inside the cluster. Locally, push it into
