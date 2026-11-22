@@ -141,7 +141,11 @@ async fn an_owner_manages_the_team_from_the_page() {
     let page = ama.page(&app, &team).await;
     assert!(page.contains("kojo@example.com"), "{page}");
     assert!(page.contains("efua@example.com"));
-    assert!(page.contains("invited"), "the pending member is marked");
+    assert!(
+        page.contains("Invitations") && page.contains("invitation sent"),
+        "pending members are listed apart and marked"
+    );
+    assert!(page.contains("Roles") && page.contains("role-line--yours"));
     assert!(page.contains("Role for kojo@example.com"), "{page}");
 
     let kojo_id = ama.member_id(&app, "kojo@example.com").await;

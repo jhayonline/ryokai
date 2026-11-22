@@ -146,7 +146,7 @@ pub fn TeamPage() -> impl IntoView {
                 <PageHeader
                     art=Art::Team
                     title="Team"
-                    description="An observer reads. An engineer deploys and reads secret values. A maintainer runs the workspace. An owner also pays for it."
+                    description="The people in this workspace, and what each of them can do."
                 />
 
                 <Suspense>
@@ -158,22 +158,53 @@ pub fn TeamPage() -> impl IntoView {
                         };
                         let invitable = team.invitable_roles.clone();
                         let assignable = team.assignable_roles.clone();
-                        let count = team.members.len();
+                        let mine = team
+                            .members
+                            .iter()
+                            .find(|member| member.you)
+                            .map(|member| member.role.clone())
+                            .unwrap_or_default();
+                        let (joined, invited): (Vec<_>, Vec<_>) =
+                            team.members.into_iter().partition(|member| !member.pending);
+                        let invited_list = (!invited.is_empty()).then(|| {
+                            let count = invited.len();
+                            let assignable = assignable.clone();
+                            view! {
+                                <section class="mt-8">
+                                    <div class="section-head">
+                                        <h3 class="flex items-center gap-2">"Invitations" <span class="count">{count}</span></h3>
+                                    </div>
+                                    <ul class="row-list">
+                                        {invited.into_iter().map(|member| view! {
+                                            <Member member assignable=assignable.clone() slug change remove/>
+                                        }).collect_view()}
+                                    </ul>
+                                </section>
+                            }
+                        });
+                        let count = joined.len();
                         view! {
-                            <div class="max-w-4xl">
-                                <div class="section-head">
-                                    <h3>{if count == 1 { "One member".to_owned() } else { format!("{count} members") }}</h3>
+                            <div class="grid items-start gap-8 xl:grid-cols-[minmax(0,1fr)_23rem]">
+                                <div class="min-w-0">
+                                    <section>
+                                        <div class="section-head">
+                                            <h3 class="flex items-center gap-2">"Members" <span class="count">{count}</span></h3>
+                                        </div>
+                                        <FormOutcome state=row_state/>
+                                        <ul class="row-list">
+                                            {joined.into_iter().map(|member| view! {
+                                                <Member member assignable=assignable.clone() slug change remove/>
+                                            }).collect_view()}
+                                        </ul>
+                                    </section>
+                                    {invited_list}
                                 </div>
-                                <FormOutcome state=row_state/>
-                                <ul class="row-list">
-                                    {team.members.into_iter().map(|member| view! {
-                                        <Member member assignable=assignable.clone() slug change remove/>
-                                    }).collect_view()}
-                                </ul>
-
-                                {(!invitable.is_empty()).then(|| view! {
-                                    <InviteForm slug invite state=invite_state roles=invitable/>
-                                })}
+                                <aside class="flex flex-col gap-5">
+                                    {(!invitable.is_empty()).then(|| view! {
+                                        <InviteForm slug invite state=invite_state roles=invitable/>
+                                    })}
+                                    <Roles mine/>
+                                </aside>
                             </div>
                         }.into_any()
                     })}
@@ -196,35 +227,72 @@ fn InviteForm(
         "observer"
     };
     view! {
-        <ActionForm action=invite attr:novalidate=true attr:class="setting mt-8">
+        <ActionForm action=invite attr:novalidate=true attr:class="side-card">
             <input type="hidden" name="workspace" value=move || slug.get()/>
-            <div class="setting__body">
-                <h3 class="setting__title">"Invite someone"</h3>
-                <p class="setting__text">"They get an email with a link to set a password."</p>
-                <div class="mt-4 grid gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
-                    <label class="block">
-                        <span class="field-label">"Email"</span>
-                        <input id="invite-email" name="email" type="email" placeholder="ama@example.com" class="control mt-2 h-11 w-full"/>
-                        <FieldProblem state field="email"/>
-                    </label>
-                    <label class="block">
-                        <span class="field-label">"Role"</span>
-                        <select id="role" name="role" class="control mt-2 h-11 w-full">
-                            {roles.into_iter().map(|role| {
-                                let selected = role == default_role;
-                                view! { <option value=role.clone() selected=selected>{role.clone()}</option> }
-                            }).collect_view()}
-                        </select>
-                        <FieldProblem state field="role"/>
-                    </label>
-                </div>
-                <FormOutcome state/>
-            </div>
-            <div class="setting__foot">
-                <span>"Until they use the link they have no access, so a mistyped address costs nothing."</span>
-                <button type="submit" class="btn btn--solid h-9 px-4">"Send invitation"</button>
-            </div>
+            <h3 class="side-card__title">"Invite someone"</h3>
+            <label class="mt-4 block">
+                <span class="field-label">"Email"</span>
+                <input id="invite-email" name="email" type="email" placeholder="ama@example.com" class="control mt-2 h-10 w-full"/>
+                <FieldProblem state field="email"/>
+            </label>
+            <label class="mt-4 block">
+                <span class="field-label">"Role"</span>
+                <select id="role" name="role" class="control mt-2 h-10 w-full">
+                    {roles.into_iter().map(|role| {
+                        let selected = role == default_role;
+                        view! { <option value=role.clone() selected=selected>{role.clone()}</option> }
+                    }).collect_view()}
+                </select>
+                <FieldProblem state field="role"/>
+            </label>
+            <button type="submit" class="btn btn--solid mt-5 w-full">"Send invitation"</button>
+            <FormOutcome state/>
+            <p class="mt-3 text-[0.8125rem] leading-relaxed text-ink-faint">
+                "They get an email with a link to set a password. Until they use it they have no access, so a mistyped address costs nothing."
+            </p>
         </ActionForm>
+    }
+}
+
+/// What each role can do, with the viewer's own marked.
+#[component]
+fn Roles(mine: String) -> impl IntoView {
+    const ROLES: [(&str, &str); 4] = [
+        (
+            "owner",
+            "Everything, including billing and deleting the workspace.",
+        ),
+        (
+            "maintainer",
+            "Runs the workspace: the team, settings and environment variables.",
+        ),
+        (
+            "engineer",
+            "Creates projects and deploys them, and can read variable values.",
+        ),
+        (
+            "observer",
+            "Sees projects, deployments and logs, and changes nothing.",
+        ),
+    ];
+    view! {
+        <section class="side-card">
+            <h3 class="side-card__title">"Roles"</h3>
+            <ul class="mt-3 flex flex-col">
+                {ROLES.into_iter().map(|(role, text)| {
+                    let yours = role == mine;
+                    view! {
+                        <li class=if yours { "role-line role-line--yours" } else { "role-line" }>
+                            <span class="flex items-center gap-2">
+                                <span class="font-semibold capitalize text-ink">{role}</span>
+                                {yours.then(|| view! { <span class="you-tag">"you"</span> })}
+                            </span>
+                            <span class="mt-0.5 block text-[0.8125rem] leading-relaxed text-ink-soft">{text}</span>
+                        </li>
+                    }
+                }).collect_view()}
+            </ul>
+        </section>
     }
 }
 
@@ -271,7 +339,7 @@ fn Member(
             <ActionForm action=change attr:class="flex items-center gap-2">
                 <input type="hidden" name="workspace" value=move || slug.get()/>
                 <input type="hidden" name="member_id" value=id/>
-                <select name="role" aria-label=label class="control h-9" on:change=submit_on_change>
+                <select name="role" aria-label=label class="role-select" on:change=submit_on_change>
                     {assignable.into_iter().map(|option| {
                         let selected = option == role;
                         view! { <option value=option.clone() selected=selected>{option.clone()}</option> }
@@ -318,12 +386,12 @@ fn Member(
                     <span class="flex items-center gap-2">
                         <span class="truncate font-semibold text-ink">{name}</span>
                         {you.then(|| view! { <span class="text-[0.8125rem] text-ink-faint">"you"</span> })}
-                        {pending.then(|| view! { <span class="badge badge--working">"invited"</span> })}
+                        {pending.then(|| view! { <span class="badge badge--working">"invitation sent"</span> })}
                     </span>
                     <span class="block truncate text-[0.875rem] text-ink-faint">{email}</span>
                 </span>
                 <span class="shrink-0">{role_cell}</span>
-                <span class="w-16 shrink-0 text-right">{action_cell}</span>
+                <span class="flex w-20 shrink-0 justify-end">{action_cell}</span>
             </div>
             {move || confirming.get().then(|| {
                 let remove_id = remove_id.clone();

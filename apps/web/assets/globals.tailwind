@@ -2050,6 +2050,103 @@ html:has(.console) {
     color: var(--rx-coffee-bright);
   }
 
+  .count {
+    display: inline-grid;
+    min-width: 1.4rem;
+    height: 1.4rem;
+    place-items: center;
+    padding-inline: 0.4rem;
+    border-radius: 999px;
+    background: var(--color-paper-deep);
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--color-ink-soft);
+  }
+
+  .side-card {
+    display: block;
+    padding: 1.25rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.875rem;
+    background: var(--color-paper);
+  }
+
+  .side-card__title {
+    font-size: 1.0625rem;
+    font-weight: 600;
+    color: var(--color-ink);
+  }
+
+  .you-tag {
+    font-size: 0.75rem;
+    color: var(--rx-coffee-bright);
+  }
+
+  .role-line {
+    padding: 0.7rem 0.75rem;
+    border-radius: 0.6rem;
+  }
+
+  .role-line + .role-line {
+    margin-top: 0.15rem;
+  }
+
+  .role-line--yours {
+    background: color-mix(in oklab, var(--rx-coffee) 18%, var(--color-paper));
+  }
+
+  /* A member's role: a pill, and when the viewer may change it, a pill that opens. */
+  .role-pill,
+  .role-select {
+    display: inline-flex;
+    align-items: center;
+    height: 2rem;
+    padding: 0 0.85rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 999px;
+    background-color: var(--color-paper-deep);
+    font-size: 0.875rem;
+    color: var(--color-ink);
+    text-transform: capitalize;
+  }
+
+  .role-select {
+    appearance: none;
+    padding-right: 2rem;
+    cursor: pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23a6a6b0' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.65rem center;
+    background-size: 0.85rem;
+    transition: border-color 140ms ease;
+  }
+
+  .role-select:hover {
+    border-color: #3d3d46;
+  }
+
+  .role-pill {
+    background: none;
+    color: var(--color-ink-soft);
+  }
+
+  /* A destructive action on a row: quiet until it is wanted. */
+  .row-action {
+    padding: 0.3rem 0.65rem;
+    border-radius: 0.45rem;
+    font-size: 0.875rem;
+    color: var(--color-ink-faint);
+    transition:
+      color 140ms ease,
+      background-color 140ms ease;
+  }
+
+  .row-action:hover,
+  .row-action[aria-expanded="true"] {
+    background: var(--color-fail-wash);
+    color: var(--color-fail);
+  }
+
   .audit-change {
     display: block;
     margin-top: 0.5rem;
