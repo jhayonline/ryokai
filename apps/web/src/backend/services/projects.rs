@@ -415,6 +415,36 @@ pub struct ProjectDetail {
     pub published_at: Option<DateTimeWithTimeZone>,
 }
 
+/// `https://<hostname>`, with the port sites are published on when it is not 443.
+#[must_use]
+pub fn public_url(hostname: &str) -> String {
+    format!("https://{}", site_address(hostname))
+}
+
+/// A site's address as a person types it: the hostname, plus `:<port>` when sites are
+/// published somewhere other than 443.
+///
+/// Production serves on 443, so this is just the hostname. A local cluster publishes
+/// its ingress on 9443 (deploy/cluster/k3d.yaml), and `RYOKAI_SITES_PORT` says so;
+/// without it every address in the console would lead to a refused connection.
+#[must_use]
+pub fn site_address(hostname: &str) -> String {
+    with_port(hostname, sites_port())
+}
+
+fn sites_port() -> Option<u16> {
+    std::env::var("RYOKAI_SITES_PORT")
+        .ok()
+        .and_then(|port| port.trim().parse().ok())
+}
+
+fn with_port(hostname: &str, port: Option<u16>) -> String {
+    match port {
+        Some(port) if port != 443 => format!("{hostname}:{port}"),
+        _ => hostname.to_owned(),
+    }
+}
+
 /// A project by slug, with its production environment.
 ///
 /// # Errors
@@ -466,8 +496,22 @@ pub async fn detail(
         root_directory: found.try_get("", "root_directory")?,
         region: found.try_get("", "region")?,
         status: found.try_get("", "status")?,
-        public_url: (!hostname.is_empty()).then(|| format!("https://{hostname}")),
+        public_url: (!hostname.is_empty()).then(|| public_url(&hostname)),
         active_version: found.try_get("", "active_version")?,
         published_at: found.try_get("", "published_at")?,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_address_names_the_port_only_when_it_is_not_the_default() {
+        let host = "production-site-acme-1a2b3c.ryokai.test";
+        assert_eq!(super::with_port(host, None), host);
+        assert_eq!(super::with_port(host, Some(443)), host);
+        assert_eq!(
+            super::with_port(host, Some(9443)),
+            "production-site-acme-1a2b3c.ryokai.test:9443"
+        );
+    }
 }

@@ -1608,7 +1608,9 @@ mod server {
                 .filter(|_| storage)
                 .map(|id| format!("/{workspace}/projects/{}/preview.webp?v={id}", project.slug)),
             status,
-            address: project.hostname,
+            address: project
+                .hostname
+                .map(|host| crate::backend::services::projects::site_address(&host)),
             repository: project.repository,
             branch: project.branch,
             last: project.last_deployment.map(|last| super::LastDeployLine {
