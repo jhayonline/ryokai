@@ -14,6 +14,9 @@ pub struct Config {
     /// The buildpack builder image, as the cluster can pull it.
     pub builder_image: String,
 
+    /// The builder image's user. Must match it exactly; see `job::BuilderUser`.
+    pub builder_user: crate::job::BuilderUser,
+
     /// Where images are pushed, as the build Job sees it. Inside the cluster this is a
     /// service or container name, which is why it differs from `registry_api`.
     pub registry_push_host: String,
@@ -38,6 +41,15 @@ impl Config {
                 "RYOKAI_BUILDER_IMAGE",
                 "ryokai-registry:5000/paketo/builder:noble",
             ),
+            // Paketo's Noble builders run as 1001:1001.
+            builder_user: crate::job::BuilderUser {
+                uid: optional("RYOKAI_BUILDER_UID", "1001")
+                    .parse()
+                    .context("RYOKAI_BUILDER_UID must be a number")?,
+                gid: optional("RYOKAI_BUILDER_GID", "1001")
+                    .parse()
+                    .context("RYOKAI_BUILDER_GID must be a number")?,
+            },
             registry_push_host: optional("RYOKAI_REGISTRY_PUSH_HOST", "ryokai-registry:5000"),
             registry_api: optional("RYOKAI_REGISTRY_API", "http://localhost:5050"),
             insecure_registries: optional("RYOKAI_INSECURE_REGISTRIES", "ryokai-registry:5000")

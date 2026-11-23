@@ -29,12 +29,20 @@ const SERVICE_ACCOUNT: &str = "builder";
 /// start without it and a silent upgrade would change build behaviour.
 const PLATFORM_API: &str = "0.14";
 
-/// The uid and gid the buildpack lifecycle expects to be.
+/// The user the build runs as: the builder image's own `USER` (its `CNB_USER_ID` and
+/// `CNB_GROUP_ID`).
 ///
-/// From the builder image's own `USER`. The lifecycle writes to /layers and /cache as
-/// this user, so the volumes have to be writable by its group — hence fsGroup below.
-const CNB_UID: i64 = 1001;
-const CNB_GID: i64 = 1000;
+/// It has to match exactly. The pod is not root, so if these differ from the builder's
+/// the lifecycle tries to switch user and fails with "failed to exec as user
+/// 1001:1001: operation not permitted" before a single buildpack runs. Paketo's Jammy
+/// builders are 1001:1000 and its Noble builders 1001:1001. The lifecycle writes to
+/// /layers and /cache as this user, so the volumes are made writable by its group
+/// through fsGroup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuilderUser {
+    pub uid: i64,
+    pub gid: i64,
+}
 
 /// How long a build may run before the cluster stops it.
 ///
@@ -72,6 +80,7 @@ pub struct BuildRequest {
     pub cache_image_ref: String,
 
     pub builder_image: String,
+    pub builder_user: BuilderUser,
 
     /// Registries the lifecycle may talk to over plain HTTP. Empty in production.
     pub insecure_registries: Vec<String>,
@@ -145,11 +154,11 @@ pub fn build_job(request: &BuildRequest) -> Job {
 
                     security_context: Some(PodSecurityContext {
                         run_as_non_root: Some(true),
-                        run_as_user: Some(CNB_UID),
-                        run_as_group: Some(CNB_GID),
+                        run_as_user: Some(request.builder_user.uid),
+                        run_as_group: Some(request.builder_user.gid),
                         // Without this the emptyDir volumes are owned by root and the
                         // lifecycle — which is not root — cannot write a single layer.
-                        fs_group: Some(CNB_GID),
+                        fs_group: Some(request.builder_user.gid),
                         seccomp_profile: Some(SeccompProfile {
                             type_: "RuntimeDefault".to_owned(),
                             localhost_profile: None,
@@ -381,7 +390,11 @@ mod tests {
             root_directory: String::new(),
             image_ref: "registry:5000/ama/checkout:abc123".to_owned(),
             cache_image_ref: "registry:5000/ama/checkout:cache-9f8e".to_owned(),
-            builder_image: "registry:5000/paketo/builder:jammy-full".to_owned(),
+            builder_image: "registry:5000/paketo/builder:noble".to_owned(),
+            builder_user: BuilderUser {
+                uid: 1001,
+                gid: 1001,
+            },
             insecure_registries: vec!["registry:5000".to_owned()],
             build_env: BTreeMap::from([
                 ("BP_NODE_RUN_SCRIPTS".to_owned(), "build".to_owned()),
@@ -436,10 +449,11 @@ mod tests {
         let security = pod(&request()).security_context.unwrap();
 
         assert_eq!(security.run_as_non_root, Some(true));
-        assert_eq!(security.run_as_user, Some(CNB_UID));
+        assert_eq!(security.run_as_user, Some(1001));
+        assert_eq!(security.run_as_group, Some(1001));
         // Without fsGroup the emptyDir volumes are owned by root and the lifecycle —
         // which is not root — cannot write a single layer.
-        assert_eq!(security.fs_group, Some(CNB_GID));
+        assert_eq!(security.fs_group, Some(1001));
     }
 
     #[test]

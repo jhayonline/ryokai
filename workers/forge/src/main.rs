@@ -273,6 +273,7 @@ async fn build(
         image_ref: image_ref.clone(),
         cache_image_ref,
         builder_image: config.builder_image.clone(),
+        builder_user: config.builder_user,
         insecure_registries: config.insecure_registries.clone(),
         build_env: detection
             .build_env
