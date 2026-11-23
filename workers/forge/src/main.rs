@@ -12,6 +12,7 @@ mod job;
 mod metrics;
 mod registry;
 mod source;
+mod steps;
 mod store;
 
 use anyhow::{Context, Result};
@@ -31,6 +32,10 @@ use tokio::signal::unix::{SignalKind, signal};
 
 /// How long to wait for the build pod to appear before giving up on it.
 const POD_APPEARANCE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How long a step may wait for the ones before it. As long as the Job may run: the
+/// step before can be a long build, or the first pull of a large image.
+const STEP_START_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// Longest log line kept.
 ///
@@ -401,10 +406,54 @@ async fn watch_build(
             return Ok(true);
         }
         if status.failed.unwrap_or(0) > 0 {
+            let out_of_time = status
+                .conditions
+                .unwrap_or_default()
+                .iter()
+                .any(|condition| condition.reason.as_deref() == Some("DeadlineExceeded"));
+            if out_of_time {
+                log.platform(
+                    store,
+                    &format!(
+                        "The build ran out of time: it may take at most {} minutes.",
+                        job::DEADLINE_SECONDS / 60
+                    ),
+                )
+                .await;
+            }
+            explain_failure(&pods, &pod_name, store, log).await;
+            return Ok(false);
+        }
+
+        // A step that can never start leaves the pod pending until the deadline.
+        if let Ok(pod) = pods.get(&pod_name).await
+            && let Some(line) = steps::stuck(&pod)
+        {
+            log.platform(store, &line).await;
+            if let Err(error) = remove_job(&jobs, job_name).await {
+                tracing::warn!("could not remove a stuck build job: {error:#}");
+            }
             return Ok(false);
         }
 
         tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// Writes why the build's steps stopped, from the pod's status, after their output.
+///
+/// The part of a failure that has no output: a step the runtime could not start, or
+/// one killed for its memory. Without it a log that failed in seconds just stops.
+async fn explain_failure(pods: &Api<Pod>, pod_name: &str, store: &Store, log: &mut LogWriter) {
+    let pod = match pods.get(pod_name).await {
+        Ok(pod) => pod,
+        Err(error) => {
+            tracing::warn!("could not read the failed build pod: {error:#}");
+            return;
+        }
+    };
+    for line in steps::failures(&pod) {
+        log.platform(store, &line).await;
     }
 }
 
@@ -474,16 +523,35 @@ async fn stream_container(
         ..LogParams::default()
     };
 
-    // Retried briefly: a container that is scheduled but not yet started has no log
-    // stream, and the first attempt often lands in that window.
+    // A step has no log until it starts, and it starts only once every step before it
+    // has finished, which can be many minutes. One that never will (an earlier step
+    // failed, or its image cannot be pulled) is skipped at once rather than waited for.
+    let deadline = tokio::time::Instant::now() + STEP_START_TIMEOUT;
+    loop {
+        let pod = pods.get(pod_name).await.context("reading the build pod")?;
+        if steps::stuck(&pod).is_some() {
+            return Ok(());
+        }
+        match steps::step(&pod, container) {
+            steps::Step::Started => break,
+            steps::Step::Never(_) => return Ok(()),
+            steps::Step::Pending => {}
+        }
+        if tokio::time::Instant::now() >= deadline {
+            anyhow::bail!("{container} never started");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    // Retried briefly: the log can lag the status that says the step started.
     let mut stream = None;
-    for _ in 0..30 {
+    for _ in 0..10 {
         match pods.log_stream(pod_name, &params).await {
             Ok(opened) => {
                 stream = Some(opened);
                 break;
             }
-            Err(_) => tokio::time::sleep(Duration::from_secs(2)).await,
+            Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
         }
     }
 

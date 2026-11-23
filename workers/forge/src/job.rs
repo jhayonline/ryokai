@@ -48,7 +48,7 @@ pub struct BuilderUser {
 ///
 /// A hard ceiling rather than a nudge: a build that hangs holds a slot in a quota that
 /// other customers' builds are queuing behind.
-const DEADLINE_SECONDS: i64 = 1800;
+pub const DEADLINE_SECONDS: i64 = 1800;
 
 /// How long a finished Job sticks around.
 ///
