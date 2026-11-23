@@ -12,13 +12,16 @@ deploy/cluster/cluster.sh down
 ```
 
 Ingress is published on the host at **9080** and **9443**. Hostnames end in
-`.ryokai.test`, which resolves nowhere, so reach an environment with `--resolve`:
+`.ryokai.localhost`, and every name ending in `.localhost` already resolves to this
+machine, so a deployed site opens at `https://<host>:9443/` with no hosts-file entry.
+The certificate comes from the cluster's own CA; trust it once (below) and browsers
+stop warning:
 
 ```sh
 .bin/kubectl --context k3d-ryokai -n cert-manager get secret ryokai-local-ca \
   -o jsonpath='{.data.ca\.crt}' | base64 -d > /tmp/ryokai-ca.crt
 
-curl --resolve "$HOST:9443:127.0.0.1" --cacert /tmp/ryokai-ca.crt "https://$HOST:9443/"
+curl --cacert /tmp/ryokai-ca.crt "https://$HOST:9443/"
 ```
 
 ## What is installed, and why that choice
@@ -157,7 +160,7 @@ cargo build --manifest-path workers/Cargo.toml -p ryokai-conductor
 
 RYOKAI_CONDUCTOR_DATABASE_URL="postgresql://ryokai_conductor:ryokai@127.0.0.1:55432/ryokai" \
 RYOKAI_SECRET_KEY="$(openssl rand -base64 32)" \
-RYOKAI_REGION=accra-1 RYOKAI_BASE_DOMAIN=ryokai.test \
+RYOKAI_REGION=accra-1 RYOKAI_BASE_DOMAIN=ryokai.localhost \
   workers/target/debug/ryokai-conductor
 ```
 

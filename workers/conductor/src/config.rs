@@ -72,7 +72,7 @@ impl Config {
                         .with_context(|| format!("RYOKAI_DNS_RESOLVERS has a bad address: {entry}"))
                 })
                 .collect::<Result<Vec<_>>>()?,
-            base_domain: optional("RYOKAI_BASE_DOMAIN", "ryokai.test"),
+            base_domain: optional("RYOKAI_BASE_DOMAIN", "ryokai.localhost"),
             ingress_class: optional("RYOKAI_INGRESS_CLASS", "traefik"),
             certificate_issuer: optional("RYOKAI_CERTIFICATE_ISSUER", "ryokai-ca"),
             secret_key,

@@ -115,7 +115,7 @@ run() {
   RYOKAI_CONDUCTOR_DATABASE_URL="$(database_url conductor)" \
   RYOKAI_SECRET_KEY="${RYOKAI_SECRET_KEY:-$DEV_SECRET_KEY}" \
   RYOKAI_REGION=accra-1 \
-  RYOKAI_BASE_DOMAIN=ryokai.test \
+  RYOKAI_BASE_DOMAIN=ryokai.localhost \
   RYOKAI_METRICS_LISTEN=127.0.0.1:9101 \
     "$bin/ryokai-conductor" 2>&1 | label conductor &
 
