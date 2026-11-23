@@ -36,7 +36,7 @@ impl Config {
             region: optional("RYOKAI_REGION", "accra-1"),
             builder_image: optional(
                 "RYOKAI_BUILDER_IMAGE",
-                "ryokai-registry:5000/paketo/builder:jammy-full",
+                "ryokai-registry:5000/paketo/builder:noble",
             ),
             registry_push_host: optional("RYOKAI_REGISTRY_PUSH_HOST", "ryokai-registry:5000"),
             registry_api: optional("RYOKAI_REGISTRY_API", "http://localhost:5050"),

@@ -169,7 +169,7 @@ spec:
             - name: RYOKAI_REGISTRY_PUSH_HOST
               value: "ryokai-registry:5000"
             - name: RYOKAI_BUILDER_IMAGE
-              value: "ryokai-registry:5000/paketo/builder:jammy-full"
+              value: "ryokai-registry:5000/paketo/builder:noble"
             - name: RYOKAI_INSECURE_REGISTRIES
               value: "ryokai-registry:5000"
           envFrom:

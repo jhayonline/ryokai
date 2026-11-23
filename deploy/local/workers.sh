@@ -25,11 +25,14 @@ DB_NAME=ryokai
 PASSWORD=ryokai
 WORKERS=(forge releaser conductor relay)
 
-# About 1.2GB. Node.js, nginx and httpd, Python, Go, Java, Ruby, .NET and Procfile;
-# the full builder (about 6GB) adds PHP and little else.
-BUILDER_SOURCE=paketobuildpacks/builder-jammy-base:latest
-BUILDER_LOCAL=localhost:5050/paketo/builder:jammy-base
-BUILDER_IN_CLUSTER=ryokai-registry:5000/paketo/builder:jammy-base
+# Paketo's Ubuntu Noble builder: Node.js, nginx and httpd, Python, Go, Java, Ruby, PHP,
+# .NET and Procfile, published for both amd64 and arm64. The Jammy builders are
+# amd64 only, and on an Apple-silicon machine they run emulated, where the
+# buildpacks' Go binaries crash ("found bad pointer in Go heap") partway through a
+# build. About 1.45GB.
+BUILDER_SOURCE=paketobuildpacks/ubuntu-noble-builder:latest
+BUILDER_LOCAL=localhost:5050/paketo/builder:noble
+BUILDER_IN_CLUSTER=ryokai-registry:5000/paketo/builder:noble
 
 # Fixed development values. The token key is the web app's own development default
 # (apps/web/config/development.yaml), so relay accepts the passes it signs.
@@ -62,7 +65,7 @@ roles() {
 }
 
 builder() {
-  echo "Pulling $BUILDER_SOURCE (about 1.2GB, once)."
+  echo "Pulling $BUILDER_SOURCE (about 1.45GB, once)."
   docker pull "$BUILDER_SOURCE"
   docker tag "$BUILDER_SOURCE" "$BUILDER_LOCAL"
   # A local transfer into the k3d registry, so the cluster never pulls it itself.

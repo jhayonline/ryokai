@@ -110,7 +110,7 @@ this machine against the local cluster and the compose database:
 deploy/cluster/toolchain.sh        # kubectl, k3d and helm into .bin
 deploy/cluster/cluster.sh up       # the cluster; downloads about 1.5GB the first time
 deploy/local/workers.sh roles      # local passwords for the workers' database roles
-deploy/local/workers.sh builder    # the Paketo base builder into the cluster, about 1.2GB once
+deploy/local/workers.sh builder    # the Paketo Noble builder into the cluster, about 1.45GB once
 deploy/local/workers.sh run        # forge, releaser, conductor and relay; Ctrl-C stops them
 ```
 

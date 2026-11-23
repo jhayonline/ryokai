@@ -17,7 +17,7 @@ cargo build --manifest-path workers/Cargo.toml -p ryokai-forge
 
 RYOKAI_FORGE_DATABASE_URL="postgresql://ryokai_forge:ryokai@127.0.0.1:55432/ryokai" \
 RYOKAI_REGION=accra-1 \
-RYOKAI_BUILDER_IMAGE="ryokai-registry:5000/paketo/builder:jammy-full" \
+RYOKAI_BUILDER_IMAGE="ryokai-registry:5000/paketo/builder:noble" \
 RYOKAI_REGISTRY_PUSH_HOST="ryokai-registry:5000" \
 RYOKAI_REGISTRY_API="http://localhost:5050" \
 RYOKAI_INSECURE_REGISTRIES="ryokai-registry:5000" \
@@ -41,12 +41,12 @@ FORGE_LIVE_INSTALLATION=<installation id> FORGE_LIVE_REPOSITORY=owner/name FORGE
 ```
 
 The builder image has to be reachable from inside the cluster. Locally, push it into
-the k3d registry once — a local transfer, rather than a 6GB pull inside containerd:
+the k3d registry once — a local transfer, rather than a 1.45GB pull inside containerd:
 
 ```sh
-docker pull paketobuildpacks/builder-jammy-full:latest
-docker tag paketobuildpacks/builder-jammy-full:latest localhost:5050/paketo/builder:jammy-full
-docker push localhost:5050/paketo/builder:jammy-full
+docker pull paketobuildpacks/ubuntu-noble-builder:latest
+docker tag paketobuildpacks/ubuntu-noble-builder:latest localhost:5050/paketo/builder:noble
+docker push localhost:5050/paketo/builder:noble
 ```
 
 `RYOKAI_REGISTRY_PUSH_HOST` and `RYOKAI_REGISTRY_API` differ on purpose: the build Job
