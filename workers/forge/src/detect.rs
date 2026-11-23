@@ -215,6 +215,14 @@ pub fn detect(repo: &Repository) -> Detection {
                 .note("Node.js detected from your `start` script.");
         }
 
+        // A `build` script and no `start`: a frontend whose output is the site. The
+        // output is never committed, so looking for an index.html in the repository
+        // finds the source one (a Vite project's loads /src/main.tsx) and serves a
+        // blank page. Build it, then serve what the build wrote.
+        if has_script(repo, "build") {
+            return built_site(repo);
+        }
+
         if let Some(detection) = static_site(repo) {
             return detection.note(
                 "No `start` script found, so this is being served as a static site. \
@@ -380,6 +388,45 @@ fn static_site(repo: &Repository) -> Option<Detection> {
                     .as_str(),
             ),
     )
+}
+
+/// A frontend that `npm run build` turns into files, served by nginx.
+fn built_site(repo: &Repository) -> Detection {
+    let (tool, output) = build_output(repo);
+    Detection::new(Framework::Static, Builder::Buildpack)
+        .sized("nano")
+        .probe("/")
+        .env("BP_NODE_RUN_SCRIPTS", "build")
+        .env("BP_WEB_SERVER", "nginx")
+        .env("BP_WEB_SERVER_ROOT", output)
+        .env("BP_WEB_SERVER_ENABLE_PUSH_STATE", "true")
+        .note(
+            format!(
+                "{tool} site detected: running `npm run build` and serving {output}. \
+                 No server runs, so there is no compute charge."
+            )
+            .as_str(),
+        )
+}
+
+/// Which tool builds this frontend, and the folder it writes the site to.
+///
+/// Read from the dependencies, because the build script is often just `tsc && vite
+/// build` or a wrapper. Vite's `dist` is the default: it is what most new projects
+/// use, and the folder name Parcel, Vue CLI and Astro share.
+fn build_output(repo: &Repository) -> (&'static str, &'static str) {
+    const TOOLS: [(&str, &str, &str); 6] = [
+        ("react-scripts", "Create React App", "build"),
+        ("gatsby", "Gatsby", "public"),
+        ("@sveltejs/kit", "SvelteKit", "build"),
+        ("next", "Next.js static export", "out"),
+        ("astro", "Astro", "dist"),
+        ("vite", "Vite", "dist"),
+    ];
+    TOOLS
+        .iter()
+        .find(|(package, ..)| depends_on(repo, package))
+        .map_or(("Frontend", "dist"), |(_, tool, output)| (*tool, *output))
 }
 
 /// Whether package.json declares a dependency, in either dependency list.
@@ -769,6 +816,59 @@ mod tests {
             detection.build_env.get("BP_WEB_SERVER_ROOT"),
             Some(&"dist".to_owned())
         );
+    }
+
+    #[test]
+    fn a_vite_app_is_built_and_its_output_served_not_its_source() {
+        // As committed: source only. The root index.html loads /src/main.tsx, which a
+        // browser cannot run, so serving it is a blank page.
+        let repo = Repository::new([
+            "package.json".to_owned(),
+            "index.html".to_owned(),
+            "src/main.tsx".to_owned(),
+        ])
+        .with_file(
+            "package.json",
+            r#"{"scripts":{"dev":"vite","build":"tsc && vite build"},"devDependencies":{"vite":"6.0.0"}}"#,
+        );
+
+        let detection = detect(&repo);
+        assert_eq!(detection.framework, Framework::Static);
+        assert_eq!(
+            detection.build_env.get("BP_NODE_RUN_SCRIPTS"),
+            Some(&"build".to_owned())
+        );
+        assert_eq!(
+            detection.build_env.get("BP_WEB_SERVER_ROOT"),
+            Some(&"dist".to_owned())
+        );
+        assert!(
+            detection
+                .notes
+                .iter()
+                .any(|note| note.starts_with("Vite site detected"))
+        );
+    }
+
+    #[test]
+    fn each_build_tool_is_served_from_the_folder_it_writes() {
+        for (dependency, output) in [
+            ("react-scripts", "build"),
+            ("gatsby", "public"),
+            ("@sveltejs/kit", "build"),
+            ("astro", "dist"),
+            ("parcel", "dist"),
+        ] {
+            let repo = Repository::new(["package.json".to_owned()]).with_file(
+                "package.json",
+                &format!(r#"{{"scripts":{{"build":"x"}},"dependencies":{{"{dependency}":"1"}}}}"#),
+            );
+            assert_eq!(
+                detect(&repo).build_env.get("BP_WEB_SERVER_ROOT"),
+                Some(&output.to_owned()),
+                "{dependency}"
+            );
+        }
     }
 
     #[test]
