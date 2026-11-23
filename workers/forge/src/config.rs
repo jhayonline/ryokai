@@ -17,6 +17,10 @@ pub struct Config {
     /// The builder image's user. Must match it exactly; see `job::BuilderUser`.
     pub builder_user: crate::job::BuilderUser,
 
+    /// Bun's image, for frontends built before the buildpacks run. Published for amd64
+    /// and arm64; Debian-based, so it has the shell the step runs in.
+    pub bun_image: String,
+
     /// Where images are pushed, as the build Job sees it. Inside the cluster this is a
     /// service or container name, which is why it differs from `registry_api`.
     pub registry_push_host: String,
@@ -41,6 +45,7 @@ impl Config {
                 "RYOKAI_BUILDER_IMAGE",
                 "ryokai-registry:5000/paketo/builder:noble",
             ),
+            bun_image: optional("RYOKAI_BUN_IMAGE", "oven/bun:1"),
             // Paketo's Noble builders run as 1001:1001.
             builder_user: crate::job::BuilderUser {
                 uid: optional("RYOKAI_BUILDER_UID", "1001")

@@ -263,6 +263,7 @@ async fn build(
         config.registry_push_host
     );
 
+    let request_has_bun = detection.bun.is_some();
     let request = job::BuildRequest {
         deployment_id: work.deployment_id,
         workspace_id: work.workspace_id,
@@ -280,6 +281,10 @@ async fn build(
             .clone()
             .into_iter()
             .collect::<BTreeMap<_, _>>(),
+        bun: detection.bun.as_ref().map(|bun| job::BunStep {
+            image: config.bun_image.clone(),
+            output: bun.output.clone(),
+        }),
     };
 
     // Recorded before the build: a failed build still leaves behind what was
@@ -326,7 +331,7 @@ async fn build(
 
     log.platform(store, "Building").await;
 
-    let succeeded = watch_build(kube, store, work, log, &job_name).await;
+    let succeeded = watch_build(kube, store, work, log, &job_name, request_has_bun).await;
 
     // Closed before the result is examined, so a failed build is metered for the
     // capacity it used rather than slipping through unbilled.
@@ -364,13 +369,21 @@ async fn watch_build(
     work: &Work,
     log: &mut LogWriter,
     job_name: &str,
+    with_bun: bool,
 ) -> Result<bool> {
     let pods: Api<Pod> = Api::namespaced(kube.clone(), job::NAMESPACE);
     let selector = format!("ryokai.dev/deployment={}", work.deployment_id);
 
     let pod_name = wait_for_pod(&pods, &selector).await?;
 
-    for container in ["fetch", "configure", "build"] {
+    // `prepare` exists only for a Bun build. Asking for its log otherwise would wait
+    // out the retries for a container that will never start.
+    let containers: &[&str] = if with_bun {
+        &["fetch", "configure", "prepare", "build"]
+    } else {
+        &["fetch", "configure", "build"]
+    };
+    for container in containers.iter().copied() {
         if let Err(error) = stream_container(&pods, &pod_name, container, store, log).await {
             // A container that never started has no log, which is not itself a
             // failure — the Job's own status decides that.

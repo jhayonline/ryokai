@@ -111,6 +111,21 @@ pub struct Detection {
     /// stack trace from inside someone else's tool. The developer's next action is the
     /// same either way; only the time and the confusion differ.
     pub blocker: Option<String>,
+
+    /// Built with Bun before the buildpacks run; see [`BunBuild`].
+    pub bun: Option<BunBuild>,
+}
+
+/// A frontend installed and built with Bun before the buildpacks see it.
+///
+/// Paketo has no Bun support: its Node.js buildpacks run npm or Yarn. So the build
+/// Job runs `bun install` and `bun run build` in a step of its own, then hands the
+/// buildpacks only the folder the build wrote, which nginx serves. With no
+/// package.json in what they are given, the buildpacks install no Node and no npm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BunBuild {
+    /// The folder the build writes the site to, relative to the app directory.
+    pub output: String,
 }
 
 impl Detection {
@@ -124,6 +139,7 @@ impl Detection {
             health_check_path: String::new(),
             notes: Vec::new(),
             blocker: None,
+            bun: None,
         }
     }
 
@@ -390,23 +406,29 @@ fn static_site(repo: &Repository) -> Option<Detection> {
     )
 }
 
-/// A frontend that `npm run build` turns into files, served by nginx.
+/// A frontend that a build turns into files, served by nginx.
+///
+/// Installed and built with Bun, which is several times faster than npm at both; the
+/// buildpacks then package only the output, served from its root.
 fn built_site(repo: &Repository) -> Detection {
     let (tool, output) = build_output(repo);
-    Detection::new(Framework::Static, Builder::Buildpack)
+    let mut detection = Detection::new(Framework::Static, Builder::Buildpack)
         .sized("nano")
         .probe("/")
-        .env("BP_NODE_RUN_SCRIPTS", "build")
         .env("BP_WEB_SERVER", "nginx")
-        .env("BP_WEB_SERVER_ROOT", output)
+        .env("BP_WEB_SERVER_ROOT", ".")
         .env("BP_WEB_SERVER_ENABLE_PUSH_STATE", "true")
         .note(
             format!(
-                "{tool} site detected: running `npm run build` and serving {output}. \
-                 No server runs, so there is no compute charge."
+                "{tool} site detected: building with Bun (`bun install`, then `bun run build`) \
+                 and serving {output}. No server runs, so there is no compute charge."
             )
             .as_str(),
-        )
+        );
+    detection.bun = Some(BunBuild {
+        output: output.to_owned(),
+    });
+    detection
 }
 
 /// Which tool builds this frontend, and the folder it writes the site to.
@@ -810,12 +832,10 @@ mod tests {
         let repo = Repository::new(["package.json".to_owned(), "dist/index.html".to_owned()])
             .with_file("package.json", r#"{"scripts":{"build":"vite build"}}"#);
 
+        // Rebuilt rather than served as committed: a committed dist goes stale.
         let detection = detect(&repo);
         assert_eq!(detection.framework, Framework::Static);
-        assert_eq!(
-            detection.build_env.get("BP_WEB_SERVER_ROOT"),
-            Some(&"dist".to_owned())
-        );
+        assert_eq!(detection.bun.map(|bun| bun.output), Some("dist".to_owned()));
     }
 
     #[test]
@@ -834,19 +854,24 @@ mod tests {
 
         let detection = detect(&repo);
         assert_eq!(detection.framework, Framework::Static);
+        // Built by Bun into dist, which is all the buildpacks are given, so nginx
+        // serves it from its root and npm never runs.
         assert_eq!(
-            detection.build_env.get("BP_NODE_RUN_SCRIPTS"),
-            Some(&"build".to_owned())
+            detection.bun,
+            Some(BunBuild {
+                output: "dist".to_owned()
+            })
         );
         assert_eq!(
             detection.build_env.get("BP_WEB_SERVER_ROOT"),
-            Some(&"dist".to_owned())
+            Some(&".".to_owned())
         );
+        assert!(!detection.build_env.contains_key("BP_NODE_RUN_SCRIPTS"));
         assert!(
             detection
                 .notes
                 .iter()
-                .any(|note| note.starts_with("Vite site detected"))
+                .any(|note| note.starts_with("Vite site detected: building with Bun"))
         );
     }
 
@@ -864,8 +889,8 @@ mod tests {
                 &format!(r#"{{"scripts":{{"build":"x"}},"dependencies":{{"{dependency}":"1"}}}}"#),
             );
             assert_eq!(
-                detect(&repo).build_env.get("BP_WEB_SERVER_ROOT"),
-                Some(&output.to_owned()),
+                detect(&repo).bun.map(|bun| bun.output),
+                Some(output.to_owned()),
                 "{dependency}"
             );
         }

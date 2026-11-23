@@ -87,6 +87,17 @@ pub struct BuildRequest {
 
     /// `BP_*` variables from detection.
     pub build_env: BTreeMap<String, String>,
+
+    /// A frontend to install and build with Bun first; the buildpacks then get only
+    /// its output. See [`crate::detect::BunBuild`].
+    pub bun: Option<BunStep>,
+}
+
+/// The Bun step of a build: which image, and the folder the build writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BunStep {
+    pub image: String,
+    pub output: String,
 }
 
 #[must_use]
@@ -116,11 +127,22 @@ pub fn labels(request: &BuildRequest) -> BTreeMap<String, String> {
 
 #[must_use]
 pub fn build_job(request: &BuildRequest) -> Job {
-    let app_dir = if request.root_directory.is_empty() {
+    let source_dir = if request.root_directory.is_empty() {
         "/workspace".to_owned()
     } else {
         format!("/workspace/{}", request.root_directory.trim_matches('/'))
     };
+    // Built with Bun, the buildpacks are given only the output, copied to /site; the
+    // source, its package.json and node_modules never reach them.
+    let app_dir = if request.bun.is_some() {
+        "/site".to_owned()
+    } else {
+        source_dir.clone()
+    };
+    let mut init_containers = vec![fetch_container(request), configure_container(request)];
+    if let Some(bun) = &request.bun {
+        init_containers.push(bun_container(bun, &source_dir));
+    }
 
     Job {
         metadata: ObjectMeta {
@@ -166,16 +188,14 @@ pub fn build_job(request: &BuildRequest) -> Job {
                         ..PodSecurityContext::default()
                     }),
 
-                    init_containers: Some(vec![
-                        fetch_container(request),
-                        configure_container(request),
-                    ]),
+                    init_containers: Some(init_containers),
                     containers: vec![creator_container(request, &app_dir)],
                     volumes: Some(vec![
                         scratch("workspace"),
                         scratch("layers"),
                         scratch("cache"),
                         scratch("platform"),
+                        scratch("site"),
                     ]),
                     ..PodSpec::default()
                 }),
@@ -271,6 +291,62 @@ echo "wrote $(ls /platform/env | wc -l) build variables""#
     }
 }
 
+/// Installs and builds a frontend with Bun, then copies what the build wrote to /site.
+///
+/// The commands are fixed text; the folder names arrive as environment variables, so
+/// nothing from a repository is interpolated into the script. It runs the customer's
+/// own build script, so it gets the same sandbox as the buildpack step: not root, no
+/// service-account token, all capabilities dropped.
+fn bun_container(bun: &BunStep, source_dir: &str) -> Container {
+    let env = [
+        ("APP_DIR", source_dir),
+        ("OUTPUT", bun.output.as_str()),
+        // Bun writes its install cache and global state under $HOME; the image's home
+        // is root's, and this runs as the builder's user.
+        ("HOME", "/tmp"),
+        ("BUN_INSTALL_CACHE_DIR", "/cache/bun"),
+        ("CI", "true"),
+        ("NO_COLOR", "1"),
+    ]
+    .into_iter()
+    .map(|(name, value)| EnvVar {
+        name: name.to_owned(),
+        value: Some(value.to_owned()),
+        ..EnvVar::default()
+    })
+    .collect();
+
+    Container {
+        name: "prepare".to_owned(),
+        image: Some(bun.image.clone()),
+        command: Some(vec!["sh".to_owned(), "-c".to_owned()]),
+        args: Some(vec![
+            r#"set -e
+cd "$APP_DIR"
+echo "Installing dependencies with Bun $(bun --version)"
+bun install
+echo "Building with bun run build"
+bun run build
+if [ ! -d "$OUTPUT" ]; then
+  echo "The build finished but wrote no $OUTPUT folder, so there is nothing to serve. Set the output folder in your build tool, or tell us where it is."
+  exit 1
+fi
+cp -R "$OUTPUT"/. /site/
+echo "Built with Bun; serving $OUTPUT""#
+                .to_owned(),
+        ]),
+        env: Some(env),
+        volume_mounts: Some(vec![
+            mount("workspace", "/workspace"),
+            mount("cache", "/cache"),
+            mount("site", "/site"),
+        ]),
+        security_context: Some(hardened()),
+        resources: Some(resources("500m", "1Gi", "2", "3Gi")),
+        ..Container::default()
+    }
+}
+
 /// Runs the Cloud Native Buildpacks lifecycle, which detects, builds and pushes in one
 /// pass without a Docker daemon anywhere.
 fn creator_container(request: &BuildRequest, app_dir: &str) -> Container {
@@ -311,6 +387,7 @@ fn creator_container(request: &BuildRequest, app_dir: &str) -> Container {
             mount("layers", "/layers"),
             mount("cache", "/cache"),
             mount("platform", "/platform"),
+            mount("site", "/site"),
         ]),
         security_context: Some(hardened()),
         resources: Some(resources("500m", "1Gi", "2", "3Gi")),
@@ -395,6 +472,7 @@ mod tests {
                 uid: 1001,
                 gid: 1001,
             },
+            bun: None,
             insecure_registries: vec!["registry:5000".to_owned()],
             build_env: BTreeMap::from([
                 ("BP_NODE_RUN_SCRIPTS".to_owned(), "build".to_owned()),
@@ -442,6 +520,66 @@ mod tests {
             spec.node_selector.unwrap().get("ryokai.dev/pool"),
             Some(&"tenant".to_owned())
         );
+    }
+
+    fn bun_request() -> BuildRequest {
+        BuildRequest {
+            root_directory: "apps/web".to_owned(),
+            bun: Some(BunStep {
+                image: "oven/bun:1".to_owned(),
+                output: "dist".to_owned(),
+            }),
+            ..request()
+        }
+    }
+
+    #[test]
+    fn a_bun_build_runs_bun_first_and_gives_the_buildpacks_only_its_output() {
+        let spec = pod(&bun_request());
+        let steps: Vec<String> = spec
+            .init_containers
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|container| container.name.clone())
+            .collect();
+        assert_eq!(steps, ["fetch", "configure", "prepare"]);
+
+        let prepare = &spec.init_containers.as_ref().unwrap()[2];
+        assert_eq!(prepare.image.as_deref(), Some("oven/bun:1"));
+        let script = &prepare.args.as_ref().unwrap()[0];
+        assert!(script.contains("bun install") && script.contains("bun run build"));
+        // Folder names arrive as variables, never in the script text.
+        assert!(!script.contains("apps/web") && !script.contains("dist"));
+        let env: BTreeMap<_, _> = prepare
+            .env
+            .clone()
+            .unwrap()
+            .into_iter()
+            .map(|var| (var.name, var.value.unwrap_or_default()))
+            .collect();
+        assert_eq!(env["APP_DIR"], "/workspace/apps/web");
+        assert_eq!(env["OUTPUT"], "dist");
+        assert_eq!(
+            prepare
+                .security_context
+                .as_ref()
+                .unwrap()
+                .allow_privilege_escalation,
+            Some(false)
+        );
+
+        // The buildpacks build /site, where only the output was copied.
+        let args = spec.containers[0].args.clone().unwrap();
+        assert!(args.contains(&"-app=/site".to_owned()), "{args:?}");
+    }
+
+    #[test]
+    fn without_bun_there_is_no_prepare_step_and_the_source_is_built() {
+        let spec = pod(&request());
+        assert_eq!(spec.init_containers.as_ref().unwrap().len(), 2);
+        let args = spec.containers[0].args.clone().unwrap();
+        assert!(args.contains(&"-app=/workspace".to_owned()), "{args:?}");
     }
 
     #[test]
@@ -657,7 +795,9 @@ mod tests {
     fn scratch_space_does_not_outlive_the_build() {
         let volumes = pod(&request()).volumes.unwrap();
 
-        assert_eq!(volumes.len(), 4);
+        // workspace, layers, cache, platform, and site (where a Bun build's output
+        // is handed to the buildpacks).
+        assert_eq!(volumes.len(), 5);
         for volume in volumes {
             assert!(
                 volume.empty_dir.is_some(),
