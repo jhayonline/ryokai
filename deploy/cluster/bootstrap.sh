@@ -95,6 +95,9 @@ datastores() {
   $K apply -f "$ROOT/deploy/cluster/manifests/20-platform.yaml"
   $K apply -f "$ROOT/deploy/cluster/manifests/30-platform-postgres.yaml"
   $K apply -f "$ROOT/deploy/cluster/manifests/40-platform-valkey.yaml"
+  # Where forge runs build Jobs. Without it every build fails on its first call to
+  # the cluster with `namespaces "ryokai-builds" not found`.
+  $K apply -f "$ROOT/deploy/cluster/manifests/50-builds.yaml"
 
   $K -n ryokai-system rollout status deployment/valkey --timeout=5m
   $K -n ryokai-system wait --for=condition=Ready cluster/ryokai-platform --timeout=10m
