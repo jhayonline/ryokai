@@ -1685,6 +1685,12 @@ mod server {
             "live",
         ];
         let row = &found.row;
+        // A superseded deployment went all the way; its timeline is a live one's.
+        let status = if row.status == "superseded" {
+            "live"
+        } else {
+            row.status.as_str()
+        };
         let at = |time: Option<chrono::DateTime<chrono::FixedOffset>>| time.map(|t| when(t, now));
         let times = [
             Some(row.queued_at),
@@ -1692,24 +1698,24 @@ mod server {
             found.build_started_at,
             found.build_finished_at,
             None,
-            if row.status == "live" {
+            if status == "live" {
                 row.finished_at
             } else {
                 None
             },
         ];
         // How far it got. A failure is placed after the last step that has a time.
-        let reached = match row.status.as_str() {
+        let reached = match status {
             "failed" | "cancelled" => times.iter().rposition(Option::is_some).unwrap_or(0),
             status => ORDER.iter().position(|stage| *stage == status).unwrap_or(0),
         };
-        let stopped = matches!(row.status.as_str(), "failed" | "cancelled");
+        let stopped = matches!(status, "failed" | "cancelled");
         ORDER
             .iter()
             .enumerate()
             .map(|(index, name)| super::Stage {
                 name: (*name).to_owned(),
-                state: if index < reached || (index == reached && row.status == "live") {
+                state: if index < reached || (index == reached && status == "live") {
                     "done"
                 } else if index == reached && stopped {
                     "failed"

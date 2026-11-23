@@ -83,8 +83,16 @@ pub struct RevisionRow {
     pub serving: bool,
 }
 
+/// `status` is the deployment's own, except that a live deployment with a newer live
+/// one in the same environment (a later deploy, or a rollback) reads `superseded`.
+/// Only the newest is serving; calling the rest live would say every old build is up.
 const ROW_COLUMNS: &str = "d.id, p.slug AS project_slug, p.name AS project_name,
-     e.id AS environment_id, e.name AS environment_name, d.status::text AS status,
+     e.id AS environment_id, e.name AS environment_name,
+     CASE WHEN d.status = 'live' AND EXISTS (
+            SELECT 1 FROM deployments newer
+             WHERE newer.environment_id = d.environment_id AND newer.status = 'live'
+               AND (newer.queued_at, newer.id) > (d.queued_at, d.id))
+          THEN 'superseded' ELSE d.status::text END AS status,
      d.trigger::text AS trigger, d.source_branch, d.source_commit, d.source_message,
      d.framework::text AS framework, d.failure_reason, d.queued_at, d.finished_at";
 
