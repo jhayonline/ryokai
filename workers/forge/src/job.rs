@@ -88,16 +88,20 @@ pub struct BuildRequest {
     /// `BP_*` variables from detection.
     pub build_env: BTreeMap<String, String>,
 
-    /// A frontend to install and build with Bun first; the buildpacks then get only
-    /// its output. See [`crate::detect::BunBuild`].
-    pub bun: Option<BunStep>,
+    /// A static site, prepared before the buildpacks run; the buildpacks then get
+    /// only the folder to serve and Ryokai's nginx configuration. See
+    /// [`crate::detect::Site`].
+    pub site: Option<SiteStep>,
 }
 
-/// The Bun step of a build: which image, and the folder the build writes.
+/// How a static site is prepared: built with Bun or taken as committed, then the
+/// folder to serve copied out alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BunStep {
-    pub image: String,
-    pub output: String,
+pub struct SiteStep {
+    /// Bun's image, used when `build` is set.
+    pub bun_image: String,
+    pub build: bool,
+    pub folder: String,
 }
 
 #[must_use]
@@ -134,14 +138,14 @@ pub fn build_job(request: &BuildRequest) -> Job {
     };
     // Built with Bun, the buildpacks are given only the output, copied to /site; the
     // source, its package.json and node_modules never reach them.
-    let app_dir = if request.bun.is_some() {
+    let app_dir = if request.site.is_some() {
         "/site".to_owned()
     } else {
         source_dir.clone()
     };
     let mut init_containers = vec![fetch_container(request), configure_container(request)];
-    if let Some(bun) = &request.bun {
-        init_containers.push(bun_container(bun, &source_dir));
+    if let Some(site) = &request.site {
+        init_containers.push(prepare_container(site, &source_dir));
     }
 
     Job {
@@ -291,16 +295,176 @@ echo "wrote $(ls /platform/env | wc -l) build variables""#
     }
 }
 
-/// Installs and builds a frontend with Bun, then copies what the build wrote to /site.
+/// nginx's configuration for every static site Ryokai serves.
 ///
-/// The commands are fixed text; the folder names arrive as environment variables, so
-/// nothing from a repository is interpolated into the script. It runs the customer's
-/// own build script, so it gets the same sandbox as the buildpack step: not root, no
-/// service-account token, all capabilities dropped.
-fn bun_container(bun: &BunStep, source_dir: &str) -> Container {
+/// Paketo's own (generated from `BP_WEB_SERVER`) has no caching rules at all, and the
+/// image gives every file the same fixed 1980 timestamp so builds are reproducible.
+/// Browsers read a page last modified in 1980 with no `Cache-Control` as one that
+/// never changes and keep it for a very long time, and nginx builds its ETag from
+/// that timestamp and the file's size, so two deploys of an equally long page carry
+/// the same tag. A deploy could stay invisible until someone cleared their cache.
+///
+/// So: HTML and anything without a build hash is revalidated on every load, with the
+/// timestamp and ETag checks off so the answer is always the current file; files a
+/// build named with a content hash (`/assets/index-BnHBKR5C.js`,
+/// `/static/js/main.3f2a91bc.js`) are cached for a year, because a new build gives
+/// them new names. The rest follows Paketo's generated file: gzip, the single-page
+/// fallback to `/`, and no dotfiles. `{{port}}` and `{{ tempDir }}` are filled in by
+/// the nginx buildpack when the site starts.
+pub const NGINX_CONF: &str = r#"worker_processes 1;
+daemon off;
+error_log stderr;
+
+events {
+  worker_connections 1024;
+}
+
+http {
+  client_body_temp_path {{ tempDir }}/client_body_temp;
+  proxy_temp_path {{ tempDir }}/proxy_temp;
+  fastcgi_temp_path {{ tempDir }}/fastcgi_temp;
+
+  charset utf-8;
+  # Listed here because the site directory has no mime.types to include.
+  types {
+    text/html html htm shtml;
+    text/css css;
+    text/xml xml;
+    image/gif gif;
+    image/jpeg jpeg jpg;
+    application/javascript js;
+    application/atom+xml atom;
+    application/rss+xml rss;
+    font/ttf ttf;
+    font/woff woff;
+    font/woff2 woff2;
+    text/mathml mml;
+    text/plain txt;
+    text/vnd.sun.j2me.app-descriptor jad;
+    text/vnd.wap.wml wml;
+    text/x-component htc;
+    text/cache-manifest manifest;
+    image/png png;
+    image/tiff tif tiff;
+    image/vnd.wap.wbmp wbmp;
+    image/x-icon ico;
+    image/x-jng jng;
+    image/x-ms-bmp bmp;
+    image/svg+xml svg svgz;
+    image/webp webp;
+    image/avif avif;
+    application/java-archive jar war ear;
+    application/mac-binhex40 hqx;
+    application/msword doc;
+    application/pdf pdf;
+    application/postscript ps eps ai;
+    application/rtf rtf;
+    application/vnd.ms-excel xls;
+    application/vnd.ms-powerpoint ppt;
+    application/vnd.wap.wmlc wmlc;
+    application/vnd.google-earth.kml+xml  kml;
+    application/vnd.google-earth.kmz kmz;
+    application/x-7z-compressed 7z;
+    application/x-cocoa cco;
+    application/x-java-archive-diff jardiff;
+    application/x-java-jnlp-file jnlp;
+    application/x-makeself run;
+    application/x-perl pl pm;
+    application/x-pilot prc pdb;
+    application/x-rar-compressed rar;
+    application/x-redhat-package-manager  rpm;
+    application/x-sea sea;
+    application/x-shockwave-flash swf;
+    application/x-stuffit sit;
+    application/x-tcl tcl tk;
+    application/x-x509-ca-cert der pem crt;
+    application/x-xpinstall xpi;
+    application/xhtml+xml xhtml;
+    application/zip zip;
+    application/octet-stream bin exe dll;
+    application/octet-stream deb;
+    application/octet-stream dmg;
+    application/octet-stream eot;
+    application/octet-stream iso img;
+    application/octet-stream msi msp msm;
+    application/json json;
+    application/manifest+json webmanifest;
+    application/wasm wasm;
+    text/javascript mjs;
+    audio/midi mid midi kar;
+    audio/mpeg mp3;
+    audio/ogg ogg;
+    audio/x-m4a m4a;
+    audio/x-realaudio ra;
+    video/3gpp 3gpp 3gp;
+    video/mp4 mp4;
+    video/mpeg mpeg mpg;
+    video/quicktime mov;
+    video/webm webm;
+    video/x-flv flv;
+    video/x-m4v m4v;
+    video/x-mng mng;
+    video/x-ms-asf asx asf;
+    video/x-ms-wmv wmv;
+    video/x-msvideo avi;
+  }
+  default_type application/octet-stream;
+  access_log /dev/stdout;
+
+  sendfile on;
+  tcp_nopush on;
+  keepalive_timeout 30;
+  port_in_redirect off;
+  server_tokens off;
+
+  gzip on;
+  gzip_static always;
+  gzip_proxied any;
+  gzip_min_length 1100;
+  gzip_comp_level 6;
+  gzip_vary on;
+  gzip_types text/plain text/css text/xml text/javascript application/javascript application/json application/xml image/svg+xml font/ttf font/otf;
+
+  server {
+    listen {{port}} default_server;
+    server_name _;
+    root /site;
+    index index.html index.htm;
+
+    # Named by a build with a content hash: a new build means a new name.
+    # Quoted: nginx reads an unquoted `{` as the start of a block.
+    location ~* "^/(assets|static)/.+[.-][A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$" {
+      add_header Cache-Control "public, max-age=31536000, immutable" always;
+      try_files $uri =404;
+    }
+
+    location / {
+      add_header Cache-Control "no-cache" always;
+      etag off;
+      if_modified_since off;
+      try_files $uri $uri/ /index.html;
+    }
+
+    location ~ /\.(?!well-known) {
+      deny all;
+      return 404;
+    }
+  }
+}
+"#;
+
+/// Prepares a static site in /site: builds it with Bun if it has a build, then copies
+/// the folder to serve there with Ryokai's nginx configuration.
+///
+/// The commands are fixed text; folder names and the configuration arrive as
+/// environment variables, so nothing from a repository is interpolated into the
+/// script. It can run the customer's build script, so it gets the same sandbox as the
+/// buildpack step: not root, no service-account token, all capabilities dropped.
+fn prepare_container(site: &SiteStep, source_dir: &str) -> Container {
     let env = [
         ("APP_DIR", source_dir),
-        ("OUTPUT", bun.output.as_str()),
+        ("FOLDER", site.folder.as_str()),
+        ("NGINX_CONF", NGINX_CONF),
         // Bun writes its install cache and global state under $HOME; the image's home
         // is root's, and this runs as the builder's user.
         ("HOME", "/tmp"),
@@ -316,25 +480,38 @@ fn bun_container(bun: &BunStep, source_dir: &str) -> Container {
     })
     .collect();
 
-    Container {
-        name: "prepare".to_owned(),
-        image: Some(bun.image.clone()),
-        command: Some(vec!["sh".to_owned(), "-c".to_owned()]),
-        args: Some(vec![
-            r#"set -e
-cd "$APP_DIR"
-echo "Installing dependencies with Bun $(bun --version)"
+    let build = if site.build {
+        r#"echo "Installing dependencies with Bun $(bun --version)"
 bun install
 echo "Building with bun run build"
 bun run build
-if [ ! -d "$OUTPUT" ]; then
-  echo "The build finished but wrote no $OUTPUT folder, so there is nothing to serve. Set the output folder in your build tool, or tell us where it is."
+"#
+    } else {
+        ""
+    };
+    let script = format!(
+        r#"set -e
+cd "$APP_DIR"
+{build}if [ ! -d "$FOLDER" ]; then
+  echo "There is no $FOLDER folder to serve. Set the output folder in your build tool, or tell us where it is."
   exit 1
 fi
-cp -R "$OUTPUT"/. /site/
-echo "Built with Bun; serving $OUTPUT""#
-                .to_owned(),
-        ]),
+cp -R "$FOLDER"/. /site/
+printf '%s' "$NGINX_CONF" > /site/nginx.conf
+echo "Serving $FOLDER""#
+    );
+
+    Container {
+        name: "prepare".to_owned(),
+        // Debian-based, so it has the shell this runs in; a site with no build needs
+        // nothing more than a shell and cp.
+        image: Some(if site.build {
+            site.bun_image.clone()
+        } else {
+            "busybox:1.37".to_owned()
+        }),
+        command: Some(vec!["sh".to_owned(), "-c".to_owned()]),
+        args: Some(vec![script]),
         env: Some(env),
         volume_mounts: Some(vec![
             mount("workspace", "/workspace"),
@@ -472,7 +649,7 @@ mod tests {
                 uid: 1001,
                 gid: 1001,
             },
-            bun: None,
+            site: None,
             insecure_registries: vec!["registry:5000".to_owned()],
             build_env: BTreeMap::from([
                 ("BP_NODE_RUN_SCRIPTS".to_owned(), "build".to_owned()),
@@ -525,9 +702,10 @@ mod tests {
     fn bun_request() -> BuildRequest {
         BuildRequest {
             root_directory: "apps/web".to_owned(),
-            bun: Some(BunStep {
-                image: "oven/bun:1".to_owned(),
-                output: "dist".to_owned(),
+            site: Some(SiteStep {
+                bun_image: "oven/bun:1".to_owned(),
+                build: true,
+                folder: "dist".to_owned(),
             }),
             ..request()
         }
@@ -559,7 +737,9 @@ mod tests {
             .map(|var| (var.name, var.value.unwrap_or_default()))
             .collect();
         assert_eq!(env["APP_DIR"], "/workspace/apps/web");
-        assert_eq!(env["OUTPUT"], "dist");
+        assert_eq!(env["FOLDER"], "dist");
+        assert_eq!(env["NGINX_CONF"], NGINX_CONF);
+        assert!(script.contains("> /site/nginx.conf"));
         assert_eq!(
             prepare
                 .security_context

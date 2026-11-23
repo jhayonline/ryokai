@@ -112,23 +112,33 @@ pub struct Detection {
     /// same either way; only the time and the confusion differ.
     pub blocker: Option<String>,
 
-    /// Built with Bun before the buildpacks run; see [`BunBuild`].
-    pub bun: Option<BunBuild>,
+    /// A static site, prepared before the buildpacks run; see [`Site`].
+    pub site: Option<Site>,
 }
 
-/// A frontend installed and built with Bun before the buildpacks see it.
+/// A static site, prepared in a step of its own before the buildpacks see it.
 ///
-/// Paketo has no Bun support: its Node.js buildpacks run npm or Yarn. So the build
-/// Job runs `bun install` and `bun run build` in a step of its own, then hands the
-/// buildpacks only the folder the build wrote, which nginx serves. With no
-/// package.json in what they are given, the buildpacks install no Node and no npm.
+/// That step builds it with Bun when it has a build (Paketo has no Bun support: its
+/// Node.js buildpacks run npm or Yarn), or takes it as it is when it has none. Either
+/// way it copies only the folder to serve, together with Ryokai's own nginx
+/// configuration, to a clean directory, and the buildpacks are given just that. With
+/// no package.json in what they are given they install no Node and no npm, and
+/// nginx serves with Ryokai's caching rules rather than none.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BunBuild {
-    /// The folder the build writes the site to, relative to the app directory.
-    pub output: String,
+pub struct Site {
+    /// Run `bun install` and `bun run build` first.
+    pub build: bool,
+    /// The folder to serve, relative to the app directory: the build's output, or
+    /// `.` for a site served as committed.
+    pub folder: String,
 }
 
 impl Detection {
+    fn serving(mut self, site: Site) -> Self {
+        self.site = Some(site);
+        self
+    }
+
     fn new(framework: Framework, builder: Builder) -> Self {
         Self {
             framework,
@@ -139,7 +149,7 @@ impl Detection {
             health_check_path: String::new(),
             notes: Vec::new(),
             blocker: None,
-            bun: None,
+            site: None,
         }
     }
 
@@ -396,9 +406,10 @@ fn static_site(repo: &Repository) -> Option<Detection> {
             // nginx always answers at the root, so a real HTTP probe is safe here in a
             // way it is not for an application that may 404 there.
             .probe("/")
-            .env("BP_WEB_SERVER", "nginx")
-            .env("BP_WEB_SERVER_ROOT", root)
-            .env("BP_WEB_SERVER_ENABLE_PUSH_STATE", "true")
+            .serving(Site {
+                build: false,
+                folder: (*root).to_owned(),
+            })
             .note(
                 format!("Static site detected, serving {root}. No server runs, so there is no compute charge.")
                     .as_str(),
@@ -412,23 +423,20 @@ fn static_site(repo: &Repository) -> Option<Detection> {
 /// buildpacks then package only the output, served from its root.
 fn built_site(repo: &Repository) -> Detection {
     let (tool, output) = build_output(repo);
-    let mut detection = Detection::new(Framework::Static, Builder::Buildpack)
+    Detection::new(Framework::Static, Builder::Buildpack)
         .sized("nano")
         .probe("/")
-        .env("BP_WEB_SERVER", "nginx")
-        .env("BP_WEB_SERVER_ROOT", ".")
-        .env("BP_WEB_SERVER_ENABLE_PUSH_STATE", "true")
+        .serving(Site {
+            build: true,
+            folder: output.to_owned(),
+        })
         .note(
             format!(
                 "{tool} site detected: building with Bun (`bun install`, then `bun run build`) \
                  and serving {output}. No server runs, so there is no compute charge."
             )
             .as_str(),
-        );
-    detection.bun = Some(BunBuild {
-        output: output.to_owned(),
-    });
-    detection
+        )
 }
 
 /// Which tool builds this frontend, and the folder it writes the site to.
@@ -835,7 +843,10 @@ mod tests {
         // Rebuilt rather than served as committed: a committed dist goes stale.
         let detection = detect(&repo);
         assert_eq!(detection.framework, Framework::Static);
-        assert_eq!(detection.bun.map(|bun| bun.output), Some("dist".to_owned()));
+        assert_eq!(
+            detection.site.map(|site| site.folder),
+            Some("dist".to_owned())
+        );
     }
 
     #[test]
@@ -857,14 +868,11 @@ mod tests {
         // Built by Bun into dist, which is all the buildpacks are given, so nginx
         // serves it from its root and npm never runs.
         assert_eq!(
-            detection.bun,
-            Some(BunBuild {
-                output: "dist".to_owned()
+            detection.site,
+            Some(Site {
+                build: true,
+                folder: "dist".to_owned()
             })
-        );
-        assert_eq!(
-            detection.build_env.get("BP_WEB_SERVER_ROOT"),
-            Some(&".".to_owned())
         );
         assert!(!detection.build_env.contains_key("BP_NODE_RUN_SCRIPTS"));
         assert!(
@@ -889,7 +897,7 @@ mod tests {
                 &format!(r#"{{"scripts":{{"build":"x"}},"dependencies":{{"{dependency}":"1"}}}}"#),
             );
             assert_eq!(
-                detect(&repo).bun.map(|bun| bun.output),
+                detect(&repo).site.map(|site| site.folder),
                 Some(output.to_owned()),
                 "{dependency}"
             );
@@ -910,8 +918,11 @@ mod tests {
     fn a_static_site_serves_its_build_output_rather_than_its_source() {
         let detection = detect(&repo(&["index.html", "dist/index.html"]));
         assert_eq!(
-            detection.build_env.get("BP_WEB_SERVER_ROOT"),
-            Some(&"dist".to_owned())
+            detection.site,
+            Some(Site {
+                build: false,
+                folder: "dist".to_owned()
+            })
         );
     }
 
@@ -921,8 +932,11 @@ mod tests {
 
         assert_eq!(detection.framework, Framework::Static);
         assert_eq!(
-            detection.build_env.get("BP_WEB_SERVER_ROOT"),
-            Some(&".".to_owned())
+            detection.site,
+            Some(Site {
+                build: false,
+                folder: ".".to_owned()
+            })
         );
         assert!(
             detection

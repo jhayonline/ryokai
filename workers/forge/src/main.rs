@@ -263,7 +263,7 @@ async fn build(
         config.registry_push_host
     );
 
-    let request_has_bun = detection.bun.is_some();
+    let request_has_site = detection.site.is_some();
     let request = job::BuildRequest {
         deployment_id: work.deployment_id,
         workspace_id: work.workspace_id,
@@ -281,9 +281,10 @@ async fn build(
             .clone()
             .into_iter()
             .collect::<BTreeMap<_, _>>(),
-        bun: detection.bun.as_ref().map(|bun| job::BunStep {
-            image: config.bun_image.clone(),
-            output: bun.output.clone(),
+        site: detection.site.as_ref().map(|site| job::SiteStep {
+            bun_image: config.bun_image.clone(),
+            build: site.build,
+            folder: site.folder.clone(),
         }),
     };
 
@@ -331,7 +332,7 @@ async fn build(
 
     log.platform(store, "Building").await;
 
-    let succeeded = watch_build(kube, store, work, log, &job_name, request_has_bun).await;
+    let succeeded = watch_build(kube, store, work, log, &job_name, request_has_site).await;
 
     // Closed before the result is examined, so a failed build is metered for the
     // capacity it used rather than slipping through unbilled.
@@ -369,16 +370,16 @@ async fn watch_build(
     work: &Work,
     log: &mut LogWriter,
     job_name: &str,
-    with_bun: bool,
+    prepared: bool,
 ) -> Result<bool> {
     let pods: Api<Pod> = Api::namespaced(kube.clone(), job::NAMESPACE);
     let selector = format!("ryokai.dev/deployment={}", work.deployment_id);
 
     let pod_name = wait_for_pod(&pods, &selector).await?;
 
-    // `prepare` exists only for a Bun build. Asking for its log otherwise would wait
+    // `prepare` exists only for a static site. Asking for its log otherwise would wait
     // out the retries for a container that will never start.
-    let containers: &[&str] = if with_bun {
+    let containers: &[&str] = if prepared {
         &["fetch", "configure", "prepare", "build"]
     } else {
         &["fetch", "configure", "build"]
