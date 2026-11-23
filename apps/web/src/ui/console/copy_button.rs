@@ -7,12 +7,24 @@ use leptos::prelude::*;
 /// It sits beside a plain link or code element, so without the page's script the
 /// text is still there to select by hand; the button just does nothing.
 #[component]
-pub fn CopyButton(#[prop(into)] text: String, #[prop(into)] label: String) -> impl IntoView {
+pub fn CopyButton(
+    /// Read when clicked, so it can be something still growing, such as a live log.
+    #[prop(into)]
+    text: Signal<String>,
+    #[prop(into)] label: String,
+    /// The word on the button; "Copy" unless given.
+    #[prop(optional)]
+    caption: Option<&'static str>,
+) -> impl IntoView {
+    let caption = caption.unwrap_or("Copy");
     let copied = RwSignal::new(false);
     let on_click = move |_| {
         #[cfg(feature = "hydrate")]
         if let Some(window) = web_sys::window() {
-            let _ = window.navigator().clipboard().write_text(&text);
+            let _ = window
+                .navigator()
+                .clipboard()
+                .write_text(&text.get_untracked());
         }
         #[cfg(not(feature = "hydrate"))]
         let _ = &text;
@@ -40,7 +52,7 @@ pub fn CopyButton(#[prop(into)] text: String, #[prop(into)] label: String) -> im
                     }.into_any()
                 }}
             </svg>
-            <span aria-live="polite">{move || if copied.get() { "Copied" } else { "Copy" }}</span>
+            <span aria-live="polite">{move || if copied.get() { "Copied" } else { caption }}</span>
         </button>
     }
 }

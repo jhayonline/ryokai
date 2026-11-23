@@ -202,6 +202,7 @@ fn DeploymentDetail(
         .unwrap_or(&deployment.commit)
         .to_owned();
     let project_href = format!("/{workspace}/projects/{}", deployment.project_slug);
+    let context = log_context(&deployment);
 
     view! {
         <a href=format!("/{workspace}/deployments") class="flow-back">"← All deployments"</a>
@@ -257,10 +258,8 @@ fn DeploymentDetail(
             })}
         </dl>
 
-        <div class="section-head mt-10">
-            <h3>"Build log"</h3>
-        </div>
         <BuildLog
+            context
             workspace=workspace.clone()
             id=deployment.id.clone()
             initial=deployment.lines.clone()
@@ -268,6 +267,35 @@ fn DeploymentDetail(
             refreshed
         />
     }
+}
+
+/// The heading a copied build log starts with: enough for whoever reads it (a teammate,
+/// or a coding agent asked to fix the build) to know what was built and how it ended.
+fn log_context(deployment: &DeploymentView) -> String {
+    let mut lines = vec![format!(
+        "Ryokai build log: {} ({})",
+        deployment.project_name, deployment.environment
+    )];
+    if let Some(repository) = &deployment.repository {
+        lines.push(format!("Repository: {repository}"));
+    }
+    let commit = deployment.commit.chars().take(12).collect::<String>();
+    lines.push(if commit.is_empty() {
+        format!("Branch: {}", deployment.branch)
+    } else {
+        format!("Branch: {} at {commit}", deployment.branch)
+    });
+    if !deployment.message.is_empty() {
+        lines.push(format!("Commit message: {}", deployment.message));
+    }
+    if deployment.framework != "unknown" {
+        lines.push(format!("Detected: {}", deployment.framework));
+    }
+    lines.push(match &deployment.failure {
+        Some(failure) => format!("Status: {} ({failure})", deployment.status),
+        None => format!("Status: {}", deployment.status),
+    });
+    lines.join("\n") + "\n"
 }
 
 #[component]
@@ -322,6 +350,8 @@ enum Following {
 /// runs. Lines are kept in sequence order and a line already shown is never repeated.
 #[component]
 fn BuildLog(
+    /// What the log is of, put above it when copied.
+    context: String,
     workspace: String,
     id: String,
     initial: Vec<(i32, String, String)>,
@@ -349,7 +379,30 @@ fn BuildLog(
         });
     }
 
+    // The whole log as text, with what it is of on top: pasted into a coding agent it
+    // needs no other explanation.
+    let copied = Signal::derive(move || {
+        lines.with(|shown| {
+            let mut text = context.clone();
+            text.push('\n');
+            for (_, stream, message) in shown {
+                if stream == "stderr" {
+                    text.push_str("[stderr] ");
+                }
+                text.push_str(message);
+                text.push('\n');
+            }
+            text
+        })
+    });
+
     view! {
+        <div class="section-head mt-10">
+            <h3>"Build log"</h3>
+            {move || lines.with(|shown| !shown.is_empty()).then(|| view! {
+                <CopyButton text=copied label="Copy the build log, with what it is of" caption="Copy log"/>
+            })}
+        </div>
         <div>
             <div class="terminal">
                 <div class="max-h-[34rem] overflow-y-auto py-3">
