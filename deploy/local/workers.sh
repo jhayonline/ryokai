@@ -7,7 +7,8 @@
 #   deploy/local/workers.sh roles    give the workers' database roles a local password
 #   deploy/local/workers.sh builder  put the Paketo base builder into the k3d registry
 #   deploy/local/workers.sh run      build and run forge, releaser, conductor and relay,
-#                                    plus lens and capture for pictures of live sites
+#                                    plus lens and capture for pictures of live sites,
+#                                    and steward for managed databases
 #
 # Development only. The passwords and the secret key here are fixed, public values; a
 # real deployment takes them from its secret store (deploy/platform/README.md).
@@ -37,6 +38,14 @@ STORAGE_PORT=8333
 STORAGE_ACCESS_KEY=ryokai-app
 STORAGE_SECRET_KEY=ryokai-app-secret
 CAPTURE_PORT=8090
+
+# The tenant datastores, forwarded so steward can create databases, roles and cache
+# users in them. Steward is the one process holding these credentials.
+TENANT_POSTGRES_PORT=55433
+TENANT_CACHE_PORT=56380
+# The cache administrator's development password, as committed in
+# deploy/cluster/manifests/81-tenant-valkey.yaml.
+TENANT_CACHE_ADMIN="ryokai-admin:ryokai-cache-admin"
 
 # Paketo's Ubuntu Noble builder: Node.js, nginx and httpd, Python, Go, Java, Ruby, PHP,
 # .NET and Procfile, published for both amd64 and arm64. The Jammy builders are
@@ -69,7 +78,7 @@ postgres_container() {
 roles() {
   local container
   container="$(postgres_container)"
-  for worker in "${WORKERS[@]}" lens; do
+  for worker in "${WORKERS[@]}" lens steward; do
     docker exec "$container" psql -q -U ryokai -d "$DB_NAME" \
       -c "ALTER ROLE ryokai_${worker} PASSWORD '${PASSWORD}'"
     echo "  ryokai_${worker}"
@@ -107,7 +116,7 @@ run() {
   echo "Building the workers."
   cargo build --manifest-path "$ROOT/workers/Cargo.toml" \
     -p ryokai-forge -p ryokai-releaser -p ryokai-conductor -p ryokai-relay \
-    -p ryokai-lens -p ryokai-capture
+    -p ryokai-lens -p ryokai-capture -p ryokai-steward
   local bin="$ROOT/workers/target/debug"
 
   trap 'kill 0' EXIT INT TERM
@@ -168,6 +177,25 @@ run() {
   else
     echo "No Chrome, Brave or Chromium found: site pictures are off." >&2
   fi
+
+  kubectl -n ryokai-data port-forward svc/tenant-shared-rw "${TENANT_POSTGRES_PORT}:5432" \
+    2>&1 | label tenantdb &
+  kubectl -n ryokai-data port-forward svc/tenant-cache "${TENANT_CACHE_PORT}:6379" \
+    2>&1 | label cache &
+
+  # The operator generates the superuser's password; read it here, at start, rather
+  # than keep a copy anywhere. Percent-encoded because it goes into a URL.
+  local tenant_password
+  tenant_password="$(kubectl -n ryokai-data get secret tenant-shared-superuser \
+    -o jsonpath='{.data.password}' | base64 -d |
+    python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read(), safe=""))')"
+
+  RYOKAI_STEWARD_DATABASE_URL="$(database_url steward)" \
+  RYOKAI_TENANT_ADMIN_URL="postgresql://postgres:${tenant_password}@127.0.0.1:${TENANT_POSTGRES_PORT}/postgres" \
+  RYOKAI_CACHE_ADMIN_URL="redis://${TENANT_CACHE_ADMIN}@127.0.0.1:${TENANT_CACHE_PORT}" \
+  RYOKAI_REGION=accra-1 \
+  RYOKAI_METRICS_LISTEN=127.0.0.1:9107 \
+    "$bin/ryokai-steward" 2>&1 | label steward &
 
   echo "Running. Ctrl-C stops them all."
   wait
