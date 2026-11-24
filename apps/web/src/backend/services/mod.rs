@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod audit;
 pub mod datastores;
 pub mod deployments;
+pub mod domains;
 pub mod environments;
 pub mod github;
 pub mod log_streams;
