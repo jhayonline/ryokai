@@ -8,11 +8,11 @@ fn migration_history_keeps_all_versions_in_order() {
         .map(|migration| migration.name().to_string())
         .collect::<Vec<_>>();
 
-    assert_eq!(names.len(), 42);
+    assert_eq!(names.len(), 43);
     assert_eq!(names.first().map(String::as_str), Some("m0001_foundations"));
     assert_eq!(
         names.last().map(String::as_str),
-        Some("m0042_secret_bundles_append_only")
+        Some("m0043_hostnames_web_writes")
     );
     assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
 }
