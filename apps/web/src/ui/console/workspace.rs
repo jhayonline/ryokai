@@ -1,8 +1,9 @@
 use leptos::prelude::*;
 
 use super::actions::{
-    ChangeRole, InviteMember, RemoveMember, RenameWorkspace, SignOutEverywhere, TeamMember,
-    UsageView, load_settings, load_team, load_usage,
+    BillingView, ChangeRole, InviteMember, RemoveMember, RenameWorkspace, SettleSandboxTopUp,
+    SignOutEverywhere, StartTopUp, TeamMember, TopUpLine, UsageView, load_billing, load_settings,
+    load_team, load_usage,
 };
 use super::art::Art;
 use super::copy_button::CopyButton;
@@ -137,27 +138,256 @@ fn Measured(name: &'static str, text: &'static str) -> impl IntoView {
 
 #[component]
 pub fn BillingPage() -> impl IntoView {
+    let slug = workspace_slug();
+    let query = leptos_router::hooks::use_query_map();
+    let sandbox_reference = Signal::derive(move || query.read().get("sandbox_reference"));
+    let start = ServerAction::<StartTopUp>::new();
+    let settle = ServerAction::<SettleSandboxTopUp>::new();
+    let tick = RwSignal::new(0_u32);
+    let billing = Resource::new(
+        move || {
+            (
+                slug.get(),
+                settle.version().get(),
+                start.version().get(),
+                tick.get(),
+            )
+        },
+        |(slug, ..)| load_billing(slug),
+    );
+    // A payment is confirmed by the provider's delivery, not by the browser coming
+    // back, so the page keeps asking while one is still waiting.
+    let waiting = Signal::derive(move || {
+        billing
+            .get()
+            .and_then(Result::ok)
+            .flatten()
+            .is_some_and(|view| view.top_ups.iter().any(|top_up| top_up.pending))
+    });
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        if waiting.get() {
+            set_timeout(
+                move || tick.update(|n| *n += 1),
+                std::time::Duration::from_secs(3),
+            );
+        }
+    });
+    #[cfg(not(feature = "hydrate"))]
+    let _ = waiting;
+    // Off to the provider's checkout once the top-up is recorded.
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        if let Some(Ok(super::actions::TopUpStart {
+            go_to: Some(url), ..
+        })) = start.value().get()
+            && let Some(window) = web_sys::window()
+        {
+            let _ = window.location().assign(&url);
+        }
+    });
+
     view! {
         <ConsoleShell active=ConsoleSection::Billing>
             <div class="console__body pt-8">
                 <PageHeader
                     title="Billing"
-                    description="A balance in cedis that usage draws from, topped up when you choose."
+                    description="A balance in cedis that usage draws from. Top up with Mobile Money or a card; usage is taken from it as it happens."
                 />
-                <EmptyState
-                    title="Billing hasn't started"
-                    text="Nothing is charged yet, so there's no balance and no statement. When billing starts you'll top up here and see every movement, newest first."
-                />
-                <section class="mt-8">
-                    <div class="section-head"><h3>"Ways you'll be able to pay"</h3></div>
-                    <div class="provider-row">
-                        <span class="provider provider--soon">"MTN Mobile Money"<span class="soon-tag">"Soon"</span></span>
-                        <span class="provider provider--soon">"Telecel Cash"<span class="soon-tag">"Soon"</span></span>
-                        <span class="provider provider--soon">"Card"<span class="soon-tag">"Soon"</span></span>
-                    </div>
-                </section>
+                <Transition fallback=|| view! { <Skeleton class="h-72 w-full rounded-2xl"/> }>
+                    {move || Suspend::new(async move {
+                        let workspace = slug.get_untracked();
+                        match billing.await.ok().flatten() {
+                            None => view! { <p class="text-ink-soft">"Billing is not available."</p> }.into_any(),
+                            Some(view) => view! {
+                                <BillingBody workspace view start settle sandbox_reference/>
+                            }.into_any(),
+                        }
+                    })}
+                </Transition>
             </div>
         </ConsoleShell>
+    }
+}
+
+#[component]
+fn BillingBody(
+    workspace: String,
+    view: BillingView,
+    start: ServerAction<StartTopUp>,
+    settle: ServerAction<SettleSandboxTopUp>,
+    sandbox_reference: Signal<Option<String>>,
+) -> impl IntoView {
+    let start_state = Signal::derive(move || match start.value().get() {
+        Some(Ok(outcome)) => outcome.state,
+        Some(Err(_)) => {
+            FormState::form_problem("Something went wrong on our side. Try again in a moment.")
+        }
+        None => FormState::default(),
+    });
+    let settle_state = Signal::derive(move || state_of(settle.value().get()));
+    let BillingView {
+        balance,
+        low_balance,
+        suspended,
+        can_top_up,
+        payments_off,
+        sandbox,
+        channels,
+        statement,
+        top_ups,
+    } = view;
+    let waiting_sandbox: Option<TopUpLine> = top_ups.iter().find(|top_up| top_up.pending).cloned();
+
+    view! {
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <StatTile
+                label="Balance"
+                value=balance
+                tone=if suspended { "fail" } else if low_balance { "work" } else { "cedi" }
+                note=if suspended {
+                    "Your sites are paused until the balance is topped up. Nothing has been deleted."
+                } else if low_balance {
+                    "Running low. Top up to keep your sites running."
+                } else {
+                    "Usage is taken from this as it happens."
+                }
+            />
+        </div>
+        {sandbox.then(|| view! {
+            <p class="mt-4 rounded-md border border-work/30 bg-work/5 px-4 py-3 text-sm text-ink">
+                "Sandbox: no money moves. Approving a payment below stands in for the prompt on a phone, and sends the same signed confirmation a provider would."
+            </p>
+        })}
+        {payments_off.then(|| view! {
+            <p class="mt-4 text-sm text-ink-faint">"Payments are not set up on this Ryokai yet."</p>
+        })}
+
+        {let sandbox_workspace = workspace.clone();
+        move || {
+            let workspace = sandbox_workspace.clone();
+            let pending = waiting_sandbox.clone();
+            sandbox
+                .then_some(())
+                .and(sandbox_reference.get())
+                .and(pending)
+                .map(|top_up| {
+                    let (approve_workspace, decline_workspace) = (workspace.clone(), workspace.clone());
+                    let (approve_reference, decline_reference) = (top_up.reference.clone(), top_up.reference.clone());
+                    view! {
+                    <section class="setting mt-6">
+                        <div class="setting__body">
+                            <h3 class="setting__title">{format!("Approve {} by {}?", top_up.amount, top_up.channel)}</h3>
+                            <p class="setting__text">"This is where a phone would ask for a PIN."</p>
+                            <div class="mt-4 flex gap-3">
+                                <ActionForm action=settle>
+                                    <input type="hidden" name="workspace" value=approve_workspace/>
+                                    <input type="hidden" name="reference" value=approve_reference/>
+                                    <input type="hidden" name="approve" value="true"/>
+                                    <button type="submit" class="btn btn--solid h-9 px-4">"Approve payment"</button>
+                                </ActionForm>
+                                <ActionForm action=settle>
+                                    <input type="hidden" name="workspace" value=decline_workspace/>
+                                    <input type="hidden" name="reference" value=decline_reference/>
+                                    <input type="hidden" name="approve" value="false"/>
+                                    <button type="submit" class="btn btn--ghost h-9 px-4">"Decline"</button>
+                                </ActionForm>
+                            </div>
+                            <FormOutcome state=settle_state/>
+                        </div>
+                    </section>
+                    }
+                })
+        }}
+
+        {(can_top_up && !payments_off).then(|| view! {
+            <ActionForm action=start attr:novalidate=true attr:class="setting mt-6">
+                <input type="hidden" name="workspace" value=workspace.clone()/>
+                <div class="setting__body">
+                    <h3 class="setting__title">"Top up"</h3>
+                    <div class="mt-4 grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+                        <label class="block">
+                            <span class="field-label">"Amount in cedis"</span>
+                            <input name="amount" inputmode="decimal" placeholder="50" class="control mt-2 h-11 w-full font-mono" autocomplete="off"/>
+                            <span class="field-hint">"From ₵5 to ₵10,000."</span>
+                            <FieldProblem state=start_state field="amount"/>
+                        </label>
+                        <fieldset class="block">
+                            <legend class="field-label">"Pay with"</legend>
+                            <div class="mt-2 grid gap-2 sm:grid-cols-2">
+                                {channels.iter().enumerate().map(|(index, (value, label))| view! {
+                                    <label class="choice">
+                                        <input type="radio" name="channel" value=value.clone() checked=index == 0/>
+                                        <span class="font-semibold text-ink">{label.clone()}</span>
+                                    </label>
+                                }).collect_view()}
+                            </div>
+                            <FieldProblem state=start_state field="channel"/>
+                        </fieldset>
+                    </div>
+                    <FormOutcome state=start_state/>
+                </div>
+                <div class="setting__foot">
+                    <span>"The provider may add a small fee on top. Your balance shows once the payment is confirmed."</span>
+                    <button type="submit" class="btn btn--solid h-9 px-4" disabled=move || start.pending().get()>
+                        {move || if start.pending().get() { "Starting…" } else { "Continue" }}
+                    </button>
+                </div>
+            </ActionForm>
+        })}
+        {(!can_top_up).then(|| view! {
+            <p class="mt-6 text-sm text-ink-faint">"Only an owner can top up this workspace."</p>
+        })}
+
+        <div class="mt-8 grid gap-8 xl:grid-cols-2">
+            <section class="min-w-0">
+                <div class="section-head"><h3>"Top-ups"</h3></div>
+                {if top_ups.is_empty() {
+                    view! { <p class="text-sm text-ink-faint">"None yet."</p> }.into_any()
+                } else {
+                    view! {
+                        <ul class="row-list">
+                            {top_ups.into_iter().map(|top_up| {
+                                let tone = if top_up.pending {
+                                    "text-sm text-work"
+                                } else if top_up.status.starts_with("failed") {
+                                    "text-sm text-fail"
+                                } else {
+                                    "text-sm text-cedi"
+                                };
+                                view! {
+                                <li class="row flex-wrap">
+                                    <span class="w-24 shrink-0 font-mono text-ink">{top_up.amount}</span>
+                                    <span class="min-w-0 flex-1 text-ink-soft">{top_up.channel}</span>
+                                    <span class=tone>{top_up.status}</span>
+                                    <span class="w-24 shrink-0 text-right text-sm text-ink-faint">{top_up.when}</span>
+                                </li>
+                                }
+                            }).collect_view()}
+                        </ul>
+                    }.into_any()
+                }}
+            </section>
+            <section class="min-w-0">
+                <div class="section-head"><h3>"Statement"</h3></div>
+                {if statement.is_empty() {
+                    view! { <p class="text-sm text-ink-faint">"Top-ups and usage appear here as they happen."</p> }.into_any()
+                } else {
+                    view! {
+                        <ul class="row-list">
+                            {statement.into_iter().map(|(when, what, amount, after)| view! {
+                                <li class="row flex-wrap">
+                                    <span class="min-w-0 flex-1 text-ink">{what}</span>
+                                    <span class="font-mono text-ink">{amount}</span>
+                                    <span class="w-24 shrink-0 text-right font-mono text-sm text-ink-faint">{after}</span>
+                                    <span class="w-24 shrink-0 text-right text-sm text-ink-faint">{when}</span>
+                                </li>
+                            }).collect_view()}
+                        </ul>
+                    }.into_any()
+                }}
+            </section>
+        </div>
     }
 }
 

@@ -1356,6 +1356,285 @@ pub async fn reveal_variable(
     .ok())
 }
 
+/// The Billing page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BillingView {
+    /// "₵12.40".
+    pub balance: String,
+    pub low_balance: bool,
+    /// Compute was stopped for a zero balance.
+    pub suspended: bool,
+    /// Only owners top up.
+    pub can_top_up: bool,
+    /// No provider is configured at all.
+    pub payments_off: bool,
+    /// The sandbox provider: no money moves.
+    pub sandbox: bool,
+    /// `(value, label)`.
+    pub channels: Vec<(String, String)>,
+    /// `(when, what, amount with its sign, balance after)`.
+    pub statement: Vec<(String, String, String, String)>,
+    pub top_ups: Vec<TopUpLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopUpLine {
+    pub reference: String,
+    pub when: String,
+    pub amount: String,
+    pub channel: String,
+    /// "waiting for payment", "added", "failed: …".
+    pub status: String,
+    pub pending: bool,
+}
+
+#[server(prefix = "/_fn", endpoint = "load-billing")]
+pub async fn load_billing(workspace: String) -> Result<Option<BillingView>, ServerFnError> {
+    use crate::backend::{
+        auth::rbac::Capability,
+        integrations::payments::{CHANNELS, Provider},
+        services::billing,
+    };
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let Ok(Some(wallet)) = billing::wallet(&ctx.db, access.workspace.id, user.user_id).await?
+    else {
+        return Ok(None);
+    };
+    let provider = Provider::from_env();
+    let now = chrono::Utc::now();
+    let channel_label = |value: &str| {
+        CHANNELS
+            .iter()
+            .find(|(channel, _)| *channel == value)
+            .map_or(value.to_owned(), |(_, label)| (*label).to_owned())
+    };
+    let signed = |pesewas: i64| {
+        let amount = server::cedis(pesewas.abs() * 1_000_000);
+        if pesewas < 0 {
+            format!("−{amount}")
+        } else {
+            format!("+{amount}")
+        }
+    };
+    Ok(Some(BillingView {
+        balance: server::cedis(wallet.balance_pesewas * 1_000_000),
+        low_balance: wallet.balance_pesewas <= wallet.low_balance_threshold_pesewas,
+        suspended: wallet.suspended_at.is_some(),
+        can_top_up: access.can(Capability::BillingManage),
+        payments_off: provider.is_none(),
+        sandbox: provider.as_ref().is_some_and(Provider::is_sandbox),
+        channels: CHANNELS
+            .iter()
+            .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
+            .collect(),
+        statement: wallet
+            .entries
+            .iter()
+            .map(|entry| {
+                let what = match entry.kind.as_str() {
+                    "topup" => "Top-up".to_owned(),
+                    "usage_debit" => match (entry.period_start, entry.period_end) {
+                        (Some(start), Some(end)) => format!(
+                            "Usage, {} to {}",
+                            start.format("%b %-d %H:%M"),
+                            end.format("%H:%M")
+                        ),
+                        _ => "Usage".to_owned(),
+                    },
+                    "refund" => "Refund".to_owned(),
+                    "reversal" => "Reversal".to_owned(),
+                    _ => "Adjustment".to_owned(),
+                };
+                (
+                    server::when(entry.created_at, now),
+                    what,
+                    signed(entry.amount_pesewas),
+                    server::cedis(entry.balance_after_pesewas * 1_000_000),
+                )
+            })
+            .collect(),
+        top_ups: wallet
+            .top_ups
+            .iter()
+            .map(|top_up| TopUpLine {
+                reference: top_up.reference.clone(),
+                when: server::when(top_up.created_at, now),
+                amount: server::cedis(top_up.amount_pesewas * 1_000_000),
+                channel: match &top_up.account_hint {
+                    Some(hint) => format!("{} ending {hint}", channel_label(&top_up.channel)),
+                    None => channel_label(&top_up.channel),
+                },
+                status: match top_up.status.as_str() {
+                    "pending" => "waiting for payment".to_owned(),
+                    "succeeded" => "added".to_owned(),
+                    "failed" => format!(
+                        "failed{}",
+                        top_up
+                            .failure_reason
+                            .as_deref()
+                            .map(|reason| format!(": {reason}"))
+                            .unwrap_or_default()
+                    ),
+                    other => other.to_owned(),
+                },
+                pending: top_up.status == "pending",
+            })
+            .collect(),
+    }))
+}
+
+/// What starting a top-up came to: where to send the browser, or what is wrong.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopUpStart {
+    pub go_to: Option<String>,
+    pub state: FormState,
+}
+
+#[server(prefix = "/_fn", endpoint = "start-top-up")]
+pub async fn start_top_up(
+    workspace: String,
+    amount: String,
+    channel: String,
+) -> Result<TopUpStart, ServerFnError> {
+    use crate::backend::{
+        flows::WorkspaceRefusal,
+        integrations::payments::{Charge, Provider},
+        services::billing,
+    };
+
+    let refused = |state: FormState| TopUpStart { go_to: None, state };
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(refused(server::gone()));
+    };
+    let Some(provider) = Provider::from_env() else {
+        return Ok(refused(FormState::form_problem(
+            "Payments are not set up on this Ryokai yet.",
+        )));
+    };
+    let amount = match billing::pesewas(&amount) {
+        Ok(amount) => amount,
+        Err(message) => {
+            return Ok(refused(FormState {
+                problems: vec![("amount".to_owned(), message.to_owned())],
+                notice: None,
+            }));
+        }
+    };
+    let reference = match billing::begin_top_up(
+        &ctx.db,
+        access.workspace.id,
+        user.user_id,
+        provider.name(),
+        amount,
+        &channel,
+        Some(request),
+    )
+    .await?
+    {
+        Ok(reference) => reference,
+        Err(refusal) => return Ok(refused(server::refused(WorkspaceRefusal::Refused(refusal)))),
+    };
+    let return_url = format!(
+        "{}/{}/billing",
+        ctx.config.server.host.trim_end_matches('/'),
+        access.workspace.slug
+    );
+    let charge = Charge {
+        reference: &reference,
+        amount_pesewas: amount,
+        channel: &channel,
+        email: &user.email,
+        return_url: &return_url,
+    };
+    match provider.start(&charge).await {
+        Ok(started) => Ok(TopUpStart {
+            go_to: Some(started.authorization_url),
+            state: FormState::default(),
+        }),
+        Err(message) => {
+            billing::abandon_unstarted(&ctx.db, access.workspace.id, user.user_id, &reference)
+                .await?;
+            Ok(refused(FormState::form_problem(message)))
+        }
+    }
+}
+
+/// The sandbox's stand-in for paying on a phone: sends the delivery the provider
+/// would, signed, through the real webhook, so the same checks and the same treasury
+/// path run as for a real payment. Refused unless the sandbox is the provider.
+#[server(prefix = "/_fn", endpoint = "settle-sandbox-top-up")]
+pub async fn settle_sandbox_top_up(
+    workspace: String,
+    reference: String,
+    approve: bool,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::{integrations::payments::Provider, services::billing};
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let Some(provider) = Provider::from_env().filter(Provider::is_sandbox) else {
+        return Ok(FormState::form_problem(
+            "Only the sandbox can be settled from here.",
+        ));
+    };
+    let Ok(Some(wallet)) = billing::wallet(&ctx.db, access.workspace.id, user.user_id).await?
+    else {
+        return Ok(server::gone());
+    };
+    let Some(top_up) = wallet
+        .top_ups
+        .iter()
+        .find(|top_up| top_up.reference == reference && top_up.status == "pending")
+    else {
+        return Ok(FormState::form_problem(
+            "That payment is no longer waiting.",
+        ));
+    };
+    let body = serde_json::to_vec(&serde_json::json!({
+        "id": format!("sandbox-{}", sea_orm::prelude::Uuid::new_v4().simple()),
+        "event": if approve { "charge.success" } else { "charge.failed" },
+        "data": {
+            "reference": reference,
+            "status": if approve { "success" } else { "failed" },
+            "amount": top_up.amount_pesewas,
+            "fees": top_up.amount_pesewas * 195 / 10_000,
+            "channel": top_up.channel,
+            "account": "0240000000",
+        }
+    }))?;
+    let Some(signature) = provider.sandbox_sign(&body) else {
+        return Ok(FormState::form_problem(
+            "The sandbox could not sign the payment.",
+        ));
+    };
+    let webhook = format!(
+        "{}/api/webhooks/payments",
+        ctx.config.server.host.trim_end_matches('/')
+    );
+    let response = reqwest::Client::new()
+        .post(webhook)
+        .header("content-type", "application/json")
+        .header(provider.signature_header(), signature)
+        .body(body)
+        .send()
+        .await;
+    Ok(match response {
+        Ok(answer) if answer.status().is_success() => FormState::notice(if approve {
+            "Payment approved. Your balance updates within seconds."
+        } else {
+            "Payment declined."
+        }),
+        _ => FormState::form_problem("The payment webhook did not accept the delivery."),
+    })
+}
+
 /// The Usage page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageView {
