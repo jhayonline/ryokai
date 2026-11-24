@@ -25,7 +25,7 @@ DB_HOST=127.0.0.1:55432
 DB_NAME=ryokai
 # The development password given to each worker role by `roles`.
 PASSWORD=ryokai
-WORKERS=(forge releaser conductor relay)
+WORKERS=(forge releaser conductor relay meter)
 
 # Sites are published on the cluster's ingress port, not 443 (deploy/cluster/k3d.yaml).
 SITES_PORT=9443
@@ -115,7 +115,7 @@ run() {
 
   echo "Building the workers."
   cargo build --manifest-path "$ROOT/workers/Cargo.toml" \
-    -p ryokai-forge -p ryokai-releaser -p ryokai-conductor -p ryokai-relay \
+    -p ryokai-forge -p ryokai-releaser -p ryokai-conductor -p ryokai-relay -p ryokai-meter \
     -p ryokai-lens -p ryokai-capture -p ryokai-steward
   local bin="$ROOT/workers/target/debug"
 
@@ -141,6 +141,11 @@ run() {
   RYOKAI_BASE_DOMAIN=ryokai.localhost \
   RYOKAI_METRICS_LISTEN=127.0.0.1:9101 \
     "$bin/ryokai-conductor" 2>&1 | label conductor &
+
+  # Counts minutes of compute, builds and databases into usage_ticks. Charges nothing.
+  RYOKAI_METER_DATABASE_URL="$(database_url meter)" \
+  RYOKAI_METRICS_LISTEN=127.0.0.1:9104 \
+    "$bin/ryokai-meter" 2>&1 | label meter &
 
   RYOKAI_RELAY_DATABASE_URL="$(database_url relay)" \
   TOKEN_SIGNING_KEY="$token_key" \
