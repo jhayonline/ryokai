@@ -89,10 +89,16 @@ spec:
       # The steward revokes this on each database it creates. These three are not its
       # to create, so they are closed here, once, before any tenant exists. Superusers
       # are unaffected, which is why the operator and the steward still work.
+      #
+      # In two lists because CloudNativePG runs `postInitSQL` before it creates the
+      # application database: revoking on `tenancy` there fails with "database
+      # tenancy does not exist" and the cluster never bootstraps. The application
+      # list runs once that database exists.
       postInitSQL:
-        - REVOKE CONNECT ON DATABASE tenancy FROM PUBLIC
         - REVOKE CONNECT ON DATABASE postgres FROM PUBLIC
         - REVOKE CONNECT ON DATABASE template1 FROM PUBLIC
+      postInitApplicationSQL:
+        - REVOKE CONNECT ON DATABASE tenancy FROM PUBLIC
 
   storage:
     size: 4Gi
