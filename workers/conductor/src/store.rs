@@ -116,13 +116,17 @@ impl Store {
                             AND h.verification = 'verified'
                             AND h.deleted_at IS NULL
                           LIMIT 1) AS primary_hostname,
+                        -- A datastore counts from the moment it is available until
+                        -- steward has finished taking it away (its database name is
+                        -- cleared only after the connection string is gone). Dropping
+                        -- it when it is merely marked for removal rolls the pods while
+                        -- the variable is still in the secret, and they keep it.
                         coalesce(
-                          (SELECT string_agg(d.id::text || '@' || d.updated_at::text, ','
-                                             ORDER BY d.id)
+                          (SELECT string_agg(d.id::text, ',' ORDER BY d.id)
                              FROM datastores d
                             WHERE d.environment_id = e.id
-                              AND d.status = 'available'
-                              AND d.deleted_at IS NULL),
+                              AND ((d.status = 'available' AND d.deleted_at IS NULL)
+                                   OR (d.deleted_at IS NOT NULL AND d.database_name <> ''))),
                           ''
                         ) AS datastores
                  FROM environments e

@@ -56,7 +56,7 @@ pub struct Environment {
     pub env_vars: Option<BTreeMap<String, String>>,
 
     /// Which of its managed datastores are ready, as a stable stamp; empty when none
-    /// are. A connection string reaches a pod only when the pod starts, so this goes
+    /// are. One being removed stays in it until its connection string is gone. A connection string reaches a pod only when the pod starts, so this goes
     /// on the pod template: a database becoming ready, or going away, changes it and
     /// the pods roll with the new variables instead of waiting for the next deploy.
     pub datastores: String,
