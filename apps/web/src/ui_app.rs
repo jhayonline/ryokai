@@ -12,8 +12,8 @@ use crate::ui::{
     },
     console::{
         AuditPage, BillingPage, DashboardPage, DatabasesPage, DeploymentDetailPage,
-        DeploymentsPage, GithubSetupPage, NewProjectPage, OverviewPage, ProjectDetailPage,
-        ProjectTab, ProjectsPage, SettingsPage, TeamPage, UsagePage,
+        DeploymentsPage, DomainsPage, GithubSetupPage, NewProjectPage, OverviewPage,
+        ProjectDetailPage, ProjectTab, ProjectsPage, SettingsPage, TeamPage, UsagePage,
     },
     landing::LandingPage,
 };
@@ -93,6 +93,11 @@ pub fn App() -> AnyView {
                     view=|| view! { <ProjectDetailPage tab=ProjectTab::Databases/> }
                 />
                 <Route path=path!("/:workspace/databases") view=DatabasesPage/>
+                <Route path=path!("/:workspace/domains") view=DomainsPage/>
+                <Route
+                    path=path!("/:workspace/projects/:project/domains")
+                    view=|| view! { <ProjectDetailPage tab=ProjectTab::Domains/> }
+                />
                 <Route path=path!("/:workspace/usage") view=UsagePage/>
                 <Route path=path!("/:workspace/billing") view=BillingPage/>
                 <Route path=path!("/:workspace/team") view=TeamPage/>

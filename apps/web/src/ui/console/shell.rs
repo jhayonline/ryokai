@@ -9,6 +9,7 @@ pub enum ConsoleSection {
     Overview,
     Projects,
     Deployments,
+    Domains,
     Databases,
     Usage,
     Billing,
@@ -29,6 +30,7 @@ impl ConsoleSection {
             Self::Overview => "Overview",
             Self::Projects => "Projects",
             Self::Deployments => "Deployments",
+            Self::Domains => "Domains",
             Self::Databases => "Databases",
             Self::Usage => "Usage",
             Self::Billing => "Billing",
@@ -43,6 +45,7 @@ impl ConsoleSection {
             Self::Overview => "",
             Self::Projects => "/projects",
             Self::Deployments => "/deployments",
+            Self::Domains => "/domains",
             Self::Databases => "/databases",
             Self::Usage => "/usage",
             Self::Billing => "/billing",
@@ -61,7 +64,7 @@ const GROUPS: [&[Nav]; 4] = [
         Nav::Page(ConsoleSection::Deployments),
     ],
     &[
-        Nav::Soon("Domains", Glyph::Globe),
+        Nav::Page(ConsoleSection::Domains),
         Nav::Page(ConsoleSection::Databases),
     ],
     &[
@@ -78,14 +81,11 @@ const GROUPS: [&[Nav]; 4] = [
 #[derive(Clone, Copy)]
 enum Nav {
     Page(ConsoleSection),
-    /// Shown so the shape of the product is visible, and not a link.
-    Soon(&'static str, Glyph),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Glyph {
     Section(ConsoleSection),
-    Globe,
 }
 
 #[component]
@@ -341,13 +341,6 @@ pub fn WorkspaceNav(active: ConsoleSection, #[prop(optional)] show_audit: bool) 
                                         <span>{section.label()}</span>
                                     </a>
                                 }.into_any(),
-                                Nav::Soon(label, glyph) => view! {
-                                    <span class="side-nav__item side-nav__item--soon" aria-disabled="true">
-                                        <NavGlyph glyph/>
-                                        <span>{label}</span>
-                                        <span class="soon-tag">"Soon"</span>
-                                    </span>
-                                }.into_any(),
                             })
                             .collect_view()}
                     </div>
@@ -428,7 +421,7 @@ fn NavGlyph(glyph: Glyph) -> impl IntoView {
                         <path d="M8 1.5v1.8M8 12.7v1.8M14.5 8h-1.8M3.3 8H1.5M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3M12.6 12.6l-1.3-1.3M4.7 4.7 3.4 3.4"/>
                     </g>
                 }.into_any(),
-                Glyph::Globe => view! {
+                Glyph::Section(ConsoleSection::Domains) => view! {
                     <g>
                         <circle cx="8" cy="8" r="6.2"/>
                         <path d="M1.8 8h12.4M8 1.8c1.8 1.7 2.7 3.8 2.7 6.2S9.8 12.5 8 14.2M8 1.8C6.2 3.5 5.3 5.6 5.3 8s.9 4.5 2.7 6.2"/>
@@ -494,8 +487,16 @@ pub(super) fn Status(
         "failed" => "badge--failed",
         "sleeping" => "badge--sleeping",
         "live" | "running" | "ready" => "badge--live",
-        "queued" | "detecting" | "building" | "publishing" | "releasing" | "setting up"
-        | "removing" => "badge--working",
+        "not found" | "certificate failed" => "badge--failed",
+        "queued"
+        | "detecting"
+        | "building"
+        | "publishing"
+        | "releasing"
+        | "setting up"
+        | "removing"
+        | "checking DNS"
+        | "issuing certificate" => "badge--working",
         _ => "",
     };
 

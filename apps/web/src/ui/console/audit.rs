@@ -71,6 +71,9 @@ fn phrase(action: &str) -> String {
         "secret.revealed" => "revealed a variable",
         "datastore.created" => "added a database",
         "datastore.removed" => "removed a database",
+        "domain.added" => "added a domain",
+        "domain.removed" => "removed a domain",
+        "domain.made_primary" => "changed the primary domain",
         other => other,
     }
     .to_owned()

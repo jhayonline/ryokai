@@ -9,6 +9,7 @@ use super::art::Art;
 use super::copy_button::CopyButton;
 use super::databases::DatabasesTab;
 use super::deployments::DayGroups;
+use super::domains::DomainsTab;
 use super::kit::{EmptyState, Skeleton};
 use super::preview::Fallback;
 use super::project_settings::SettingsTab;
@@ -35,15 +36,17 @@ pub enum ProjectTab {
     Overview,
     Deployments,
     Logs,
+    Domains,
     Databases,
     Settings,
 }
 
 impl ProjectTab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Overview,
         Self::Deployments,
         Self::Logs,
+        Self::Domains,
         Self::Databases,
         Self::Settings,
     ];
@@ -53,6 +56,7 @@ impl ProjectTab {
             Self::Overview => "Overview",
             Self::Deployments => "Deployments",
             Self::Logs => "Logs",
+            Self::Domains => "Domains",
             Self::Databases => "Databases",
             Self::Settings => "Settings",
         }
@@ -63,6 +67,7 @@ impl ProjectTab {
             Self::Overview => "",
             Self::Deployments => "/deployments",
             Self::Logs => "/logs",
+            Self::Domains => "/domains",
             Self::Databases => "/databases",
             Self::Settings => "/settings",
         }
@@ -122,6 +127,9 @@ pub fn ProjectDetailPage(tab: ProjectTab) -> impl IntoView {
                 </Transition>
                 {(tab == ProjectTab::Settings).then(|| view! {
                     <div class="mt-8"><SettingsTab workspace project/></div>
+                })}
+                {(tab == ProjectTab::Domains).then(|| view! {
+                    <div class="mt-8"><DomainsTab workspace project/></div>
                 })}
                 {(tab == ProjectTab::Databases).then(|| view! {
                     <div class="mt-8"><DatabasesTab workspace project/></div>
@@ -214,7 +222,7 @@ fn ProjectView(
             }.into_any(),
             // Rendered by the page itself, below, so its forms keep their state while
             // the header above refreshes.
-            ProjectTab::Settings | ProjectTab::Databases => ().into_any(),
+            ProjectTab::Settings | ProjectTab::Databases | ProjectTab::Domains => ().into_any(),
         }}
     }
 }

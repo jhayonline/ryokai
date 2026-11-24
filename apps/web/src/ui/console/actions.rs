@@ -1377,6 +1377,213 @@ pub async fn load_usage(workspace: String) -> Result<Option<UsageView>, ServerFn
     }))
 }
 
+/// One domain, with the records its owner adds at their registrar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainLine {
+    pub id: String,
+    pub hostname: String,
+    /// "verified", "checking DNS", "not found", plus the certificate: what a person
+    /// reads in the badge.
+    pub status: String,
+    pub certificate: String,
+    pub primary: bool,
+    pub verified: bool,
+    pub failure: Option<String>,
+    /// "checked 2 minutes ago".
+    pub checked: Option<String>,
+    /// The records to add, as `(type, name, value)`.
+    pub records: Vec<(String, String, String)>,
+    /// Set on the workspace list: `(slug, name)`.
+    pub project: Option<(String, String)>,
+}
+
+impl DomainLine {
+    /// Still waiting on DNS or a certificate, so the page keeps checking.
+    #[must_use]
+    pub fn settling(&self) -> bool {
+        !self.verified || self.certificate == "issuing" || self.certificate == "none"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainsView {
+    pub environment_id: String,
+    /// The platform address the domain points at.
+    pub target: Option<String>,
+    pub domains: Vec<DomainLine>,
+    pub can_change: bool,
+}
+
+#[server(prefix = "/_fn", endpoint = "load-domains")]
+pub async fn load_domains(
+    workspace: String,
+    project: String,
+) -> Result<Option<DomainsView>, ServerFnError> {
+    use crate::backend::{
+        auth::rbac::Capability,
+        services::{domains, projects},
+    };
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let ws = access.workspace.id;
+    let Ok(found) = projects::detail(&ctx.db, ws, user.user_id, &project).await? else {
+        return Ok(None);
+    };
+    let Ok(rows) = domains::list(&ctx.db, ws, user.user_id, found.environment_id).await? else {
+        return Ok(None);
+    };
+    let target = found.public_url.as_deref().map(|url| {
+        url.trim_start_matches("https://")
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    });
+    let now = chrono::Utc::now();
+    Ok(Some(DomainsView {
+        environment_id: found.environment_id.to_string(),
+        domains: rows
+            .iter()
+            .map(|row| server::domain_line(row, target.as_deref(), None, now))
+            .collect(),
+        target,
+        can_change: access.can(Capability::EnvironmentCreate),
+    }))
+}
+
+#[server(prefix = "/_fn", endpoint = "load-workspace-domains")]
+pub async fn load_workspace_domains(
+    workspace: String,
+) -> Result<Option<Vec<DomainLine>>, ServerFnError> {
+    use crate::backend::services::domains;
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let Ok(rows) = domains::list_workspace(&ctx.db, access.workspace.id, user.user_id).await?
+    else {
+        return Ok(None);
+    };
+    let now = chrono::Utc::now();
+    Ok(Some(
+        rows.iter()
+            .map(|(slug, name, row)| {
+                server::domain_line(row, None, Some((slug.clone(), name.clone())), now)
+            })
+            .collect(),
+    ))
+}
+
+#[server(prefix = "/_fn", endpoint = "add-domain")]
+pub async fn add_domain(
+    workspace: String,
+    environment_id: String,
+    hostname: String,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::{flows::WorkspaceRefusal, services::domains};
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let Some(environment) = server::uuid(&environment_id) else {
+        return Ok(server::gone());
+    };
+    Ok(
+        match domains::add(
+            &ctx.db,
+            access.workspace.id,
+            user.user_id,
+            environment,
+            &hostname,
+            Some(request),
+        )
+        .await?
+        {
+            Ok(hostname) => FormState::notice(format!(
+                "Added {hostname}. Add the records below at your registrar; it is served once the TXT record is found."
+            )),
+            Err(refused) => server::refused(WorkspaceRefusal::Refused(refused)),
+        },
+    )
+}
+
+#[server(prefix = "/_fn", endpoint = "remove-domain")]
+pub async fn remove_domain(
+    workspace: String,
+    environment_id: String,
+    domain_id: String,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::{flows::WorkspaceRefusal, services::domains};
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let (Some(environment), Some(domain)) =
+        (server::uuid(&environment_id), server::uuid(&domain_id))
+    else {
+        return Ok(server::gone());
+    };
+    Ok(
+        match domains::remove(
+            &ctx.db,
+            access.workspace.id,
+            user.user_id,
+            environment,
+            domain,
+            Some(request),
+        )
+        .await?
+        {
+            Ok(hostname) => FormState::notice(format!(
+                "Removed {hostname}. It stops being served within a minute."
+            )),
+            Err(refused) => server::refused(WorkspaceRefusal::Refused(refused)),
+        },
+    )
+}
+
+#[server(prefix = "/_fn", endpoint = "make-domain-primary")]
+pub async fn make_domain_primary(
+    workspace: String,
+    environment_id: String,
+    domain_id: String,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::{flows::WorkspaceRefusal, services::domains};
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let (Some(environment), Some(domain)) =
+        (server::uuid(&environment_id), server::uuid(&domain_id))
+    else {
+        return Ok(server::gone());
+    };
+    Ok(
+        match domains::make_primary(
+            &ctx.db,
+            access.workspace.id,
+            user.user_id,
+            environment,
+            domain,
+            Some(request),
+        )
+        .await?
+        {
+            Ok(hostname) => FormState::notice(format!(
+                "{hostname} is now the primary domain. Your other addresses redirect to it."
+            )),
+            Err(refused) => server::refused(WorkspaceRefusal::Refused(refused)),
+        },
+    )
+}
+
 /// One managed database or cache, as the console shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatabaseLine {
@@ -1753,6 +1960,66 @@ mod server {
             0..120 => format!("{count} minutes"),
             120..2880 => format!("{:.1} hours", count as f64 / 60.0).replace(".0 ", " "),
             _ => format!("{:.1} days", count as f64 / 1440.0).replace(".0 ", " "),
+        }
+    }
+
+    pub(super) fn domain_line(
+        row: &crate::backend::services::domains::Domain,
+        target: Option<&str>,
+        project: Option<(String, String)>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> super::DomainLine {
+        use crate::backend::services::domains::{CHALLENGE_LABEL, is_apex};
+
+        let verified = row.verification == "verified";
+        let status = match (row.verification.as_str(), row.certificate.as_str()) {
+            ("verified", "issued") => "live",
+            ("verified", "failed") => "certificate failed",
+            ("verified", _) => "issuing certificate",
+            ("failed", _) => "not found",
+            _ => "checking DNS",
+        };
+        let mut records = vec![(
+            "TXT".to_owned(),
+            format!("{CHALLENGE_LABEL}.{}", row.hostname),
+            row.token.clone(),
+        )];
+        if let Some(target) = target {
+            let address = std::env::var("RYOKAI_INGRESS_ADDRESS")
+                .ok()
+                .filter(|value| !value.trim().is_empty());
+            if is_apex(&row.hostname) {
+                // An apex cannot be a CNAME. ALIAS and ANAME do the same job where
+                // the registrar offers them; an A record works everywhere.
+                records.push((
+                    "ALIAS or ANAME".to_owned(),
+                    row.hostname.clone(),
+                    target.to_owned(),
+                ));
+                if let Some(address) = address {
+                    records.push((
+                        "A (if there is no ALIAS)".to_owned(),
+                        row.hostname.clone(),
+                        address,
+                    ));
+                }
+            } else {
+                records.push(("CNAME".to_owned(), row.hostname.clone(), target.to_owned()));
+            }
+        }
+        super::DomainLine {
+            id: row.id.to_string(),
+            hostname: row.hostname.clone(),
+            status: status.to_owned(),
+            certificate: row.certificate.clone(),
+            primary: row.primary,
+            verified,
+            failure: row.failure_reason.clone(),
+            checked: row
+                .last_checked_at
+                .map(|at| format!("checked {}", when(at, now))),
+            records,
+            project,
         }
     }
 
