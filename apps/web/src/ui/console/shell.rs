@@ -9,6 +9,7 @@ pub enum ConsoleSection {
     Overview,
     Projects,
     Deployments,
+    Databases,
     Usage,
     Billing,
     Team,
@@ -28,6 +29,7 @@ impl ConsoleSection {
             Self::Overview => "Overview",
             Self::Projects => "Projects",
             Self::Deployments => "Deployments",
+            Self::Databases => "Databases",
             Self::Usage => "Usage",
             Self::Billing => "Billing",
             Self::Team => "Team",
@@ -41,6 +43,7 @@ impl ConsoleSection {
             Self::Overview => "",
             Self::Projects => "/projects",
             Self::Deployments => "/deployments",
+            Self::Databases => "/databases",
             Self::Usage => "/usage",
             Self::Billing => "/billing",
             Self::Team => "/team",
@@ -59,7 +62,7 @@ const GROUPS: [&[Nav]; 4] = [
     ],
     &[
         Nav::Soon("Domains", Glyph::Globe),
-        Nav::Soon("Databases", Glyph::Cylinder),
+        Nav::Page(ConsoleSection::Databases),
     ],
     &[
         Nav::Page(ConsoleSection::Usage),
@@ -83,7 +86,6 @@ enum Nav {
 enum Glyph {
     Section(ConsoleSection),
     Globe,
-    Cylinder,
 }
 
 #[component]
@@ -432,7 +434,7 @@ fn NavGlyph(glyph: Glyph) -> impl IntoView {
                         <path d="M1.8 8h12.4M8 1.8c1.8 1.7 2.7 3.8 2.7 6.2S9.8 12.5 8 14.2M8 1.8C6.2 3.5 5.3 5.6 5.3 8s.9 4.5 2.7 6.2"/>
                     </g>
                 }.into_any(),
-                Glyph::Cylinder => view! {
+                Glyph::Section(ConsoleSection::Databases) => view! {
                     <g>
                         <ellipse cx="8" cy="3.8" rx="5.4" ry="2"/>
                         <path d="M2.6 3.8v8.4c0 1.1 2.4 2 5.4 2s5.4-.9 5.4-2V3.8M2.6 8c0 1.1 2.4 2 5.4 2s5.4-.9 5.4-2"/>
@@ -491,8 +493,9 @@ pub(super) fn Status(
     let tone = match status.as_str() {
         "failed" => "badge--failed",
         "sleeping" => "badge--sleeping",
-        "live" | "running" => "badge--live",
-        "queued" | "detecting" | "building" | "publishing" | "releasing" => "badge--working",
+        "live" | "running" | "ready" => "badge--live",
+        "queued" | "detecting" | "building" | "publishing" | "releasing" | "setting up"
+        | "removing" => "badge--working",
         _ => "",
     };
 

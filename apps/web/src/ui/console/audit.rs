@@ -69,6 +69,8 @@ fn phrase(action: &str) -> String {
         "environment.updated" => "changed what a project builds",
         "secret.updated" => "changed environment variables",
         "secret.revealed" => "revealed a variable",
+        "datastore.created" => "added a database",
+        "datastore.removed" => "removed a database",
         other => other,
     }
     .to_owned()

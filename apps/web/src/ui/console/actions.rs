@@ -1298,6 +1298,174 @@ pub async fn reveal_variable(
     .ok())
 }
 
+/// One managed database or cache, as the console shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseLine {
+    pub id: String,
+    pub name: String,
+    /// "PostgreSQL" or "Valkey".
+    pub engine: String,
+    /// `requested`, `provisioning`, `available`, `failed`, …
+    pub status: String,
+    /// The variable the app reads its connection string from.
+    pub variable: String,
+    /// For a cache, the variable holding its key prefix.
+    pub prefix_variable: Option<String>,
+    pub failure: Option<String>,
+    /// "3 minutes ago".
+    pub added: String,
+    /// Set on the workspace list: the project it belongs to, as `(slug, name)`.
+    pub project: Option<(String, String)>,
+}
+
+impl DatabaseLine {
+    /// Still being set up, so the page keeps checking.
+    #[must_use]
+    pub fn settling(&self) -> bool {
+        matches!(self.status.as_str(), "requested" | "provisioning")
+    }
+}
+
+/// A project's Databases tab.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabasesView {
+    pub environment_id: String,
+    pub databases: Vec<DatabaseLine>,
+    pub can_add: bool,
+    pub can_remove: bool,
+}
+
+#[server(prefix = "/_fn", endpoint = "load-databases")]
+pub async fn load_databases(
+    workspace: String,
+    project: String,
+) -> Result<Option<DatabasesView>, ServerFnError> {
+    use crate::backend::{
+        auth::rbac::Capability,
+        services::{datastores, projects},
+    };
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let ws = access.workspace.id;
+    let Ok(found) = projects::detail(&ctx.db, ws, user.user_id, &project).await? else {
+        return Ok(None);
+    };
+    let Ok(rows) = datastores::list(&ctx.db, ws, user.user_id, found.environment_id).await? else {
+        return Ok(None);
+    };
+    let now = chrono::Utc::now();
+    Ok(Some(DatabasesView {
+        environment_id: found.environment_id.to_string(),
+        databases: rows
+            .iter()
+            .map(|row| server::database_line(row, None, now))
+            .collect(),
+        can_add: access.can(Capability::EnvironmentCreate),
+        can_remove: access.can(Capability::EnvironmentDelete),
+    }))
+}
+
+#[server(prefix = "/_fn", endpoint = "load-workspace-databases")]
+pub async fn load_workspace_databases(
+    workspace: String,
+) -> Result<Option<Vec<DatabaseLine>>, ServerFnError> {
+    use crate::backend::services::datastores;
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let Ok(rows) = datastores::list_workspace(&ctx.db, access.workspace.id, user.user_id).await?
+    else {
+        return Ok(None);
+    };
+    let now = chrono::Utc::now();
+    Ok(Some(
+        rows.iter()
+            .map(|(slug, name, row)| {
+                server::database_line(row, Some((slug.clone(), name.clone())), now)
+            })
+            .collect(),
+    ))
+}
+
+#[server(prefix = "/_fn", endpoint = "add-database")]
+pub async fn add_database(
+    workspace: String,
+    environment_id: String,
+    name: String,
+    engine: String,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::{flows::WorkspaceRefusal, services::datastores};
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let Some(environment) = server::uuid(&environment_id) else {
+        return Ok(server::gone());
+    };
+    let name = name.trim().to_owned();
+    Ok(
+        match datastores::create(
+            &ctx.db,
+            access.workspace.id,
+            user.user_id,
+            environment,
+            &name,
+            &engine,
+            Some(request),
+        )
+        .await?
+        {
+            Ok(_) => FormState::notice(format!(
+                "Setting up {name}. It is ready in a few seconds, and your site restarts with {} set.",
+                datastores::variable_name(&name, &engine)
+            )),
+            Err(refused) => server::refused(WorkspaceRefusal::Refused(refused)),
+        },
+    )
+}
+
+#[server(prefix = "/_fn", endpoint = "remove-database")]
+pub async fn remove_database(
+    workspace: String,
+    environment_id: String,
+    database_id: String,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::{flows::WorkspaceRefusal, services::datastores};
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let (Some(environment), Some(database)) =
+        (server::uuid(&environment_id), server::uuid(&database_id))
+    else {
+        return Ok(server::gone());
+    };
+    Ok(
+        match datastores::remove(
+            &ctx.db,
+            access.workspace.id,
+            user.user_id,
+            environment,
+            database,
+            Some(request),
+        )
+        .await?
+        {
+            Ok(()) => FormState::notice(
+                "Removed. Its data is deleted, and your site restarts without it.",
+            ),
+            Err(refused) => server::refused(WorkspaceRefusal::Refused(refused)),
+        },
+    )
+}
+
 /// The workspace's home.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverviewView {
@@ -1460,6 +1628,28 @@ mod server {
 
     pub(super) fn uuid(value: &str) -> Option<Uuid> {
         Uuid::parse_str(value).ok()
+    }
+
+    pub(super) fn database_line(
+        row: &crate::backend::services::datastores::Datastore,
+        project: Option<(String, String)>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> super::DatabaseLine {
+        super::DatabaseLine {
+            id: row.id.to_string(),
+            name: row.name.clone(),
+            engine: if row.engine == "valkey" {
+                "Valkey".to_owned()
+            } else {
+                "PostgreSQL".to_owned()
+            },
+            status: row.status.clone(),
+            variable: row.variable(),
+            prefix_variable: row.prefix_variable(),
+            failure: row.failure_reason.clone(),
+            added: when(row.created_at, now),
+            project,
+        }
     }
 
     /// One audit entry, phrased for the page.

@@ -1817,6 +1817,33 @@ html:has(.console) {
     }
   }
 
+  /* A radio choice drawn as a card: the whole card is the target. */
+  .choice {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.7rem;
+    padding: 0.75rem 0.9rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.65rem;
+    background: var(--console-panel, var(--color-paper));
+    cursor: pointer;
+    transition: border-color 120ms ease;
+  }
+
+  .choice:hover {
+    border-color: var(--color-ink-faint);
+  }
+
+  .choice:has(input:checked) {
+    border-color: var(--color-cedi);
+    box-shadow: 0 0 0 1px var(--color-cedi);
+  }
+
+  .choice input {
+    margin-top: 0.3rem;
+    accent-color: var(--color-cedi);
+  }
+
   /* The overview's opening: the one bold thing in the console. The landing page's
    * halftone and its globe, Accra lit, beside the greeting and one plain sentence
    * about what is live. */

@@ -2,6 +2,7 @@ pub mod actions;
 mod art;
 mod audit;
 mod copy_button;
+mod databases;
 mod deployments;
 mod github;
 mod kit;
@@ -15,6 +16,7 @@ mod shell;
 mod workspace;
 
 pub use audit::AuditPage;
+pub use databases::DatabasesPage;
 pub use deployments::{DeploymentDetailPage, DeploymentsPage};
 pub use github::GithubSetupPage;
 pub use new_project::NewProjectPage;

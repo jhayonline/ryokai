@@ -7,6 +7,7 @@ use super::actions::{
 };
 use super::art::Art;
 use super::copy_button::CopyButton;
+use super::databases::DatabasesTab;
 use super::deployments::DayGroups;
 use super::kit::{EmptyState, Skeleton};
 use super::preview::Fallback;
@@ -34,14 +35,16 @@ pub enum ProjectTab {
     Overview,
     Deployments,
     Logs,
+    Databases,
     Settings,
 }
 
 impl ProjectTab {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Overview,
         Self::Deployments,
         Self::Logs,
+        Self::Databases,
         Self::Settings,
     ];
 
@@ -50,6 +53,7 @@ impl ProjectTab {
             Self::Overview => "Overview",
             Self::Deployments => "Deployments",
             Self::Logs => "Logs",
+            Self::Databases => "Databases",
             Self::Settings => "Settings",
         }
     }
@@ -59,6 +63,7 @@ impl ProjectTab {
             Self::Overview => "",
             Self::Deployments => "/deployments",
             Self::Logs => "/logs",
+            Self::Databases => "/databases",
             Self::Settings => "/settings",
         }
     }
@@ -117,6 +122,9 @@ pub fn ProjectDetailPage(tab: ProjectTab) -> impl IntoView {
                 </Transition>
                 {(tab == ProjectTab::Settings).then(|| view! {
                     <div class="mt-8"><SettingsTab workspace project/></div>
+                })}
+                {(tab == ProjectTab::Databases).then(|| view! {
+                    <div class="mt-8"><DatabasesTab workspace project/></div>
                 })}
             </div>
         </ConsoleShell>
@@ -206,7 +214,7 @@ fn ProjectView(
             }.into_any(),
             // Rendered by the page itself, below, so its forms keep their state while
             // the header above refreshes.
-            ProjectTab::Settings => ().into_any(),
+            ProjectTab::Settings | ProjectTab::Databases => ().into_any(),
         }}
     }
 }
