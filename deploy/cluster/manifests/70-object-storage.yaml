@@ -34,6 +34,10 @@ stringData:
   # that writes database backups has no business in a log shipper's configuration, and
   # the one that reads backups to restore them has no business anywhere near one.
   backupBucket: ryokai-backups
+  # The platform's own objects: pictures of live sites, which lens writes (through
+  # capture's signed upload) and the dashboard reads back. Its identity can reach this
+  # bucket and nothing else.
+  appBucket: ryokai
   # Named for where this will actually run, so a stored object's metadata says Accra
   # rather than a default inherited from somewhere else.
   region: accra
@@ -79,6 +83,17 @@ stringData:
             "List:ryokai-backups",
             "Tagging:ryokai-backups",
             "List"
+          ]
+        },
+        {
+          "name": "ryokai-app",
+          "credentials": [
+            { "accessKey": "ryokai-app", "secretKey": "ryokai-app-secret" }
+          ],
+          "actions": [
+            "Read:ryokai",
+            "Write:ryokai",
+            "List:ryokai"
           ]
         },
         {
@@ -276,6 +291,11 @@ spec:
                 secretKeyRef:
                   name: object-storage
                   key: backupBucket
+            - name: APP_BUCKET
+              valueFrom:
+                secretKeyRef:
+                  name: object-storage
+                  key: appBucket
           command: ["/bin/sh", "-ec"]
           args:
             - |
@@ -289,7 +309,7 @@ spec:
 
               # Idempotent: the Job is re-applied on every bootstrap, and creating a
               # bucket that exists is not a failure worth stopping for.
-              for bucket in "$BUCKET" "$BACKUP_BUCKET"; do
+              for bucket in "$BUCKET" "$BACKUP_BUCKET" "$APP_BUCKET"; do
                 echo "s3.bucket.create -name $bucket" \
                   | weed shell -master="$master" 2>&1 || true
               done
@@ -300,7 +320,7 @@ spec:
               # cannot be done. Both should stop the bootstrap here.
               listed=$(echo "s3.bucket.list" | weed shell -master="$master")
 
-              for bucket in "$BUCKET" "$BACKUP_BUCKET"; do
+              for bucket in "$BUCKET" "$BACKUP_BUCKET" "$APP_BUCKET"; do
                 if echo "$listed" | grep -q "^  $bucket\b"; then
                   echo "bucket ready: $bucket"
                 else
