@@ -1678,6 +1678,125 @@ pub async fn load_workspace_databases(
     ))
 }
 
+/// A database's backups and restores, loaded when its panel is opened.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryView {
+    /// "Nov 24, 14:05 GMT", or `None` before the first backup.
+    pub earliest: Option<String>,
+    /// For the time picker: `YYYY-MM-DDTHH:MM`, in UTC (Accra's time).
+    pub earliest_input: Option<String>,
+    pub now_input: String,
+    /// `(completed, size)`.
+    pub backups: Vec<(String, String)>,
+    /// `(restored into, to the moment, status)`.
+    pub restores: Vec<(String, String, String)>,
+}
+
+#[server(prefix = "/_fn", endpoint = "load-recovery")]
+pub async fn load_recovery(
+    workspace: String,
+    database_id: String,
+) -> Result<Option<RecoveryView>, ServerFnError> {
+    use crate::backend::services::datastores;
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let Some(database) = server::uuid(&database_id) else {
+        return Ok(None);
+    };
+    let Ok(found) =
+        datastores::recovery(&ctx.db, access.workspace.id, user.user_id, database).await?
+    else {
+        return Ok(None);
+    };
+    let moment =
+        |at: chrono::DateTime<chrono::FixedOffset>| at.format("%b %-d, %H:%M GMT").to_string();
+    let input = |at: chrono::DateTime<chrono::Utc>| at.format("%Y-%m-%dT%H:%M").to_string();
+    Ok(Some(RecoveryView {
+        earliest: found.earliest.map(moment),
+        earliest_input: found
+            .earliest
+            // The picker is to the minute; the first whole minute after the backup.
+            .map(|at| input(at.to_utc() + chrono::Duration::minutes(1))),
+        now_input: input(chrono::Utc::now()),
+        backups: found
+            .backups
+            .iter()
+            .map(|backup| {
+                (
+                    moment(backup.completed_at),
+                    server::bytes(backup.size_bytes),
+                )
+            })
+            .collect(),
+        restores: found
+            .restores
+            .iter()
+            .map(|restore| {
+                let status = match (&restore.completed_at, &restore.failure_reason) {
+                    (Some(_), _) => "restored".to_owned(),
+                    (None, Some(reason)) => format!("failed: {reason}"),
+                    (None, None) => "restoring".to_owned(),
+                };
+                (
+                    restore.target_name.clone(),
+                    moment(restore.recovery_target),
+                    status,
+                )
+            })
+            .collect(),
+    }))
+}
+
+#[server(prefix = "/_fn", endpoint = "restore-database")]
+pub async fn restore_database(
+    workspace: String,
+    environment_id: String,
+    database_id: String,
+    at: String,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::{flows::WorkspaceRefusal, services::datastores};
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let (Some(environment), Some(database)) =
+        (server::uuid(&environment_id), server::uuid(&database_id))
+    else {
+        return Ok(server::gone());
+    };
+    // The picker sends local time without a zone; the page says it is GMT, which is
+    // Accra's time and UTC.
+    let Ok(moment) = chrono::NaiveDateTime::parse_from_str(at.trim(), "%Y-%m-%dT%H:%M") else {
+        return Ok(FormState {
+            problems: vec![("at".to_owned(), "Choose a date and time.".to_owned())],
+            notice: None,
+        });
+    };
+    let moment = moment.and_utc();
+    Ok(
+        match datastores::restore(
+            &ctx.db,
+            access.workspace.id,
+            user.user_id,
+            environment,
+            database,
+            moment,
+            Some(request),
+        )
+        .await?
+        {
+            Ok(name) => FormState::notice(format!(
+                "Restoring into a new database, {name}. Your current database is not touched. This takes a few minutes; it appears below when ready."
+            )),
+            Err(refused) => server::refused(WorkspaceRefusal::Refused(refused)),
+        },
+    )
+}
+
 #[server(prefix = "/_fn", endpoint = "add-database")]
 pub async fn add_database(
     workspace: String,
@@ -1935,6 +2054,17 @@ mod server {
         }
         let grouped: String = grouped.chars().rev().collect();
         format!("₵{grouped}.{part:02}")
+    }
+
+    /// "4.2 MB".
+    pub(super) fn bytes(count: i64) -> String {
+        let count = count.max(0) as f64;
+        match count {
+            n if n >= 1e9 => format!("{:.1} GB", n / 1e9),
+            n if n >= 1e6 => format!("{:.1} MB", n / 1e6),
+            n if n >= 1e3 => format!("{:.0} KB", n / 1e3),
+            n => format!("{n:.0} bytes"),
+        }
     }
 
     /// A resource's name on the page, and the unit its quantity is counted in.

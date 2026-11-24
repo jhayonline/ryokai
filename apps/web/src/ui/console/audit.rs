@@ -74,6 +74,7 @@ fn phrase(action: &str) -> String {
         "domain.added" => "added a domain",
         "domain.removed" => "removed a domain",
         "domain.made_primary" => "changed the primary domain",
+        "datastore.restored" => "restored a database",
         other => other,
     }
     .to_owned()

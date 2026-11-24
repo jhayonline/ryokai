@@ -42,10 +42,11 @@ pub enum AuditAction {
     DomainAdded,
     DomainRemoved,
     DomainMadePrimary,
+    DatastoreRestored,
 }
 
 impl AuditAction {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::WorkspaceCreated,
         Self::WorkspaceUpdated,
         Self::MemberInvited,
@@ -67,6 +68,7 @@ impl AuditAction {
         Self::DomainAdded,
         Self::DomainRemoved,
         Self::DomainMadePrimary,
+        Self::DatastoreRestored,
     ];
 
     #[must_use]
@@ -93,6 +95,7 @@ impl AuditAction {
             Self::DomainAdded => "domain.added",
             Self::DomainRemoved => "domain.removed",
             Self::DomainMadePrimary => "domain.made_primary",
+            Self::DatastoreRestored => "datastore.restored",
         }
     }
 }

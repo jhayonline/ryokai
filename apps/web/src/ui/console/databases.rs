@@ -7,8 +7,8 @@
 use leptos::prelude::*;
 
 use super::actions::{
-    AddDatabase, DatabaseLine, DatabasesView, RemoveDatabase, load_databases,
-    load_workspace_databases,
+    AddDatabase, DatabaseLine, DatabasesView, RemoveDatabase, RestoreDatabase, load_databases,
+    load_recovery, load_workspace_databases,
 };
 use super::copy_button::CopyButton;
 use super::kit::{EmptyState, PageHeader, Skeleton};
@@ -46,6 +46,7 @@ fn shown_status(status: &str) -> &str {
 pub(super) fn DatabasesTab(workspace: Signal<String>, project: Signal<String>) -> impl IntoView {
     let add = ServerAction::<AddDatabase>::new();
     let remove = ServerAction::<RemoveDatabase>::new();
+    let restore = ServerAction::<RestoreDatabase>::new();
     let tick = RwSignal::new(0_u32);
     let page = Resource::new(
         move || {
@@ -54,6 +55,7 @@ pub(super) fn DatabasesTab(workspace: Signal<String>, project: Signal<String>) -
                 project.get(),
                 add.version().get(),
                 remove.version().get(),
+                restore.version().get(),
                 tick.get(),
             )
         },
@@ -75,7 +77,7 @@ pub(super) fn DatabasesTab(workspace: Signal<String>, project: Signal<String>) -
                     None => view! {
                         <p class="text-ink-soft">"Databases are not available for this project."</p>
                     }.into_any(),
-                    Some(view) => view! { <Databases workspace view add remove/> }.into_any(),
+                    Some(view) => view! { <Databases workspace view add remove restore/> }.into_any(),
                 }
             })}
         </Transition>
@@ -88,6 +90,7 @@ fn Databases(
     view: DatabasesView,
     add: ServerAction<AddDatabase>,
     remove: ServerAction<RemoveDatabase>,
+    restore: ServerAction<RestoreDatabase>,
 ) -> impl IntoView {
     let add_state = Signal::derive(move || state_of(add.value().get()));
     let remove_state = Signal::derive(move || state_of(remove.value().get()));
@@ -126,7 +129,9 @@ fn Databases(
                                         environment_id=environment_id.clone()
                                         database
                                         can_remove
+                                        can_restore=can_add
                                         remove
+                                        restore
                                     />
                                 }).collect_view()}
                             </ul>
@@ -192,9 +197,33 @@ fn DatabaseRow(
     environment_id: String,
     database: DatabaseLine,
     can_remove: bool,
+    can_restore: bool,
     remove: ServerAction<RemoveDatabase>,
+    restore: ServerAction<RestoreDatabase>,
 ) -> impl IntoView {
     let confirming = RwSignal::new(false);
+    let recovering = RwSignal::new(false);
+    let restorable = database.engine == "PostgreSQL" && database.status == "available";
+    let recovery_panel = {
+        let (workspace, environment_id, id) = (
+            workspace.clone(),
+            environment_id.clone(),
+            database.id.clone(),
+        );
+        move || {
+            recovering.get().then(|| {
+                view! {
+                    <RecoveryPanel
+                        workspace=workspace.clone()
+                        environment_id=environment_id.clone()
+                        database_id=id.clone()
+                        can_restore
+                        restore
+                    />
+                }
+            })
+        }
+    };
     let DatabaseLine {
         id,
         name,
@@ -220,6 +249,16 @@ fn DatabaseRow(
                     <code class="truncate font-mono text-sm text-ink-soft">{variable.clone()}</code>
                     <CopyButton text=variable label="Copy the variable name"/>
                 </span>
+                {restorable.then(|| view! {
+                    <button
+                        type="button"
+                        class="text-sm underline decoration-rule hover:decoration-ink"
+                        aria-expanded=move || recovering.get().to_string()
+                        on:click=move |_| recovering.update(|open| *open = !*open)
+                    >
+                        "Backups"
+                    </button>
+                })}
                 {can_remove.then(|| view! {
                     <button
                         type="button"
@@ -241,6 +280,7 @@ fn DatabaseRow(
             {failure.map(|reason| view! {
                 <p class="mt-1 text-sm text-fail" role="alert">{reason}</p>
             })}
+            {recovery_panel}
             {move || confirming.get().then(|| {
                 let (workspace, environment_id, id, name) =
                     (workspace.clone(), environment_id.clone(), id.clone(), name.clone());
@@ -262,6 +302,88 @@ fn DatabaseRow(
                 }
             })}
         </li>
+    }
+}
+
+/// A database's backups, the moments it can be restored to, and a restore form that
+/// always lands in a new database.
+#[component]
+fn RecoveryPanel(
+    workspace: String,
+    environment_id: String,
+    database_id: String,
+    can_restore: bool,
+    restore: ServerAction<RestoreDatabase>,
+) -> impl IntoView {
+    let state = Signal::derive(move || state_of(restore.value().get()));
+    let recovery = {
+        let (workspace, database_id) = (workspace.clone(), database_id.clone());
+        Resource::new(
+            move || restore.version().get(),
+            move |_| load_recovery(workspace.clone(), database_id.clone()),
+        )
+    };
+
+    view! {
+        <div class="mt-3 rounded-md border border-rule px-4 py-3">
+            <Suspense fallback=|| view! { <p class="text-sm text-ink-faint">"Loading backups…"</p> }>
+                {move || {
+                    let (workspace, environment_id, database_id) =
+                        (workspace.clone(), environment_id.clone(), database_id.clone());
+                    Suspend::new(async move {
+                        let Some(found) = recovery.await.ok().flatten() else {
+                            return view! { <p class="text-sm text-ink-faint">"Backups are not available."</p> }.into_any();
+                        };
+                        let window = match &found.earliest {
+                            Some(earliest) => format!("Can be restored to any minute from {earliest} until now. Times are GMT, Accra's time."),
+                            None => "No backup has completed yet. The first runs tonight at 01:30 GMT, and from then this database can be restored to any minute since.".to_owned(),
+                        };
+                        view! {
+                            <p class="text-sm text-ink-soft">{window}</p>
+                            {(can_restore && found.earliest_input.is_some()).then(|| view! {
+                                <ActionForm action=restore attr:class="mt-3 flex flex-wrap items-end gap-3">
+                                    <input type="hidden" name="workspace" value=workspace.clone()/>
+                                    <input type="hidden" name="environment_id" value=environment_id.clone()/>
+                                    <input type="hidden" name="database_id" value=database_id.clone()/>
+                                    <label class="block">
+                                        <span class="field-label">"Restore to"</span>
+                                        <input
+                                            type="datetime-local"
+                                            name="at"
+                                            min=found.earliest_input.clone()
+                                            max=found.now_input.clone()
+                                            value=found.now_input.clone()
+                                            class="control mt-2 h-10 font-mono"
+                                        />
+                                    </label>
+                                    <button type="submit" class="btn btn--solid h-10 px-4" disabled=move || restore.pending().get()>
+                                        {move || if restore.pending().get() { "Starting…" } else { "Restore into a new database" }}
+                                    </button>
+                                </ActionForm>
+                                <FieldProblem state field="at"/>
+                                <FormOutcome state/>
+                            })}
+                            {(!found.restores.is_empty()).then(|| view! {
+                                <h4 class="mt-4 text-sm font-semibold text-ink">"Restores"</h4>
+                                <ul class="mt-1 text-sm text-ink-soft">
+                                    {found.restores.iter().map(|(into, to, status)| view! {
+                                        <li>{format!("Into {into}, as it was at {to}: {status}")}</li>
+                                    }).collect_view()}
+                                </ul>
+                            })}
+                            {(!found.backups.is_empty()).then(|| view! {
+                                <h4 class="mt-4 text-sm font-semibold text-ink">"Backups"</h4>
+                                <ul class="mt-1 text-sm text-ink-soft">
+                                    {found.backups.iter().take(7).map(|(when, size)| view! {
+                                        <li>{format!("{when} · {size}")}</li>
+                                    }).collect_view()}
+                                </ul>
+                            })}
+                        }.into_any()
+                    })
+                }}
+            </Suspense>
+        </div>
     }
 }
 

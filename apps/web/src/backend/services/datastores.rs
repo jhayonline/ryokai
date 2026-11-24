@@ -359,6 +359,243 @@ pub async fn remove(
     Ok(Ok(()))
 }
 
+/// What a database can be restored to, and what has been restored from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recovery {
+    /// The earliest moment it can be restored to: the end of its oldest completed
+    /// backup. `None` until the first backup has completed, and until then nothing
+    /// can be restored.
+    pub earliest: Option<DateTimeWithTimeZone>,
+    pub backups: Vec<BackupRow>,
+    pub restores: Vec<RestoreRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupRow {
+    pub completed_at: DateTimeWithTimeZone,
+    pub size_bytes: i64,
+    pub expires_at: DateTimeWithTimeZone,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreRow {
+    pub recovery_target: DateTimeWithTimeZone,
+    pub target_name: String,
+    pub started_at: DateTimeWithTimeZone,
+    pub completed_at: Option<DateTimeWithTimeZone>,
+    pub failure_reason: Option<String>,
+}
+
+/// A database's backups and the restores made from it, newest first.
+///
+/// # Errors
+///
+/// Returns the database error if a query fails.
+pub async fn recovery(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    datastore_id: Uuid,
+) -> loco_rs::Result<Result<Recovery, Refused>> {
+    let tx = match allowed(db, workspace_id, actor, Capability::EnvironmentView).await? {
+        Ok(tx) => tx,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    // Only completed and unexpired backups: an incomplete one is not a restore point.
+    // And only those taken after the database existed. A backup is of the whole shared
+    // cluster and is recorded against every database on it, so one taken before this
+    // database was created would offer a moment it cannot be restored to.
+    let backups = tx
+        .conn()
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT b.completed_at, b.size_bytes, b.expires_at FROM datastore_backups b
+               JOIN datastores d ON d.id = b.datastore_id
+              WHERE b.datastore_id = $1 AND b.completed_at IS NOT NULL
+                AND b.failure_reason IS NULL AND b.expires_at > now()
+                AND d.available_at IS NOT NULL AND b.started_at >= d.available_at
+              ORDER BY b.completed_at DESC",
+            [datastore_id.into()],
+        ))
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(BackupRow {
+                completed_at: row.try_get("", "completed_at")?,
+                size_bytes: row.try_get("", "size_bytes")?,
+                expires_at: row.try_get("", "expires_at")?,
+            })
+        })
+        .collect::<loco_rs::Result<Vec<_>>>()?;
+    let restores = tx
+        .conn()
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT r.recovery_target, target.name AS target_name, r.started_at,
+                    r.completed_at, r.failure_reason
+               FROM datastore_restores r
+               JOIN datastores target ON target.id = r.target_datastore_id
+              WHERE r.source_datastore_id = $1
+              ORDER BY r.started_at DESC
+              LIMIT 10",
+            [datastore_id.into()],
+        ))
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(RestoreRow {
+                recovery_target: row.try_get("", "recovery_target")?,
+                target_name: row.try_get("", "target_name")?,
+                started_at: row.try_get("", "started_at")?,
+                completed_at: row.try_get("", "completed_at")?,
+                failure_reason: row.try_get("", "failure_reason")?,
+            })
+        })
+        .collect::<loco_rs::Result<Vec<_>>>()?;
+    tx.commit().await?;
+    Ok(Ok(Recovery {
+        earliest: backups.last().map(|backup| backup.completed_at),
+        backups,
+        restores,
+    }))
+}
+
+/// The name a restored copy gets: the source's, with the moment it was restored to.
+/// Kept within the 40-character rule names follow.
+#[must_use]
+pub fn restored_name(source: &str, at: chrono::DateTime<chrono::Utc>) -> String {
+    let stem: String = source.chars().take(22).collect();
+    let stem = stem.trim_end_matches('_');
+    format!("{stem}_at_{}", at.format("%m%d_%H%M"))
+}
+
+/// Restores a database to a moment in the past, into a new database beside it.
+///
+/// The original is left exactly as it is: a restore to a misjudged moment is only
+/// recoverable while the original still exists, so the customer gets both and
+/// decides which to keep. `steward` creates the new database, recovers the cluster
+/// at that moment and copies this one database across.
+///
+/// # Errors
+///
+/// Returns the database error if a query fails.
+pub async fn restore(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    environment_id: Uuid,
+    source_id: Uuid,
+    at: chrono::DateTime<chrono::Utc>,
+    request: Option<RequestContext>,
+) -> loco_rs::Result<Result<String, Refused>> {
+    let tx = match allowed(db, workspace_id, actor, Capability::EnvironmentCreate).await? {
+        Ok(tx) => tx,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    if !environment_exists(&tx, workspace_id, environment_id).await? {
+        return Ok(Err(Refused::NotFound));
+    }
+    let existing = rows(&tx, environment_id).await?;
+    let Some(source) = existing.iter().find(|datastore| datastore.id == source_id) else {
+        return Ok(Err(Refused::NotFound));
+    };
+    if source.engine != "postgres" || source.status != "available" {
+        return Ok(Err(invalid(
+            "at",
+            "Only a ready PostgreSQL database can be restored.",
+        )));
+    }
+    if at > chrono::Utc::now() {
+        return Ok(Err(invalid("at", "Choose a moment in the past.")));
+    }
+    // The newest completed backup at or before the moment: recovery starts from it
+    // and replays the archived WAL forward to the moment.
+    let base = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT b.id FROM datastore_backups b
+               JOIN datastores d ON d.id = b.datastore_id
+              WHERE b.datastore_id = $1 AND b.completed_at IS NOT NULL
+                AND b.failure_reason IS NULL AND b.expires_at > now() AND b.completed_at <= $2
+                AND d.available_at IS NOT NULL AND b.started_at >= d.available_at
+              ORDER BY b.completed_at DESC LIMIT 1",
+            [source_id.into(), at.into()],
+        ))
+        .await?;
+    let Some(base) = base else {
+        return Ok(Err(invalid(
+            "at",
+            "There is no backup from before that moment. Choose a later one.",
+        )));
+    };
+    let backup_id: Uuid = base.try_get("", "id")?;
+    if existing.len() >= MAX_PER_ENVIRONMENT {
+        return Ok(Err(invalid(
+            "at",
+            "This project already has five databases. Remove one to make room for the restored copy.",
+        )));
+    }
+    let mut name = restored_name(&source.name, at);
+    if existing.iter().any(|datastore| datastore.name == name) {
+        name = format!("{name}_2");
+    }
+    let target = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO datastores (workspace_id, environment_id, engine, name)
+             VALUES ($1, $2, 'postgres', $3) RETURNING id",
+            [
+                workspace_id.into(),
+                environment_id.into(),
+                name.clone().into(),
+            ],
+        ))
+        .await?;
+    let Some(target) = target else {
+        return Ok(Err(Refused::NotFound));
+    };
+    let target_id: Uuid = target.try_get("", "id")?;
+    tx.conn()
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO datastore_restores
+                 (workspace_id, source_datastore_id, target_datastore_id, backup_id,
+                  recovery_target, requested_by_user_id)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+            [
+                workspace_id.into(),
+                source_id.into(),
+                target_id.into(),
+                backup_id.into(),
+                at.into(),
+                actor.into(),
+            ],
+        ))
+        .await?;
+    audit::record(
+        &tx,
+        AuditEntry {
+            workspace_id,
+            actor_user_id: Some(actor),
+            action: AuditAction::DatastoreRestored,
+            subject_type: "Datastore",
+            subject_id: Some(source_id),
+            before: None,
+            after: Some(json!({
+                "from": source.name,
+                "into": name,
+                "recoveryTarget": at.to_rfc3339(),
+            })),
+            request,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Ok(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +608,21 @@ mod tests {
         for bad in ["", "m", "Main", "1db", "main_", "main-db", &"a".repeat(41)] {
             assert!(complaint_about(bad).is_some(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_restored_copy_is_named_for_its_moment_and_stays_valid() {
+        use chrono::TimeZone as _;
+        let at = chrono::Utc
+            .with_ymd_and_hms(2026, 11, 24, 14, 5, 0)
+            .single()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(restored_name("main", at), "main_at_1124_1405");
+        let long = restored_name(&"a".repeat(40), at);
+        assert!(
+            long.len() <= 40 && complaint_about(&long).is_none(),
+            "{long}"
+        );
     }
 
     #[test]
