@@ -89,7 +89,12 @@ pub async fn put_connection(
     Ok(())
 }
 
-/// Removes one datastore's entry without disturbing the rest.
+/// Takes one variable out of the environment's connection secret.
+///
+/// A merge patch naming the key as `null`, not an apply without it. The entries are
+/// written as `stringData`, which the API server folds into `data` and never records
+/// as owned by this manager, so an apply that leaves a key out removes nothing: the
+/// connection string of a dropped database stayed in the application's environment.
 pub async fn remove_connection(client: &Client, namespace: &str, variable: &str) -> Result<()> {
     let api: Api<Secret> = Api::namespaced(client.clone(), namespace);
 
@@ -100,40 +105,30 @@ pub async fn remove_connection(client: &Client, namespace: &str, variable: &str)
     else {
         return Ok(());
     };
-
-    let mut entries: BTreeMap<String, String> = existing
+    if !existing
         .data
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(key, value)| String::from_utf8(value.0).ok().map(|value| (key, value)))
-        .collect();
-
-    if entries.remove(variable).is_none() {
+        .as_ref()
+        .is_some_and(|data| data.contains_key(variable))
+    {
         return Ok(());
     }
 
-    let secret = Secret {
-        metadata: kube::api::ObjectMeta {
-            name: Some(naming::CONNECTION_SECRET.to_owned()),
-            namespace: Some(namespace.to_owned()),
-            ..kube::api::ObjectMeta::default()
-        },
-        // Apply with the remaining entries. Server-side apply removes the keys this
-        // manager owned and no longer lists, which is the behaviour wanted: the entry
-        // goes and anything another manager put there stays.
-        string_data: Some(entries),
-        ..Secret::default()
-    };
-
     api.patch(
         naming::CONNECTION_SECRET,
-        &manager(),
-        &Patch::Apply(&secret),
+        &PatchParams::default(),
+        &Patch::Merge(removal(variable)),
     )
     .await
-    .context("rewriting the environment's connection secret")?;
+    .context("removing a variable from the environment's connection secret")?;
 
     Ok(())
+}
+
+/// The merge patch that deletes one key of a Secret's data and touches nothing else.
+fn removal(variable: &str) -> serde_json::Value {
+    let mut data = serde_json::Map::new();
+    data.insert(variable.to_owned(), serde_json::Value::Null);
+    serde_json::json!({ "data": data })
 }
 
 /// Admits one environment's namespace to the data namespace.
@@ -336,4 +331,15 @@ pub async fn withdraw_environment(
     .context("withdrawing an environment's admission")?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn removing_a_variable_nulls_exactly_that_key() {
+        assert_eq!(
+            super::removal("MAIN_DATABASE_URL"),
+            serde_json::json!({ "data": { "MAIN_DATABASE_URL": null } })
+        );
+    }
 }
