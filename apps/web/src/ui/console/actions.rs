@@ -1577,7 +1577,7 @@ pub async fn make_domain_primary(
         .await?
         {
             Ok(hostname) => FormState::notice(format!(
-                "{hostname} is now the primary domain. Your other addresses redirect to it."
+                "{hostname} is now the primary domain. This project's other domains redirect to it; its Ryokai address keeps working."
             )),
             Err(refused) => server::refused(WorkspaceRefusal::Refused(refused)),
         },
