@@ -6,6 +6,7 @@
 //! - `LENS_STORAGE_ENDPOINT`, `LENS_STORAGE_BUCKET`, `LENS_STORAGE_REGION`,
 //!   `LENS_STORAGE_ACCESS_KEY`, `LENS_STORAGE_SECRET_KEY`: object storage, as
 //!   `capture` reaches it
+//! - `RYOKAI_SITES_PORT`: the port sites are published on, when it is not 443
 
 use std::time::Duration;
 
@@ -23,7 +24,11 @@ async fn main() -> Result<()> {
         .init();
 
     let database_url = required("RYOKAI_LENS_DATABASE_URL")?;
-    let camera = Camera::new(&required("LENS_CAPTURE_URL")?)?;
+    let camera = Camera::new(&required("LENS_CAPTURE_URL")?)?.with_sites_port(
+        std::env::var("RYOKAI_SITES_PORT")
+            .ok()
+            .and_then(|port| port.trim().parse().ok()),
+    );
     let storage = Storage::new(
         &required("LENS_STORAGE_ENDPOINT")?,
         &std::env::var("LENS_STORAGE_BUCKET").unwrap_or_else(|_| "ryokai".to_owned()),

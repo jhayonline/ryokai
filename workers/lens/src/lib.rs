@@ -33,6 +33,7 @@ struct Answer {
 pub struct Camera {
     http: reqwest::Client,
     endpoint: String,
+    sites_port: Option<u16>,
 }
 
 impl Camera {
@@ -46,7 +47,25 @@ impl Camera {
                 .timeout(Duration::from_secs(40))
                 .build()?,
             endpoint: endpoint.trim_end_matches('/').to_owned(),
+            sites_port: None,
         })
+    }
+
+    /// Sites are published on this port rather than 443, as a local cluster's are
+    /// (9443). Without it every picture of a local site is of a refused connection.
+    #[must_use]
+    pub const fn with_sites_port(mut self, port: Option<u16>) -> Self {
+        self.sites_port = port;
+        self
+    }
+
+    /// Where a site with this hostname is loaded from.
+    #[must_use]
+    pub fn site_url(&self, hostname: &str) -> String {
+        match self.sites_port {
+            Some(port) if port != 443 => format!("https://{hostname}:{port}/"),
+            _ => format!("https://{hostname}/"),
+        }
     }
 }
 
@@ -69,7 +88,7 @@ pub async fn take(
     }
     let key = object_key(claimed.environment_id, claimed.id);
     let request = serde_json::json!({
-        "url": format!("https://{}/", claimed.hostname),
+        "url": camera.site_url(&claimed.hostname),
         "upload_url": storage.upload_url(&key).as_str(),
     });
     let answer = match camera
@@ -128,4 +147,24 @@ pub async fn pass(store: &Store, storage: &Storage, camera: &Camera) -> Result<u
         taken += 1;
     }
     Ok(taken)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Camera;
+
+    #[test]
+    fn a_site_is_loaded_on_the_port_sites_are_published_on() {
+        let camera = Camera::new("http://capture:8090").unwrap_or_else(|_| unreachable!());
+        assert_eq!(camera.site_url("a.ryokai.app"), "https://a.ryokai.app/");
+        let local = camera.with_sites_port(Some(9443));
+        assert_eq!(
+            local.site_url("a.ryokai.localhost"),
+            "https://a.ryokai.localhost:9443/"
+        );
+        assert_eq!(
+            local.with_sites_port(Some(443)).site_url("a.ryokai.app"),
+            "https://a.ryokai.app/"
+        );
+    }
 }
