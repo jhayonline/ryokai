@@ -344,6 +344,29 @@ impl Store {
     /// So the dashboard shows the URL the Ingress actually answers on. Written only
     /// when it changes, to keep a reconcile that found nothing new from touching the
     /// row every few seconds.
+    /// Records a custom hostname's certificate state, when it changed.
+    pub async fn set_certificate(
+        &self,
+        hostname: &str,
+        state: &crate::certificates::State,
+    ) -> Result<()> {
+        let (value, reason) = state.as_column();
+        self.client
+            .execute(
+                "UPDATE hostnames
+                    SET certificate = $2::certificate_status,
+                        failure_reason = CASE WHEN $2 = 'failed' THEN $3 ELSE failure_reason END,
+                        updated_at = now()
+                  WHERE hostname = $1 AND deleted_at IS NULL
+                    AND verification = 'verified'
+                    AND certificate::text IS DISTINCT FROM $2",
+                &[&hostname, &value, &reason],
+            )
+            .await
+            .context("recording a certificate state")?;
+        Ok(())
+    }
+
     pub async fn set_environment_hostname(
         &self,
         environment_id: Uuid,

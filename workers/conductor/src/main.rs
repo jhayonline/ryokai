@@ -9,6 +9,7 @@
 //! tier does, which is why a dashboard vulnerability cannot become a cluster
 //! compromise.
 
+mod certificates;
 mod config;
 mod desired;
 mod hostnames;

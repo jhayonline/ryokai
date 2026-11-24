@@ -61,6 +61,13 @@ rules:
     resources: [middlewares]
     verbs: [get, create, patch, delete]
 
+  # Custom hostnames' certificates, read back so the dashboard can say whether each is
+  # issuing, issued or failed. cert-manager creates them from the Ingress; this only
+  # reads.
+  - apiGroups: [cert-manager.io]
+    resources: [certificates]
+    verbs: [get]
+
   # Scale-to-zero. KEDA owns the mechanism; the controller only declares which
   # environments are subject to it.
   - apiGroups: [http.keda.sh]

@@ -199,9 +199,42 @@ impl Reconciler {
 
             self.reconcile_redirects(env, &namespace).await?;
             self.reconcile_sleeping(env, &namespace).await?;
+            self.observe_certificates(store, env, &namespace).await;
         }
 
         self.observe(store, env, &namespace).await
+    }
+
+    /// Records where each custom hostname's certificate has got to.
+    ///
+    /// cert-manager issues them from the Ingress annotation, naming each Certificate
+    /// after its Secret. Read back here so the dashboard can say "issuing", "issued"
+    /// or why it failed, rather than nothing. Best effort: a certificate that cannot
+    /// be read this pass is read on the next, and must not fail the environment.
+    async fn observe_certificates(&self, store: &Store, env: &Environment, namespace: &str) {
+        let resource = ApiResource::from_gvk(&GroupVersionKind::gvk(
+            "cert-manager.io",
+            "v1",
+            "Certificate",
+        ));
+        let certificates: Api<DynamicObject> =
+            Api::namespaced_with(self.client.clone(), namespace, &resource);
+
+        for hostname in &env.custom_hostnames {
+            let name = naming::certificate_secret(hostname);
+            let state = match certificates.get_opt(&name).await {
+                Ok(Some(certificate)) => crate::certificates::state(certificate.data.get("status")),
+                // Not created yet: cert-manager picks up the Ingress within seconds.
+                Ok(None) => crate::certificates::State::Issuing,
+                Err(error) => {
+                    tracing::debug!(%hostname, "could not read the certificate: {error:#}");
+                    continue;
+                }
+            };
+            if let Err(error) = store.set_certificate(hostname, &state).await {
+                tracing::warn!(%hostname, "could not record the certificate state: {error:#}");
+            }
+        }
     }
 
     /// Tells the sleeper which Deployment a hostname belongs to, or takes it back.
