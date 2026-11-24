@@ -40,6 +40,9 @@ pub const CONTAINER_PORT: i32 = 8080;
 /// ARCHITECTURE §9: a customer's runaway process must not be able to starve the API
 /// server. The control-plane node carries a taint this never tolerates; the selector
 /// is the other half, so a pod would still not land there if the taint were removed.
+/// On the pod template: which managed datastores were ready when it was written.
+pub const DATASTORES_ANNOTATION: &str = "ryokai.dev/datastores";
+
 const TENANT_POOL_LABEL: &str = "ryokai.dev/pool";
 const TENANT_POOL: &str = "tenant";
 
@@ -581,6 +584,11 @@ pub fn deployment(env: &Environment, process: &Process) -> Deployment {
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta {
                     labels: Some(pod_labels(env, process)),
+                    // Changes when a managed datastore becomes ready or goes away, so
+                    // the pods restart and pick up its connection string.
+                    annotations: (!env.datastores.is_empty()).then(|| {
+                        BTreeMap::from([(DATASTORES_ANNOTATION.to_owned(), env.datastores.clone())])
+                    }),
                     ..ObjectMeta::default()
                 }),
                 spec: Some(PodSpec {
@@ -992,6 +1000,7 @@ mod tests {
                 ("DATABASE_URL".to_owned(), "postgres://…".to_owned()),
                 ("SECRET_KEY".to_owned(), "…".to_owned()),
             ])),
+            datastores: String::new(),
         }
     }
 
@@ -1521,5 +1530,30 @@ mod tests {
         // suspension must cost a customer nothing but their running pods.
         assert!(namespace(&suspended).metadata.name.is_some());
         assert!(secret(&suspended).is_some());
+    }
+
+    #[test]
+    fn a_datastore_becoming_ready_rolls_the_pods() {
+        let process = &env().processes[0];
+        let annotation = |env: &Environment| {
+            deployment(env, process)
+                .spec
+                .and_then(|spec| spec.template.metadata)
+                .and_then(|meta| meta.annotations)
+                .and_then(|annotations| annotations.get(DATASTORES_ANNOTATION).cloned())
+        };
+
+        // None ready: nothing on the template, so an environment without a database
+        // is written exactly as before.
+        assert_eq!(annotation(&env()), None);
+
+        let mut with = env();
+        with.datastores = "a@2026-11-24 08:00:00+00".to_owned();
+        let first = annotation(&with);
+        assert!(first.is_some());
+
+        // A second database ready is a different template, which is a rollout.
+        with.datastores.push_str(",b@2026-11-24 09:00:00+00");
+        assert_ne!(annotation(&with), first);
     }
 }

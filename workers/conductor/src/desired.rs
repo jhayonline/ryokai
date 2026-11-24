@@ -54,6 +54,12 @@ pub struct Environment {
 
     /// Decrypted here and nowhere else. None when the environment has no variables.
     pub env_vars: Option<BTreeMap<String, String>>,
+
+    /// Which of its managed datastores are ready, as a stable stamp; empty when none
+    /// are. A connection string reaches a pod only when the pod starts, so this goes
+    /// on the pod template: a database becoming ready, or going away, changes it and
+    /// the pods roll with the new variables instead of waiting for the next deploy.
+    pub datastores: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +179,7 @@ mod tests {
             suspended: false,
             processes: Vec::new(),
             env_vars: None,
+            datastores: String::new(),
         }
     }
 

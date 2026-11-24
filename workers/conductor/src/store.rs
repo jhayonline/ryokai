@@ -115,7 +115,16 @@ impl Store {
                             AND h.\"primary\"
                             AND h.verification = 'verified'
                             AND h.deleted_at IS NULL
-                          LIMIT 1) AS primary_hostname
+                          LIMIT 1) AS primary_hostname,
+                        coalesce(
+                          (SELECT string_agg(d.id::text || '@' || d.updated_at::text, ','
+                                             ORDER BY d.id)
+                             FROM datastores d
+                            WHERE d.environment_id = e.id
+                              AND d.status = 'available'
+                              AND d.deleted_at IS NULL),
+                          ''
+                        ) AS datastores
                  FROM environments e
                  JOIN projects   p  ON p.id  = e.project_id
                  JOIN workspaces w  ON w.id  = e.workspace_id
@@ -170,6 +179,7 @@ impl Store {
                 idle_threshold_seconds: row.get("idle_threshold_seconds"),
                 processes: self.processes_for(profile_id).await?,
                 env_vars,
+                datastores: row.get("datastores"),
             });
         }
 
