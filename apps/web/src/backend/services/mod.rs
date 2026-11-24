@@ -15,6 +15,7 @@ pub mod projects;
 pub mod secrets;
 pub mod sessions;
 pub mod slug;
+pub mod usage;
 pub mod verification;
 pub mod workspaces;
 
