@@ -6,7 +6,8 @@
 #
 #   deploy/local/workers.sh roles    give the workers' database roles a local password
 #   deploy/local/workers.sh builder  put the Paketo base builder into the k3d registry
-#   deploy/local/workers.sh run      build and run forge, releaser, conductor and relay
+#   deploy/local/workers.sh run      build and run forge, releaser, conductor and relay,
+#                                    plus lens and capture for pictures of live sites
 #
 # Development only. The passwords and the secret key here are fixed, public values; a
 # real deployment takes them from its secret store (deploy/platform/README.md).
@@ -24,6 +25,18 @@ DB_NAME=ryokai
 # The development password given to each worker role by `roles`.
 PASSWORD=ryokai
 WORKERS=(forge releaser conductor relay)
+
+# Sites are published on the cluster's ingress port, not 443 (deploy/cluster/k3d.yaml).
+SITES_PORT=9443
+
+# The cluster's object storage, forwarded to this machine so lens can sign upload URLs
+# that capture (also on this machine) can reach, and the web app can read pictures
+# back. The identity can reach the `ryokai` bucket and nothing else
+# (deploy/cluster/manifests/70-object-storage.yaml).
+STORAGE_PORT=8333
+STORAGE_ACCESS_KEY=ryokai-app
+STORAGE_SECRET_KEY=ryokai-app-secret
+CAPTURE_PORT=8090
 
 # Paketo's Ubuntu Noble builder: Node.js, nginx and httpd, Python, Go, Java, Ruby, PHP,
 # .NET and Procfile, published for both amd64 and arm64. The Jammy builders are
@@ -93,7 +106,8 @@ run() {
 
   echo "Building the workers."
   cargo build --manifest-path "$ROOT/workers/Cargo.toml" \
-    -p ryokai-forge -p ryokai-releaser -p ryokai-conductor -p ryokai-relay
+    -p ryokai-forge -p ryokai-releaser -p ryokai-conductor -p ryokai-relay \
+    -p ryokai-lens -p ryokai-capture
   local bin="$ROOT/workers/target/debug"
 
   trap 'kill 0' EXIT INT TERM
@@ -125,7 +139,37 @@ run() {
   RYOKAI_RELAY_LISTEN=127.0.0.1:8081 \
     "$bin/ryokai-relay" 2>&1 | label relay &
 
-  echo "Running. Ctrl-C stops all four."
+  kubectl -n ryokai-system port-forward svc/object-storage "${STORAGE_PORT}:8333" \
+    2>&1 | label storage &
+
+  # Any Chromium will do; capture is a headless browser. Local sites resolve to this
+  # machine, which capture refuses unless told it is a development setup.
+  local chrome=""
+  for candidate in \
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" \
+    "/Applications/Chromium.app/Contents/MacOS/Chromium"; do
+    if [[ -x "$candidate" ]]; then chrome="$candidate"; break; fi
+  done
+  if [[ -n "$chrome" ]]; then
+    CAPTURE_LISTEN="127.0.0.1:${CAPTURE_PORT}" \
+    CAPTURE_STORAGE_ORIGIN="http://localhost:${STORAGE_PORT}" \
+    CAPTURE_CHROME="$chrome" \
+    CAPTURE_ALLOW_PRIVATE=1 \
+      "$bin/ryokai-capture" 2>&1 | label capture &
+
+    RYOKAI_LENS_DATABASE_URL="$(database_url lens)" \
+    LENS_CAPTURE_URL="http://127.0.0.1:${CAPTURE_PORT}" \
+    LENS_STORAGE_ENDPOINT="http://localhost:${STORAGE_PORT}" \
+    LENS_STORAGE_ACCESS_KEY="$STORAGE_ACCESS_KEY" \
+    LENS_STORAGE_SECRET_KEY="$STORAGE_SECRET_KEY" \
+    RYOKAI_SITES_PORT="$SITES_PORT" \
+      "$bin/ryokai-lens" 2>&1 | label lens &
+  else
+    echo "No Chrome, Brave or Chromium found: site pictures are off." >&2
+  fi
+
+  echo "Running. Ctrl-C stops them all."
   wait
 }
 
