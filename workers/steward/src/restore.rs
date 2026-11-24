@@ -199,6 +199,12 @@ pub async fn ensure_copy_job(
     // owned by a role that does not exist on the live one, and restoring ownership
     // would fail every statement. The target's own role owns everything instead,
     // which is also what the customer wants — the restored database is theirs.
+    //
+    // `--role` is what makes that true. `--no-owner` alone leaves every object owned
+    // by whoever ran the restore, which is the superuser: the application could read
+    // and write its tables through grants but not alter or drop them, so its next
+    // migration failed on the restored database. The schema is handed over first, so
+    // the role can create in it.
     let script = format!(
         r#"set -eu
 export PGPASSWORD="$SOURCE_PASSWORD"
@@ -206,14 +212,12 @@ pg_dump --no-owner --no-acl --format=custom \
   -h {recovered}-rw -U postgres -d {source_database} -f /tmp/dump.pgc
 
 export PGPASSWORD="$TARGET_PASSWORD"
-pg_restore --no-owner --no-acl --exit-on-error \
-  -h {target_cluster}-rw -U postgres -d {target_database} /tmp/dump.pgc
-
 psql -h {target_cluster}-rw -U postgres -d {target_database} \
-  -c 'GRANT ALL ON SCHEMA public TO {target_role}' \
-  -c 'GRANT ALL ON ALL TABLES IN SCHEMA public TO {target_role}' \
-  -c 'GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO {target_role}' \
-  -c 'ALTER SCHEMA public OWNER TO {target_role}'
+  -c 'ALTER SCHEMA public OWNER TO {target_role}' \
+  -c 'GRANT ALL ON SCHEMA public TO {target_role}'
+
+pg_restore --no-owner --no-acl --exit-on-error --role={target_role} \
+  -h {target_cluster}-rw -U postgres -d {target_database} /tmp/dump.pgc
 echo "restored {source_database} into {target_database}"
 "#
     );
