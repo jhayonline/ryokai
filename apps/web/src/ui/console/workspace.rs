@@ -2,37 +2,126 @@ use leptos::prelude::*;
 
 use super::actions::{
     ChangeRole, InviteMember, RemoveMember, RenameWorkspace, SignOutEverywhere, TeamMember,
-    load_settings, load_team,
+    UsageView, load_settings, load_team, load_usage,
 };
 use super::art::Art;
 use super::copy_button::CopyButton;
-use super::kit::{EmptyState, PageHeader};
+use super::kit::{EmptyState, PageHeader, Skeleton, StatTile};
 use super::shell::{ConsoleSection, ConsoleShell, workspace_slug};
 use crate::ui::auth::actions::FormState;
 
 #[component]
 pub fn UsagePage() -> impl IntoView {
+    let slug = workspace_slug();
+    let usage = Resource::new(move || slug.get(), load_usage);
+
     view! {
         <ConsoleShell active=ConsoleSection::Usage>
             <div class="console__body pt-8">
                 <PageHeader
                     title="Usage"
-                    description="What this workspace's sites use, measured by the minute and shown in cedis."
+                    description="What this workspace's sites use, measured by the minute and shown in cedis. Nothing is charged yet: these are the numbers a balance will be drawn against."
                 />
-                <EmptyState
-                    title="Usage starts when metering does"
-                    text="Nothing is being measured or charged yet. Once it is, this page shows what each site has used this month, and what it's likely to come to, before any money moves."
-                />
-                <section class="mt-8">
-                    <div class="section-head"><h3>"What will be measured"</h3></div>
+                <Suspense fallback=|| view! { <Skeleton class="h-72 w-full rounded-2xl"/> }>
+                    {move || Suspend::new(async move {
+                        let workspace = slug.get_untracked();
+                        match usage.await.ok().flatten() {
+                            None => view! { <p class="text-ink-soft">"Usage is not available."</p> }.into_any(),
+                            Some(view) => view! { <UsageBody workspace view/> }.into_any(),
+                        }
+                    })}
+                </Suspense>
+                <section class="mt-10">
+                    <div class="section-head"><h3>"How it's counted"</h3></div>
                     <ul class="row-list">
-                        <Measured name="Compute" text="Minutes a site is running. A sleeping site's minutes aren't counted."/>
-                        <Measured name="Builds" text="Minutes spent building a deploy."/>
-                        <Measured name="Storage" text="Disk a site keeps, by the gigabyte-month, including while it sleeps."/>
+                        <Measured name="Compute" text="Each minute a server runs: ₵30 a month for the smallest size. Static sites are files, so they have none."/>
+                        <Measured name="Builds" text="Each minute spent building a deploy, at ₵0.03 a minute."/>
+                        <Measured name="Databases" text="Each minute a managed database or cache exists, including while your site sleeps."/>
                     </ul>
                 </section>
             </div>
         </ConsoleShell>
+    }
+}
+
+#[component]
+fn UsageBody(workspace: String, view: UsageView) -> impl IntoView {
+    let UsageView {
+        month,
+        so_far,
+        projected,
+        any,
+        resources,
+        projects,
+        measured_since,
+    } = view;
+
+    view! {
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <StatTile label=format!("So far in {month}") value=so_far/>
+            <StatTile
+                label="On course for"
+                value=projected
+                note="If the rest of the month goes like the last hour, with builds at this month's daily pace."
+                tone="cedi"
+            />
+        </div>
+        {measured_since.map(|since| view! {
+            <p class="mt-4 text-sm text-ink-faint">
+                {format!("Measured since {since}, when metering started, so this month's total is partial.")}
+            </p>
+        })}
+
+        {if any {
+            view! {
+                <div class="mt-8 grid gap-8 xl:grid-cols-2">
+                    <section class="min-w-0">
+                        <div class="section-head"><h3>"By project"</h3></div>
+                        <ul class="row-list">
+                            {projects.into_iter().map(|project| {
+                                let href = (!project.slug.is_empty())
+                                    .then(|| format!("/{workspace}/projects/{}", project.slug));
+                                view! {
+                                    <li class="row">
+                                        <span class="min-w-0 flex-1 truncate font-semibold text-ink">
+                                            {match href {
+                                                Some(href) => view! { <a href=href class="hover:underline">{project.name}</a> }.into_any(),
+                                                None => view! { <span>{project.name}</span> }.into_any(),
+                                            }}
+                                        </span>
+                                        <span class="font-mono text-ink">{project.so_far}</span>
+                                        <span class="w-36 shrink-0 text-right text-sm text-ink-faint">
+                                            {format!("on course for {}", project.projected)}
+                                        </span>
+                                    </li>
+                                }
+                            }).collect_view()}
+                        </ul>
+                    </section>
+                    <section class="min-w-0">
+                        <div class="section-head"><h3>"By resource"</h3></div>
+                        <ul class="row-list">
+                            {resources.into_iter().map(|line| view! {
+                                <li class="row">
+                                    <span class="w-40 shrink-0 font-semibold text-ink">{line.label}</span>
+                                    <span class="min-w-0 flex-1 text-ink-soft">{line.quantity}</span>
+                                    <span class="font-mono text-ink">{line.amount}</span>
+                                </li>
+                            }).collect_view()}
+                        </ul>
+                    </section>
+                </div>
+            }.into_any()
+        } else {
+            view! {
+                <div class="mt-8">
+                    <EmptyState
+                        title="Nothing used yet this month"
+                        text="Builds, running servers and databases appear here by the minute, with what they come to in cedis."
+                    />
+                </div>
+            }.into_any()
+        }}
     }
 }
 

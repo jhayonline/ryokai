@@ -1298,6 +1298,85 @@ pub async fn reveal_variable(
     .ok())
 }
 
+/// The Usage page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageView {
+    /// "November 2026".
+    pub month: String,
+    /// "₵0.12".
+    pub so_far: String,
+    pub projected: String,
+    /// Whether anything at all has been used this month.
+    pub any: bool,
+    pub resources: Vec<UsageLine>,
+    pub projects: Vec<ProjectUsageLine>,
+    /// "Nov 24", when metering began partway through the month.
+    pub measured_since: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLine {
+    /// "Builds".
+    pub label: String,
+    /// "4 minutes".
+    pub quantity: String,
+    pub amount: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectUsageLine {
+    pub slug: String,
+    pub name: String,
+    pub so_far: String,
+    pub projected: String,
+}
+
+#[server(prefix = "/_fn", endpoint = "load-usage")]
+pub async fn load_usage(workspace: String) -> Result<Option<UsageView>, ServerFnError> {
+    use crate::backend::services::usage;
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let now = chrono::Utc::now();
+    let Ok(month) = usage::this_month(&ctx.db, access.workspace.id, user.user_id, now).await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(UsageView {
+        month: month.month_start.format("%B %Y").to_string(),
+        so_far: server::cedis(month.so_far),
+        projected: server::cedis(month.projected),
+        any: !month.resources.is_empty(),
+        resources: month
+            .resources
+            .iter()
+            .map(|total| {
+                let (label, unit) = server::resource_words(&total.resource);
+                UsageLine {
+                    label: label.to_owned(),
+                    quantity: server::quantity(total.quantity, unit),
+                    amount: server::cedis(total.micropesewas),
+                }
+            })
+            .collect(),
+        projects: month
+            .projects
+            .into_iter()
+            .map(|project| ProjectUsageLine {
+                slug: project.slug,
+                name: project.name,
+                so_far: server::cedis(project.so_far),
+                projected: server::cedis(project.projected),
+            })
+            .collect(),
+        measured_since: month
+            .measured_since
+            .map(|at| at.format("%b %-d").to_string()),
+    }))
+}
+
 /// One managed database or cache, as the console shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatabaseLine {
@@ -1628,6 +1707,53 @@ mod server {
 
     pub(super) fn uuid(value: &str) -> Option<Uuid> {
         Uuid::parse_str(value).ok()
+    }
+
+    /// Micropesewas as cedis for a person: "₵12.40", "₵0.03", or "under ₵0.01" for
+    /// an amount that is real but rounds to nothing.
+    pub(super) fn cedis(micropesewas: i64) -> String {
+        // 100 pesewas to the cedi, a million micropesewas to the pesewa.
+        let hundredths = (micropesewas + 500_000) / 1_000_000;
+        if micropesewas > 0 && hundredths == 0 {
+            return "under ₵0.01".to_owned();
+        }
+        let whole = hundredths / 100;
+        let part = hundredths % 100;
+        let mut grouped = String::new();
+        for (index, digit) in whole.to_string().chars().rev().enumerate() {
+            if index > 0 && index % 3 == 0 {
+                grouped.push(',');
+            }
+            grouped.push(digit);
+        }
+        let grouped: String = grouped.chars().rev().collect();
+        format!("₵{grouped}.{part:02}")
+    }
+
+    /// A resource's name on the page, and the unit its quantity is counted in.
+    pub(super) fn resource_words(resource: &str) -> (&'static str, &'static str) {
+        match resource {
+            "process_compute" => ("Compute", "minute"),
+            "reserved_capacity" => ("Always-on capacity", "minute"),
+            "build_minutes" => ("Builds", "minute"),
+            "managed_database" => ("Databases", "minute"),
+            "managed_cache" => ("Caches", "minute"),
+            "persistent_volume" => ("Storage", "GB-minute"),
+            _ => ("Other", "unit"),
+        }
+    }
+
+    /// "1 minute", "4 minutes", "2.5 hours", "3 days".
+    pub(super) fn quantity(count: i64, unit: &str) -> String {
+        if unit != "minute" {
+            return format!("{count} {unit}s");
+        }
+        match count {
+            1 => "1 minute".to_owned(),
+            0..120 => format!("{count} minutes"),
+            120..2880 => format!("{:.1} hours", count as f64 / 60.0).replace(".0 ", " "),
+            _ => format!("{:.1} days", count as f64 / 1440.0).replace(".0 ", " "),
+        }
     }
 
     pub(super) fn database_line(
@@ -1978,5 +2104,29 @@ mod server {
             Refused::AlreadyServing => FormState::form_problem("That revision is already serving."),
             Refused::Github(problem) => FormState::form_problem(github_message(problem)),
         }
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod money_words {
+    use super::server::{cedis, quantity};
+
+    #[test]
+    fn cedis_read_as_a_person_writes_them() {
+        assert_eq!(cedis(0), "₵0.00");
+        assert_eq!(cedis(12_000_000), "₵0.12");
+        // A real amount too small to show is not shown as nothing.
+        assert_eq!(cedis(138_888), "under ₵0.01");
+        // A nano process for a 30-day month.
+        assert_eq!(cedis(69_444 * 43_200), "₵30.00");
+        assert_eq!(cedis(123_456_700_000_000), "₵1,234,567.00");
+    }
+
+    #[test]
+    fn minutes_grow_into_hours_and_days() {
+        assert_eq!(quantity(1, "minute"), "1 minute");
+        assert_eq!(quantity(4, "minute"), "4 minutes");
+        assert_eq!(quantity(150, "minute"), "2.5 hours");
+        assert_eq!(quantity(43_200, "minute"), "30 days");
     }
 }
