@@ -415,6 +415,80 @@ pub struct ProjectDetail {
     pub published_at: Option<DateTimeWithTimeZone>,
 }
 
+/// One pull request's preview of a project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewEnvironment {
+    pub pull_request: i32,
+    pub branch: String,
+    /// Empty until the controller has given it an address.
+    pub hostname: String,
+    pub status: String,
+    /// The newest deployment of it: its status, commit and when it was queued.
+    pub last: Option<(String, String, String, DateTimeWithTimeZone)>,
+}
+
+/// A project's open previews, newest pull request first. One exists per open pull
+/// request; closing or merging it removes it.
+///
+/// # Errors
+///
+/// Returns the database error if a query fails.
+pub async fn previews(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    project_id: Uuid,
+) -> loco_rs::Result<Vec<PreviewEnvironment>> {
+    let tx = scope::begin(db, Scope::workspace(workspace_id, actor)).await?;
+    let Some(role) = role_in(&tx, workspace_id, actor).await? else {
+        return Ok(Vec::new());
+    };
+    if rbac::require(role, Capability::ProjectView).is_err() {
+        return Ok(Vec::new());
+    }
+    let rows = tx
+        .conn()
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT e.source_pull_request, e.branch, e.hostname, e.status::text AS status,
+                    d.status::text AS last_status, d.source_commit, d.source_message,
+                    d.queued_at
+               FROM environments e
+               LEFT JOIN LATERAL (
+                   SELECT status, source_commit, source_message, queued_at
+                     FROM deployments
+                    WHERE environment_id = e.id
+                    ORDER BY queued_at DESC LIMIT 1
+               ) d ON true
+              WHERE e.project_id = $1 AND e.kind = 'preview' AND e.deleted_at IS NULL
+              ORDER BY e.source_pull_request DESC",
+            [project_id.into()],
+        ))
+        .await?;
+    tx.commit().await?;
+    rows.iter()
+        .map(|row| {
+            let last_status: Option<String> = row.try_get("", "last_status")?;
+            let last = match last_status {
+                Some(status) => Some((
+                    status,
+                    row.try_get::<String>("", "source_commit")?,
+                    row.try_get::<String>("", "source_message")?,
+                    row.try_get::<DateTimeWithTimeZone>("", "queued_at")?,
+                )),
+                None => None,
+            };
+            Ok(PreviewEnvironment {
+                pull_request: row.try_get("", "source_pull_request")?,
+                branch: row.try_get("", "branch")?,
+                hostname: row.try_get("", "hostname")?,
+                status: row.try_get("", "status")?,
+                last,
+            })
+        })
+        .collect()
+}
+
 /// `https://<hostname>`, with the port sites are published on when it is not 443.
 #[must_use]
 pub fn public_url(hostname: &str) -> String {

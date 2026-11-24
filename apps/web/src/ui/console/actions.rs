@@ -646,6 +646,23 @@ pub struct ProjectPage {
     pub revisions: Vec<RevisionLine>,
     pub builds: Vec<BuildLine>,
     pub can_deploy: bool,
+    /// One per open pull request.
+    pub previews: Vec<PreviewLine>,
+}
+
+/// A pull request's preview of the project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewLine {
+    /// "#12".
+    pub pull_request: String,
+    pub branch: String,
+    pub url: Option<String>,
+    /// As the status badge names it.
+    pub status: String,
+    /// "a1b2c3d · Fix the checkout total", and when.
+    pub last: Option<(String, String)>,
+    /// The pull request on GitHub, when the repository is known.
+    pub pull_request_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -710,6 +727,46 @@ pub async fn load_project(
     let preview = previews::state(&ctx.db, ws, user.user_id, found.environment_id)
         .await?
         .unwrap_or_default();
+    let previews = projects::previews(&ctx.db, ws, user.user_id, found.id)
+        .await?
+        .into_iter()
+        .map(|preview| {
+            let in_flight = preview.last.as_ref().is_some_and(|(status, ..)| {
+                matches!(
+                    status.as_str(),
+                    "queued" | "detecting" | "building" | "publishing" | "releasing"
+                )
+            });
+            let status = match &preview.last {
+                Some((status, ..)) if in_flight || status == "failed" => status.clone(),
+                _ => server::environment_status(&preview.status, !preview.hostname.is_empty()),
+            };
+            PreviewLine {
+                pull_request: format!("#{}", preview.pull_request),
+                pull_request_url: found.repository.as_ref().map(|repository| {
+                    format!(
+                        "https://github.com/{repository}/pull/{}",
+                        preview.pull_request
+                    )
+                }),
+                branch: preview.branch,
+                url: (!preview.hostname.is_empty())
+                    .then(|| projects::public_url(&preview.hostname)),
+                status,
+                last: preview.last.map(|(_, commit, message, at)| {
+                    let short: String = commit.chars().take(7).collect();
+                    (
+                        if message.is_empty() {
+                            short.clone()
+                        } else {
+                            format!("{short} · {message}")
+                        },
+                        server::when(at, now),
+                    )
+                }),
+            }
+        })
+        .collect();
     let storage = Storage::from_context(&ctx).is_some();
     let picture = match (preview.latest, storage) {
         (Some(latest), true) => Picture::Captured {
@@ -771,6 +828,7 @@ pub async fn load_project(
             })
             .collect(),
         can_deploy: access.can(Capability::EnvironmentDeploy),
+        previews,
     }))
 }
 

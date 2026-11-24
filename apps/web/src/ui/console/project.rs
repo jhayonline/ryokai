@@ -2,8 +2,8 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 
 use super::actions::{
-    BuildLine, DeployEnvironment, Picture, ProjectPage, RetakePicture, RevisionLine, RollBackTo,
-    load_deployments, load_project, watch_logs,
+    BuildLine, DeployEnvironment, Picture, PreviewLine, ProjectPage, RetakePicture, RevisionLine,
+    RollBackTo, load_deployments, load_project, watch_logs,
 };
 use super::art::Art;
 use super::copy_button::CopyButton;
@@ -169,6 +169,7 @@ fn ProjectView(
     let environment_id = project.environment_id.clone();
     let revisions = project.revisions.clone();
     let builds = project.builds.clone();
+    let previews = project.previews.clone();
     let can_deploy = project.can_deploy;
     let slug = project.slug.clone();
 
@@ -188,6 +189,7 @@ fn ProjectView(
 
         {match tab {
             ProjectTab::Overview => view! {
+                <Previews previews/>
                 <div class="grid gap-8 xl:grid-cols-2">
                     <section class="min-w-0">
                         <div class="section-head">
@@ -225,6 +227,47 @@ fn ProjectView(
             ProjectTab::Settings | ProjectTab::Databases | ProjectTab::Domains => ().into_any(),
         }}
     }
+}
+
+/// One preview per open pull request, each at its own address.
+#[component]
+fn Previews(previews: Vec<PreviewLine>) -> impl IntoView {
+    if previews.is_empty() {
+        return view! {
+            <p class="mb-8 text-sm text-ink-faint">
+                "Open a pull request and it gets its own preview, at its own address, rebuilt on every push to it and removed when it is merged or closed."
+            </p>
+        }
+        .into_any();
+    }
+    view! {
+        <section class="mb-10 min-w-0">
+            <div class="section-head"><h3>"Previews"</h3></div>
+            <ul class="row-list">
+                {previews.into_iter().map(|preview| view! {
+                    <li class="row flex-wrap">
+                        <span class="w-14 shrink-0 font-mono font-semibold text-ink">
+                            {match preview.pull_request_url {
+                                Some(href) => view! { <a href=href target="_blank" rel="noopener" class="hover:underline">{preview.pull_request.clone()}</a> }.into_any(),
+                                None => view! { <span>{preview.pull_request.clone()}</span> }.into_any(),
+                            }}
+                        </span>
+                        <span class="w-32 shrink-0"><Status status=preview.status/></span>
+                        <span class="min-w-0 flex-1">
+                            <code class="block truncate font-mono text-sm text-ink">{preview.branch}</code>
+                            {preview.last.map(|(what, when)| view! {
+                                <span class="block truncate text-sm text-ink-faint">{format!("{what} · {when}")}</span>
+                            })}
+                        </span>
+                        {preview.url.map(|url| view! {
+                            <a href=url target="_blank" rel="noopener" class="text-sm underline decoration-rule hover:decoration-ink">"Visit preview"</a>
+                        })}
+                    </li>
+                }).collect_view()}
+            </ul>
+        </section>
+    }
+    .into_any()
 }
 
 /// Every deployment of this one project, grouped by day.
