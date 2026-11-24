@@ -58,7 +58,8 @@ customer has already decided to pay by then.
 
 A Ghanaian Paystack account settles mobile money and cards. Bank transfer is a channel
 Paystack runs in some markets and not this one; when it is enabled, it becomes one
-entry in `SUPPORTED` in `paystack.ts` rather than a migration.
+entry in `CHANNELS` in `apps/web/src/backend/integrations/payments.rs` rather than a
+migration.
 
 ## How the money actually moves
 
@@ -106,6 +107,12 @@ the code least likely to be exercised before it matters.
 
 ## Testing it without an account
 
+Locally the console does all of this for you: with `PAYMENTS_SANDBOX_SECRET` set and no
+Paystack key, **Billing → Top up** records the pending top-up and then shows an
+approve/decline step in place of the phone prompt. Approving sends the same signed
+delivery below through the real webhook, and the treasury (`deploy/local/workers.sh
+run`) credits it within seconds.
+
 The sandbox provider signs the way Paystack does — HMAC over the raw body, compared in
 constant time — so the signature check, the one control that cannot be deferred, is
 exercised rather than stubbed.
@@ -115,7 +122,7 @@ exercised rather than stubbed.
 BODY='{"id":"dlv-1","event":"charge.success","data":{"reference":"<reference>","status":"success","amount":1000,"fees":19,"channel":"mobile_money","account":"0241234567"}}'
 SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$PAYMENTS_SANDBOX_SECRET" -hex | awk '{print $2}')
 
-curl -X POST http://localhost:3000/api/webhooks/payments \
+curl -X POST http://localhost:3001/api/webhooks/payments \
   -H 'Content-Type: application/json' -H "x-ryokai-signature: $SIG" -d "$BODY"
 ```
 
