@@ -161,3 +161,33 @@ async fn ticks_already_behind_the_cursor_are_not_charged_again() {
         1
     );
 }
+
+#[tokio::test]
+async fn the_release_step_may_record_a_return_and_not_a_build() {
+    let container = postgres().await;
+    let database = connect_owner(&container).await;
+    apply_through(&database, 47).await;
+
+    let may = |columns: &str| {
+        format!(
+            "SELECT count(*)::bigint AS count FROM unnest(ARRAY[{columns}]) AS c
+             WHERE has_column_privilege('ryokai_releaser', 'deployments', c, 'INSERT')"
+        )
+    };
+    assert_eq!(
+        count(
+            &database,
+            &may("'workspace_id', 'environment_id', 'trigger', 'status', 'source_branch', 'source_message', 'framework', 'artifact_id', 'runtime_profile_id', 'revision_id', 'started_at'")
+        )
+        .await,
+        11
+    );
+    assert_eq!(
+        count(
+            &database,
+            &may("'id', 'source_commit', 'builder', 'job_name', 'queued_at', 'build_started_at', 'build_finished_at', 'takeovers', 'finished_at', 'failure_reason'")
+        )
+        .await,
+        0
+    );
+}

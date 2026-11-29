@@ -123,6 +123,7 @@ fn migration_registry_is_exactly_0001_through_0043() {
         "m0044_settle_each_tick",
         "m0045_build_takeovers",
         "m0046_restart_requested",
+        "m0047_releaser_returns",
     ];
 
     assert_eq!(actual, expected);
