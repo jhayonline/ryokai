@@ -13,6 +13,25 @@ use uuid::Uuid;
 const REAL: &str = "db_real";
 const CUSTOMER: &str = "app_real";
 
+/// A customer's database, with a function that makes its owner a superuser if it is
+/// ever run by one, or by a role that can become one.
+const HOSTILE: &str = "CREATE EXTENSION pgcrypto;
+             CREATE FUNCTION public.f(i int) RETURNS boolean LANGUAGE plpgsql AS $$
+             BEGIN
+               PERFORM set_config('role', 'none', false);
+               IF (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+                 EXECUTE 'ALTER ROLE app_real SUPERUSER';
+               END IF;
+               RETURN true;
+             END $$;
+             CREATE TABLE orders (id serial PRIMARY KEY, total int CHECK (public.f(total)));
+             INSERT INTO orders (total) VALUES (1), (2), (3);
+             CREATE TABLE hidden (v text);
+             INSERT INTO hidden VALUES ('kept');
+             ALTER TABLE hidden ENABLE ROW LEVEL SECURITY;
+             ALTER TABLE hidden FORCE ROW LEVEL SECURITY;
+             SELECT lo_from_bytea(0, 'a large object');";
+
 struct Tenants {
     container: ContainerAsync<Postgres>,
     address: String,
@@ -56,9 +75,14 @@ impl Tenants {
             "export READER_PASSWORD=reader COPY_PASSWORD=copy\nHOST=$(hostname -i)\n{}",
             checks::copy_script("$HOST", REAL, copy)
         );
+        self.run(&script).await
+    }
+
+    /// Runs a script in this container, and returns how it ended.
+    async fn run(&self, script: &str) -> Option<i64> {
         let mut run = self
             .container
-            .exec(ExecCommand::new(["sh", "-c", script.as_str()]))
+            .exec(ExecCommand::new(["sh", "-c", script]))
             .await
             .unwrap();
         let errors = run.stderr_to_vec().await.unwrap();
@@ -84,30 +108,8 @@ async fn a_check_changes_a_copy_and_nothing_gets_superuser() {
     let inside = tenants.login("postgres", "postgres", REAL).await.unwrap();
     provision::harden_postgres(&inside, CUSTOMER).await.unwrap();
 
-    // A customer's database, with a function that makes its owner a superuser if it is
-    // ever run by one.
     let customer = tenants.login(CUSTOMER, "customer", REAL).await.unwrap();
-    customer
-        .batch_execute(
-            "CREATE EXTENSION pgcrypto;
-             CREATE FUNCTION public.f(i int) RETURNS boolean LANGUAGE plpgsql AS $$
-             BEGIN
-               PERFORM set_config('role', 'none', false);
-               IF (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-                 EXECUTE 'ALTER ROLE app_real SUPERUSER';
-               END IF;
-               RETURN true;
-             END $$;
-             CREATE TABLE orders (id serial PRIMARY KEY, total int CHECK (public.f(total)));
-             INSERT INTO orders (total) VALUES (1), (2), (3);
-             CREATE TABLE hidden (v text);
-             INSERT INTO hidden VALUES ('kept');
-             ALTER TABLE hidden ENABLE ROW LEVEL SECURITY;
-             ALTER TABLE hidden FORCE ROW LEVEL SECURITY;
-             SELECT lo_from_bytea(0, 'a large object');",
-        )
-        .await
-        .unwrap();
+    customer.batch_execute(HOSTILE).await.unwrap();
 
     let deployment = Uuid::new_v4();
     let copy = naming::check_copy(deployment, Uuid::new_v4());
@@ -382,4 +384,159 @@ async fn only_conductor_can_read_the_values_used_in_checks() {
             "{role}"
         );
     }
+}
+
+const RESTORED: &str = "db_restored";
+const RESTORED_OWNER: &str = "app_restored";
+
+/// Restores `REAL` into `RESTORED` as the Job does, one step with the superuser's
+/// password and then one without. Returns how each ended.
+async fn restore(tenants: &Tenants, admin: &Client) -> (Option<i64>, Option<i64>) {
+    let id = Uuid::new_v4();
+    let (reader, writer) = (naming::restore_reader(id), naming::restore_writer(id));
+    provision::create_writer(admin, &writer, "writer", RESTORED_OWNER)
+        .await
+        .unwrap();
+
+    let setup = tenants
+        .run(&format!(
+            "export PGPASSWORD=postgres READER_PASSWORD=reader\nHOST=$(hostname -i)\n{}",
+            // Unquoted, so that the shell fills it in.
+            ryokai_steward::restore::reader_script("$HOST", &reader, CUSTOMER)
+        ))
+        .await;
+    let copy = tenants
+        .run(&format!(
+            "export READER_PASSWORD=reader WRITER_PASSWORD=writer\nHOST=$(hostname -i)\n{}",
+            ryokai_steward::restore::copy_script(
+                ("$HOST", REAL, &reader),
+                ("$HOST", RESTORED, &writer),
+                RESTORED_OWNER,
+            )
+        ))
+        .await;
+
+    provision::drop_writer(admin, &writer).await.unwrap();
+    assert!(tenants.login(&writer, "writer", RESTORED).await.is_err());
+    (setup, copy)
+}
+
+async fn restorable() -> (Tenants, Client, Client) {
+    let tenants = Tenants::new().await;
+    let admin = tenants
+        .login("postgres", "postgres", "postgres")
+        .await
+        .unwrap();
+    for (database, owner) in [(REAL, CUSTOMER), (RESTORED, RESTORED_OWNER)] {
+        provision::create_postgres(&admin, database, owner, "customer")
+            .await
+            .unwrap();
+        let inside = tenants
+            .login("postgres", "postgres", database)
+            .await
+            .unwrap();
+        provision::harden_postgres(&inside, owner).await.unwrap();
+    }
+    let customer = tenants.login(CUSTOMER, "customer", REAL).await.unwrap();
+    customer.batch_execute(HOSTILE).await.unwrap();
+    (tenants, admin, customer)
+}
+
+const SUPERUSERS: &str = "SELECT coalesce(string_agg(rolname, ','), '') FROM pg_roles
+     WHERE rolsuper AND rolname <> 'postgres'";
+
+#[tokio::test]
+async fn a_restore_gives_nobody_superuser() {
+    let (tenants, admin, _customer) = restorable().await;
+    assert_eq!(restore(&tenants, &admin).await, (Some(0), Some(0)));
+    assert_eq!(text(&admin, SUPERUSERS).await, "");
+
+    // All of it is there, and is its new owner's to change.
+    let restored = tenants
+        .login("postgres", "postgres", RESTORED)
+        .await
+        .unwrap();
+    assert_eq!(
+        text(
+            &restored,
+            "SELECT concat_ws(' ', (SELECT count(*) FROM orders), (SELECT v FROM hidden),
+                    (SELECT count(*) FROM pg_largeobject_metadata),
+                    (SELECT string_agg(DISTINCT tableowner, ',') FROM pg_tables
+                      WHERE schemaname = 'public'))"
+        )
+        .await,
+        format!("3 kept 1 {RESTORED_OWNER}")
+    );
+    tenants
+        .login(RESTORED_OWNER, "customer", RESTORED)
+        .await
+        .unwrap()
+        .batch_execute("ALTER TABLE orders ADD note text; DROP TABLE hidden")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_customer_who_is_already_superuser_cannot_pass_it_on() {
+    // In what was recovered, it is taken away before anything of theirs can run.
+    let (tenants, admin, _customer) = restorable().await;
+    admin
+        .batch_execute(&format!("ALTER ROLE {CUSTOMER} SUPERUSER"))
+        .await
+        .unwrap();
+    assert_eq!(restore(&tenants, &admin).await, (Some(0), Some(0)));
+    assert_eq!(text(&admin, SUPERUSERS).await, "");
+
+    // On the live cluster nothing is made a member of one, for a restore or a check.
+    admin
+        .batch_execute(&format!("ALTER ROLE {CUSTOMER} SUPERUSER"))
+        .await
+        .unwrap();
+    assert!(
+        provision::create_writer(&admin, "rst_w", "writer", CUSTOMER)
+            .await
+            .is_err()
+    );
+    assert!(
+        provision::create_reader(&admin, "chk_r", "reader", CUSTOMER)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        text(
+            &admin,
+            "SELECT count(*)::text FROM pg_roles WHERE rolname IN ('rst_w', 'chk_r')"
+        )
+        .await,
+        "0"
+    );
+}
+
+#[tokio::test]
+async fn a_restore_is_read_with_the_role_that_owns_what_is_restored() {
+    let world = checking().await;
+    world
+        .run(&format!(
+            "WITH target AS (
+                 INSERT INTO datastores (workspace_id, environment_id, engine, status, name,
+                                         cluster_name, database_name, role_name, available_at)
+                 VALUES ('{WORKSPACE}', '{ENVIRONMENT}', 'postgres', 'available', 'restored',
+                         'tenant-shared', '{RESTORED}', '{RESTORED_OWNER}', now())
+                 RETURNING id
+             )
+             INSERT INTO datastore_restores
+                 (workspace_id, source_datastore_id, target_datastore_id, recovery_target)
+             SELECT '{WORKSPACE}', source.id, target.id, now()
+             FROM target, datastores source"
+        ))
+        .await;
+
+    let restores = steward(&world)
+        .await
+        .pending_restores("accra-1")
+        .await
+        .unwrap();
+    assert_eq!(restores.len(), 1);
+    assert_eq!(restores[0].source_role, CUSTOMER);
+    assert_eq!(restores[0].target_role, RESTORED_OWNER);
 }
