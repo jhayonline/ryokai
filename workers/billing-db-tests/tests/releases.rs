@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::Duration as Span;
 use ryokai_releaser::{confirm_or_roll_back, metrics::Metrics, promote_ready, store::Store};
 use sea_orm_migration::sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
-use support::{DEPLOYMENT, ENVIRONMENT, PROJECT, WORKSPACE, World, id};
+use support::{DEPLOYMENT, ENVIRONMENT, PROJECT, WORKSPACE, World};
 
 const REGION: &str = "accra-1";
 const PROFILE: &str = "00000000-0000-0000-0000-000000000500";
@@ -232,11 +232,11 @@ async fn a_failed_release_does_not_move_an_environment_someone_else_moved() {
     // The customer rolls back to revision 1 before the failure is written.
     point(&world, 1, "deploying").await;
 
-    let previous = Some(id(&revision(2)));
-    let _ = store
-        .roll_back(&listed[0], previous, "It did not start")
+    let taken = store
+        .take_back(&listed[0], "It did not start")
         .await
         .unwrap();
+    assert!(taken.is_none());
     assert_eq!(active(&world).await, 1);
 }
 
@@ -431,4 +431,233 @@ async fn a_failed_rollback_says_when_its_variables_are_old() {
             1
         );
     }
+}
+
+/// Saves the environment's variables, version `n`, `ago`.
+async fn save_variables(world: &World, n: u32, ago: &str) {
+    world
+        .run(&format!(
+            "INSERT INTO secret_bundles (id, workspace_id, environment_id, version, encrypted_values, key_count, created_at)
+             VALUES ('00000000-0000-0000-0000-00000000080{n}', '{WORKSPACE}', '{ENVIRONMENT}', {n}, decode(repeat('00', 28), 'hex'), 1, now() - interval '{ago}')"
+        ))
+        .await;
+}
+
+/// Has revision `n` be one released with version `variables` of them.
+async fn released_with(world: &World, n: u32, variables: u32) {
+    world
+        .run(&format!(
+            "UPDATE revisions SET secret_bundle_id = '00000000-0000-0000-0000-00000000080{variables}' WHERE id = '{}'",
+            revision(n)
+        ))
+        .await;
+}
+
+/// Has revision `n` be of an image of its own, as each build's is.
+async fn own_image(world: &World, n: u32) {
+    let digest = format!("sha256:{}", n.to_string().repeat(64));
+    world
+        .run(&format!(
+            "WITH built AS (
+                 INSERT INTO artifacts (workspace_id, project_id, image_ref, image_digest)
+                 VALUES ('{WORKSPACE}', '{PROJECT}', 'registry:5000/mine/web@{digest}', '{digest}')
+                 RETURNING id
+             )
+             UPDATE revisions SET artifact_id = built.id FROM built WHERE revisions.id = '{}'",
+            revision(n)
+        ))
+        .await;
+}
+
+/// Which version of the variables the environment's revision has.
+async fn active_variables(world: &World) -> i64 {
+    world
+        .number(
+            "SELECT b.version::bigint AS n FROM environments e
+             JOIN revisions r ON r.id = e.active_revision_id
+             JOIN secret_bundles b ON b.id = r.secret_bundle_id",
+        )
+        .await
+}
+
+/// Revision 2 went live with the first variables. The customer has since replaced
+/// them, and revision 3, released with the new ones, has not started.
+async fn failing_after_a_change() -> (World, Store) {
+    let (world, store) = world().await;
+    for n in 1..=3 {
+        own_image(&world, n).await;
+    }
+    save_variables(&world, 1, "1 day").await;
+    save_variables(&world, 2, "2 hours").await;
+    released_with(&world, 2, 1).await;
+    released_with(&world, 3, 2).await;
+    history(&world, 2, "push", "live", "3 hours").await;
+    released(&world, 3, "push", "1 hour").await;
+    (world, store)
+}
+
+#[tokio::test]
+async fn a_failed_deploy_does_not_bring_back_replaced_variables() {
+    let (world, mut store) = failing_after_a_change().await;
+
+    check(&mut store).await;
+    assert_eq!(active(&world).await, 4);
+    assert_eq!(active_variables(&world).await, 2);
+    // Revision 2's code, and revision 2 itself is as it was.
+    assert_eq!(
+        world
+            .number(&format!(
+                "SELECT count(*) AS n FROM revisions old, revisions new
+                 WHERE old.id = '{}' AND new.version = 4
+                   AND new.artifact_id = old.artifact_id
+                   AND new.runtime_profile_id = old.runtime_profile_id
+                   AND new.secret_bundle_id <> old.secret_bundle_id",
+                revision(2)
+            ))
+            .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_failed_deploy_respects_old_variables_the_customer_chose() {
+    // The newest were already there when they chose, so they chose against them.
+    let (world, mut store) = failing_after_a_change().await;
+    history(&world, 2, "rollback", "live", "90 minutes").await;
+    check(&mut store).await;
+    assert_eq!(active(&world).await, 2);
+    assert_eq!(active_variables(&world).await, 1);
+
+    // Until they save others, which that choice was not about.
+    let (world, mut store) = failing_after_a_change().await;
+    history(&world, 2, "rollback", "live", "90 minutes").await;
+    save_variables(&world, 3, "80 minutes").await;
+    check(&mut store).await;
+    assert_eq!(active(&world).await, 4);
+    assert_eq!(active_variables(&world).await, 3);
+}
+
+#[tokio::test]
+async fn going_back_with_new_variables_is_watched_like_any_release() {
+    let (world, mut store) = failing_after_a_change().await;
+    world
+        .run(&format!(
+            "INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, framework, artifact_id, started_at, queued_at)
+             SELECT workspace_id, environment_id, 'push', 'live', 'main', 'static', artifact_id, now() - interval '3 hours', now() - interval '3 hours'
+             FROM revisions WHERE id = '{}'",
+            revision(2)
+        ))
+        .await;
+    check(&mut store).await;
+
+    assert_eq!(
+        deployments(
+            &world,
+            "status = 'failed' AND failure_reason LIKE '%revision 2''s code with your current variables, as revision 4.%'"
+        )
+        .await,
+        1
+    );
+    // Static as the build was, which is what keeps it free.
+    let watched = "trigger = 'rollback' AND framework = 'static' AND source_branch = 'main'
+                   AND source_message LIKE '%after revision 3 did not start'
+                   AND revision_id = (SELECT active_revision_id FROM environments)";
+    assert_eq!(
+        deployments(&world, &format!("status = 'releasing' AND {watched}")).await,
+        1
+    );
+
+    // Given its full time, then live once it is serving.
+    check(&mut store).await;
+    assert_eq!(
+        deployments(&world, &format!("status = 'releasing' AND {watched}")).await,
+        1
+    );
+    world
+        .run("UPDATE environments SET status = 'running'")
+        .await;
+    check(&mut store).await;
+    assert_eq!(
+        deployments(&world, &format!("status = 'live' AND {watched}")).await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn going_back_with_new_variables_never_falls_through_to_old_ones() {
+    let (world, mut store) = failing_after_a_change().await;
+    check(&mut store).await;
+    // Past its time. Its revision was made just now, so that has to be past it too.
+    world
+        .run("UPDATE revisions SET created_at = now() - interval '1 hour' WHERE version = 4")
+        .await;
+    world
+        .run("UPDATE deployments SET started_at = now() - interval '1 hour' WHERE status = 'releasing'")
+        .await;
+
+    for _ in 0..2 {
+        check(&mut store).await;
+        assert_eq!(active(&world).await, 4);
+        assert_eq!(active_variables(&world).await, 2);
+        assert_eq!(deployments(&world, "status = 'releasing'").await, 0);
+        assert_eq!(
+            deployments(
+                &world,
+                "trigger = 'rollback' AND status = 'failed'
+                 AND failure_reason LIKE '%or roll back with the old ones.%Cause:%'"
+            )
+            .await,
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn going_back_uses_a_revision_that_already_has_the_new_variables() {
+    let (world, mut store) = failing_after_a_change().await;
+    // Revision 1 is already revision 2's code with the newest variables.
+    world
+        .run(&format!(
+            "UPDATE revisions one SET artifact_id = two.artifact_id FROM revisions two
+             WHERE one.id = '{}' AND two.id = '{}'",
+            revision(1),
+            revision(2)
+        ))
+        .await;
+    released_with(&world, 1, 2).await;
+
+    check(&mut store).await;
+    assert_eq!(active(&world).await, 1);
+    assert_eq!(world.number("SELECT count(*) AS n FROM revisions").await, 3);
+    // Not live before, for all anyone knows, so watched all the same.
+    assert_eq!(deployments(&world, "status = 'releasing'").await, 1);
+}
+
+#[tokio::test]
+async fn going_back_to_unchanged_variables_is_to_the_revision_itself() {
+    let (world, mut store) = failing_after_a_change().await;
+    released_with(&world, 2, 2).await;
+
+    check(&mut store).await;
+    assert_eq!(active(&world).await, 2);
+    // It is already serving, so there is nothing new to watch.
+    assert_eq!(deployments(&world, "trigger = 'rollback'").await, 0);
+    assert_eq!(world.number("SELECT count(*) AS n FROM revisions").await, 3);
+}
+
+#[tokio::test]
+async fn a_return_that_cannot_be_recorded_changes_nothing() {
+    let (world, mut store) = failing_after_a_change().await;
+    world
+        .run("REVOKE INSERT (source_message) ON deployments FROM ryokai_releaser")
+        .await;
+
+    assert!(
+        confirm_or_roll_back(&mut store, REGION, Span::minutes(5), &Metrics::default())
+            .await
+            .is_err()
+    );
+    assert_eq!(active(&world).await, 3);
+    assert_eq!(world.number("SELECT count(*) AS n FROM revisions").await, 3);
+    assert_eq!(deployments(&world, "status = 'releasing'").await, 1);
 }
