@@ -37,6 +37,10 @@ pub struct Report {
     pub namespaces_removed: u64,
 }
 
+#[expect(
+    missing_debug_implementations,
+    reason = "its configuration holds the secret key, which must not be printable"
+)]
 pub struct Reconciler {
     client: Client,
     config: Config,

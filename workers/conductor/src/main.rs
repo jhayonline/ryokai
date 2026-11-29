@@ -9,23 +9,12 @@
 //! tier does, which is why a dashboard vulnerability cannot become a cluster
 //! compromise.
 
-mod certificates;
-mod config;
-mod desired;
-mod hostnames;
-mod metrics;
-mod naming;
-mod objects;
-mod reconcile;
-mod secrets;
-mod sizes;
-mod store;
-
 use anyhow::{Context, Result};
-use config::Config;
-use reconcile::Reconciler;
+use ryokai_conductor::config::Config;
+use ryokai_conductor::reconcile::Reconciler;
+use ryokai_conductor::store::Store;
+use ryokai_conductor::{hostnames, metrics};
 use std::time::Duration;
-use store::Store;
 use tokio::signal::unix::{SignalKind, signal};
 
 #[tokio::main]

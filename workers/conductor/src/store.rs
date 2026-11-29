@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
+#[derive(Debug)]
 pub struct Store {
     client: Client,
 }
