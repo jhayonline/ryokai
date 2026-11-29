@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::eligibility::{self, Blocker, Process};
 
+#[derive(Debug)]
 pub struct Store {
     client: Client,
 }

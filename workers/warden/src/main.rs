@@ -14,13 +14,10 @@
 //! that sleeps stops accruing by construction — and the meter arriving at that
 //! independently is the check on this process rather than a duplicate of it.
 
-mod eligibility;
-mod metrics;
-mod store;
-
 use anyhow::{Context, Result};
+use ryokai_warden::metrics;
+use ryokai_warden::store::Store;
 use std::time::Duration as StdDuration;
-use store::Store;
 use tokio::signal::unix::{SignalKind, signal};
 
 /// How many days of wakes the published numbers are computed over.
