@@ -85,7 +85,7 @@ pub async fn confirm_or_roll_back(
                 )
                 .await?;
             store
-                .supersede(work.deployment_id, "Superseded by a newer release.")
+                .fail_in_place(work.deployment_id, "Superseded by a newer release.")
                 .await?;
             continue;
         }
@@ -94,10 +94,34 @@ pub async fn confirm_or_roll_back(
             continue;
         }
 
+        let detail = store.failure_detail(work.revision_id).await?;
+
+        // Never moved again. The customer chose this revision, often to get away from
+        // another, and any we picked could be worse. Nothing needs to move to keep the
+        // site up: Kubernetes keeps what was serving until the new pods are ready, and
+        // keeps trying to start them.
+        if work.is_rollback {
+            let cause = detail
+                .unwrap_or_else(|| format!("not ready within {} seconds", deadline.num_seconds()));
+            // The advice before the cause: a long cause is cut short, and the advice
+            // must not be.
+            let reason = format!(
+                "Revision {version} has not started. The environment is still set to \
+                 revision {version} and will use it if it starts. To change that, deploy \
+                 or roll back to another revision. Cause: {cause}",
+                version = work.revision_version,
+            );
+            store.fail_in_place(work.deployment_id, &reason).await?;
+            store
+                .log(work.workspace_id, work.deployment_id, &reason)
+                .await?;
+            tracing::warn!(deployment = %work.deployment_id, "a rollback did not start; left in place");
+            continue;
+        }
+
         let previous = store
             .previous_revision(work.environment_id, work.revision_version)
             .await?;
-        let detail = store.failure_detail(work.revision_id).await?;
 
         // The reason names what Kubernetes said, when it said anything. "Did not
         // become ready" on its own tells a developer only that something is wrong.

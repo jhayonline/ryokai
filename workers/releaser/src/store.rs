@@ -28,6 +28,8 @@ pub struct Awaiting {
     pub environment_id: Uuid,
     pub revision_id: Uuid,
     pub revision_version: i32,
+    /// Whether the customer chose this revision, rather than a build producing it.
+    pub is_rollback: bool,
     pub promoted_at: DateTime<Utc>,
     pub environment_status: String,
     pub active_revision_id: Option<Uuid>,
@@ -214,6 +216,7 @@ impl Store {
             .query(
                 "SELECT d.id, d.workspace_id, d.environment_id, d.revision_id,
                         r.version,
+                        d.trigger = 'rollback' AS is_rollback,
                         greatest(r.created_at, d.started_at) AS promoted_at,
                         e.status::text AS environment_status,
                         e.active_revision_id
@@ -239,6 +242,7 @@ impl Store {
                 environment_id: row.get("environment_id"),
                 revision_id: row.get("revision_id"),
                 revision_version: row.get("version"),
+                is_rollback: row.get("is_rollback"),
                 promoted_at: row.get("promoted_at"),
                 environment_status: row.get("environment_status"),
                 active_revision_id: row.get("active_revision_id"),
@@ -301,9 +305,11 @@ impl Store {
         Ok(row.and_then(|row| row.get("detail")))
     }
 
-    /// Fails a deployment that something newer replaced, and leaves the environment
-    /// alone: where it points now is somebody else's decision.
-    pub async fn supersede(&self, deployment_id: Uuid, reason: &str) -> Result<()> {
+    /// Fails a deployment and leaves the environment alone, because where it points is
+    /// somebody's decision: whatever replaced this deployment, or, for a rollback that
+    /// did not start, the customer who chose it.
+    pub async fn fail_in_place(&self, deployment_id: Uuid, reason: &str) -> Result<()> {
+        let reason = truncate(reason, 400);
         self.client
             .execute(
                 "UPDATE deployments
@@ -313,7 +319,7 @@ impl Store {
                 &[&deployment_id, &reason],
             )
             .await
-            .context("closing a superseded deployment")?;
+            .context("failing a deployment in place")?;
         Ok(())
     }
 
