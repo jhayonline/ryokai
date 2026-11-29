@@ -2,7 +2,8 @@
 #
 # The local cluster's lifecycle.
 #
-#   deploy/cluster/cluster.sh up       create it and install everything
+#   deploy/cluster/cluster.sh up       create it and install everything, or only the
+#                                      components named after it (see bootstrap.sh)
 #   deploy/cluster/cluster.sh down     delete it
 #   deploy/cluster/cluster.sh status   what is running
 #
@@ -43,7 +44,14 @@ up() {
   echo
   echo "Nodes are NotReady until a CNI is installed — that is expected with flannel"
   echo "disabled. Installing Cilium now."
-  "$ROOT/deploy/cluster/bootstrap.sh"
+  if [[ $# -eq 0 ]]; then
+    "$ROOT/deploy/cluster/bootstrap.sh"
+  else
+    local component
+    for component in "$@"; do
+      "$ROOT/deploy/cluster/bootstrap.sh" "$component"
+    done
+  fi
 }
 
 down() {
@@ -59,11 +67,11 @@ status() {
 }
 
 case "${1:-}" in
-  up) up ;;
+  up) shift; up "$@" ;;
   down) down ;;
   status) status ;;
   *)
-    echo "usage: cluster.sh {up|down|status}" >&2
+    echo "usage: cluster.sh {up [component...]|down|status}" >&2
     exit 1
     ;;
 esac
