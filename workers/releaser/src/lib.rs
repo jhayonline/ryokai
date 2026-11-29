@@ -103,12 +103,20 @@ pub async fn confirm_or_roll_back(
         if work.is_rollback {
             let cause = detail
                 .unwrap_or_else(|| format!("not ready within {} seconds", deadline.num_seconds()));
+            // Said first: the customer may have rolled back because of a fault in the
+            // very revision their visitors are still getting.
+            let serving = store
+                .still_serving(&work)
+                .await?
+                .map_or_else(String::new, |version| {
+                    format!(" Revision {version} is still serving.")
+                });
             // The advice before the cause: a long cause is cut short, and the advice
             // must not be.
             let reason = format!(
-                "Revision {version} has not started. The environment is still set to \
-                 revision {version} and will use it if it starts. To change that, deploy \
-                 or roll back to another revision. Cause: {cause}",
+                "Revision {version} has not started.{serving} The environment is still \
+                 set to revision {version} and will use it if it starts. You can try \
+                 again, deploy, or roll back to another revision. Cause: {cause}",
                 version = work.revision_version,
             );
             store.fail_in_place(work.deployment_id, &reason).await?;

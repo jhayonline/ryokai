@@ -314,6 +314,28 @@ impl Store {
         Ok(row.and_then(|row| row.get("detail")))
     }
 
+    /// The newest other revision with a web pod ready, if there is one: what visitors
+    /// are getting while this one has not started.
+    pub async fn still_serving(&self, work: &Awaiting) -> Result<Option<i32>> {
+        let row = self
+            .client
+            .query_one(
+                "SELECT max(r.version) AS version
+                 FROM replicas p
+                 JOIN revisions r ON r.id = p.revision_id
+                 WHERE p.environment_id = $1
+                   AND p.revision_id <> $2
+                   AND p.process_type = 'web'
+                   AND p.phase = 'ready'
+                   AND p.stopped_at IS NULL",
+                &[&work.environment_id, &work.revision_id],
+            )
+            .await
+            .context("finding what is still serving")?;
+
+        Ok(row.get("version"))
+    }
+
     /// Fails a deployment and leaves the environment alone, because where it points is
     /// somebody's decision: whatever replaced this deployment, or, for a rollback that
     /// did not start, the customer who chose it.
