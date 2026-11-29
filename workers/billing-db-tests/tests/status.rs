@@ -319,3 +319,83 @@ async fn a_wake_that_is_given_up_on_is_not_called_running() {
         assert_eq!(with_status(&world, status).await, 1, "{ready} ready");
     }
 }
+
+#[tokio::test]
+async fn what_is_checked_is_beside_what_is_running_and_does_not_replace_it() {
+    let world = world().await;
+    let desired = || async {
+        let mut found = conductor(&world)
+            .await
+            .desired_environments("accra-1", &[0; 32])
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        found.remove(0)
+    };
+    assert!(desired().await.check.is_none());
+
+    world
+        .run(&format!(
+            "WITH asked AS (
+                 INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, revision_id, started_at)
+                 VALUES ('{WORKSPACE}', '{ENVIRONMENT}', 'push', 'releasing', 'main', '{BEFORE}', now())
+                 RETURNING id
+             )
+             UPDATE environments SET checking_deployment_id = asked.id, status = 'running' FROM asked"
+        ))
+        .await;
+    let found = desired().await;
+    assert_eq!(found.revision_id, id(CHOSEN));
+    let (_, release) = found.check.expect("a check");
+    assert_eq!(release.revision_id, id(BEFORE));
+    // The check has a pod of its own, so the site may sleep meanwhile.
+    assert!(!found.keep_awake);
+
+    // Not once it is decided, even if the environment has not been told yet.
+    for decided in ["cancelled", "live"] {
+        world
+            .run(&format!("UPDATE deployments SET status = '{decided}'"))
+            .await;
+        assert!(desired().await.check.is_none(), "{decided}");
+    }
+}
+
+#[tokio::test]
+async fn a_checks_pod_is_recorded_as_one_and_counts_for_nothing_else() {
+    let world = world().await;
+    let store = conductor(&world).await;
+    let checking = Some(uuid::Uuid::from_u128(9));
+    let observed = ryokai_conductor::store::Observed {
+        checking,
+        workspace_id: id(WORKSPACE),
+        environment_id: id(ENVIRONMENT),
+        revision_id: id(CHOSEN),
+        pod_uid: "check".to_owned(),
+        namespace: "ns".to_owned(),
+        pod_name: "web-check-1".to_owned(),
+        process_type: "web".to_owned(),
+        phase: "ready".to_owned(),
+        node_name: None,
+        detail: None,
+        created_at: None,
+        ready_at: None,
+    };
+    for _ in 0..2 {
+        store.record_replica(&observed).await.unwrap();
+    }
+    assert_eq!(
+        world
+            .number("SELECT count(*) AS n FROM replicas WHERE checking_deployment_id = '00000000-0000-0000-0000-000000000009'")
+            .await,
+        1
+    );
+
+    // The chosen version's check is ready, but it has not served, so the one that is
+    // still up is kept.
+    deployed(&world, "failed", "1 hour").await;
+    pod(&world, BEFORE, ("web", "ready"), Some("1 day"), None).await;
+    assert!(kept_awake(&world).await);
+
+    let (_, watched) = warden(&world).await;
+    assert_eq!((watched.live_replicas, watched.ready_replicas), (0, 0));
+}
