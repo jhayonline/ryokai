@@ -172,12 +172,18 @@ impl Store {
     }
 
     /// Deployments that have been promoted and are waiting to serve.
+    ///
+    /// Timed from whichever came last, the revision or the deployment. A build's
+    /// revision is made once it is ready to start. A rollback's was made long before,
+    /// and timed from that it would be out of time before it began, and be taken back
+    /// to a revision older still.
     pub async fn awaiting(&self, region: &str) -> Result<Vec<Awaiting>> {
         let rows = self
             .client
             .query(
                 "SELECT d.id, d.workspace_id, d.environment_id, d.revision_id,
-                        r.version, r.created_at AS promoted_at,
+                        r.version,
+                        greatest(r.created_at, d.started_at) AS promoted_at,
                         e.status::text AS environment_status,
                         e.active_revision_id
                  FROM deployments d
@@ -187,7 +193,7 @@ impl Store {
                    AND d.revision_id IS NOT NULL
                    AND e.region = $1
                    AND e.deleted_at IS NULL
-                 ORDER BY r.created_at
+                 ORDER BY promoted_at
                  LIMIT 20",
                 &[&region],
             )
