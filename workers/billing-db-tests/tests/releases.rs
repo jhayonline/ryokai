@@ -978,3 +978,57 @@ async fn a_return_that_cannot_be_recorded_changes_nothing() {
     assert_eq!(world.number("SELECT count(*) AS n FROM revisions").await, 3);
     assert_eq!(deployments(&world, "status = 'releasing'").await, 1);
 }
+
+#[tokio::test]
+async fn a_release_is_checked_with_the_page_set_when_it_was_made() {
+    let (world, mut store) = world().await;
+    history(&world, 3, "push", "live", "3 hours").await;
+    world
+        .run("UPDATE environments SET release_check_path = '/ready'")
+        .await;
+    ready(&world).await;
+    promote(&mut store).await;
+    // Changed since, which is for the next one.
+    world
+        .run("UPDATE environments SET release_check_path = '/other'")
+        .await;
+    assert_eq!(
+        store.awaiting(REGION).await.unwrap()[0].release_check_path,
+        "/ready"
+    );
+
+    time_out(&world).await;
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (3, 0));
+    assert_eq!(
+        deployments(
+            &world,
+            "failure_reason LIKE '%its release check page (/ready) did not succeed%'"
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn going_back_to_older_code_does_not_ask_it_for_a_newer_page() {
+    let (world, mut store) = deploy_with_bad_variables().await;
+    world
+        .run("UPDATE revisions SET release_check_path = '/ready' WHERE version = 4")
+        .await;
+    world
+        .run("UPDATE environments SET release_check_path = '/ready'")
+        .await;
+
+    // Revision 3's code, which never had the page, with the new variables.
+    check(&mut store).await;
+    assert_eq!(checking(&world).await, 5);
+    assert_eq!(
+        world
+            .number(
+                "SELECT count(*) AS n FROM revisions WHERE version = 5 AND release_check_path = ''"
+            )
+            .await,
+        1
+    );
+}
