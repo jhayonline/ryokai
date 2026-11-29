@@ -257,39 +257,45 @@ impl Store {
             // Matched on the provider's stable repository id, not the full name: a
             // repository that was renamed still has the same id, and matching on the
             // name would quietly stop deploying.
-            let created = self
+            let row = self
                 .client
-                .execute(
-                    "INSERT INTO deployments
-                         (workspace_id, environment_id, trigger, source_branch,
-                          source_commit, source_message, root_directory)
-                     SELECT e.workspace_id, e.id, 'push', e.branch, $2, $3, e.root_directory
-                     FROM environments e
-                     JOIN projects    p  ON p.id = e.project_id
-                     JOIN git_sources gs ON gs.project_id = p.id
-                     WHERE gs.repository_id = $1
-                       AND e.branch = $4
-                       AND e.deleted_at IS NULL
-                       AND p.deleted_at IS NULL
-                       -- Not while one is already in flight for this environment: a
-                       -- burst of pushes should not start a build per commit.
-                       AND NOT EXISTS (
-                           SELECT 1 FROM deployments d
-                           WHERE d.environment_id = e.id
-                             AND d.status IN ('queued', 'detecting', 'building', 'publishing')
-                       )",
+                .query_one(
+                    "WITH matched AS (
+                         SELECT e.id, e.workspace_id, e.branch, e.root_directory
+                         FROM environments e
+                         JOIN projects    p  ON p.id = e.project_id
+                         JOIN git_sources gs ON gs.project_id = p.id
+                         WHERE gs.repository_id = $1
+                           AND e.branch = $4
+                           AND e.deleted_at IS NULL
+                           AND p.deleted_at IS NULL
+                     ), created AS (
+                         INSERT INTO deployments
+                             (workspace_id, environment_id, trigger, source_branch,
+                              source_commit, source_message, root_directory)
+                         SELECT m.workspace_id, m.id, 'push', m.branch, $2, $3, m.root_directory
+                         FROM matched m
+                         -- A burst of pushes should not start a build per commit, and
+                         -- one still queued will read the branch when it is claimed,
+                         -- this commit included. One already claimed may have read it
+                         -- before this commit, so it does not count.
+                         WHERE NOT EXISTS (
+                             SELECT 1 FROM deployments d
+                             WHERE d.environment_id = m.id AND d.status = 'queued'
+                         )
+                         RETURNING id
+                     )
+                     SELECT (SELECT count(*) FROM matched) AS matched,
+                            (SELECT count(*) FROM created) AS created",
                     &[&repository_id, &commit, &message, &branch],
                 )
                 .await
                 .context("queueing deployments for a push")?;
 
+            let created: i64 = row.get("created");
             queued += usize::try_from(created).unwrap_or(0);
 
-            let outcome = if created > 0 {
-                "queued"
-            } else {
-                "no_environment"
-            };
+            let outcome = queue_outcome(row.get("matched"), created);
             self.finish_event(event_id, outcome).await?;
         }
 
@@ -395,35 +401,39 @@ impl Store {
 
         // Queued separately from the insert, because a `synchronize` on an existing
         // preview creates nothing and still has to deploy.
-        let created = self
+        let row = self
             .client
-            .execute(
-                "INSERT INTO deployments
-                     (workspace_id, environment_id, trigger, source_branch,
-                      source_commit, source_message, root_directory)
-                 SELECT e.workspace_id, e.id, 'push', e.branch, $3, $4, e.root_directory
-                 FROM environments e
-                 JOIN projects    p  ON p.id = e.project_id
-                 JOIN git_sources gs ON gs.project_id = p.id
-                 WHERE gs.repository_id = $1
-                   AND e.kind = 'preview'
-                   AND e.source_pull_request = $2
-                   AND e.deleted_at IS NULL
-                   AND NOT EXISTS (
-                       SELECT 1 FROM deployments d
-                       WHERE d.environment_id = e.id
-                         AND d.status IN ('queued', 'detecting', 'building', 'publishing')
-                   )",
+            .query_one(
+                "WITH matched AS (
+                     SELECT e.id, e.workspace_id, e.branch, e.root_directory
+                     FROM environments e
+                     JOIN projects    p  ON p.id = e.project_id
+                     JOIN git_sources gs ON gs.project_id = p.id
+                     WHERE gs.repository_id = $1
+                       AND e.kind = 'preview'
+                       AND e.source_pull_request = $2
+                       AND e.deleted_at IS NULL
+                 ), created AS (
+                     INSERT INTO deployments
+                         (workspace_id, environment_id, trigger, source_branch,
+                          source_commit, source_message, root_directory)
+                     SELECT m.workspace_id, m.id, 'push', m.branch, $3, $4, m.root_directory
+                     FROM matched m
+                     -- Only one still queued will build this commit, as for a push.
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM deployments d
+                         WHERE d.environment_id = m.id AND d.status = 'queued'
+                     )
+                     RETURNING id
+                 )
+                 SELECT (SELECT count(*) FROM matched) AS matched,
+                        (SELECT count(*) FROM created) AS created",
                 &[&repository_id, &number, &commit, &title],
             )
             .await
             .context("queueing a preview deployment")?;
 
-        Ok(if created > 0 {
-            "queued"
-        } else {
-            "no_environment"
-        })
+        Ok(queue_outcome(row.get("matched"), row.get("created")))
     }
 
     async fn finish_event(&self, event_id: Uuid, outcome: &str) -> Result<()> {
@@ -719,5 +729,17 @@ impl Store {
             .context("attaching the artifact to the deployment")?;
 
         Ok(artifact_id)
+    }
+}
+
+/// What to record for a push: one covered by a deployment already queued is not one
+/// that matched nothing.
+const fn queue_outcome(matched: i64, created: i64) -> &'static str {
+    if created > 0 {
+        "queued"
+    } else if matched > 0 {
+        "already_queued"
+    } else {
+        "no_environment"
     }
 }
