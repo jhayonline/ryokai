@@ -102,7 +102,18 @@ pub async fn change(
         return Ok(Err(refused));
     }
 
-    tx.conn()
+    // No row when there are none: the release step takes one to mean that checks have
+    // something of their own to test with.
+    if values.is_empty() {
+        tx.conn()
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "DELETE FROM release_check_variables WHERE environment_id = $1",
+                [environment_id.into()],
+            ))
+            .await?;
+    } else {
+        tx.conn()
         .execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "INSERT INTO release_check_variables (environment_id, workspace_id, encrypted_values)
@@ -116,6 +127,7 @@ pub async fn change(
             ],
         ))
         .await?;
+    }
     audit::record(
         &tx,
         AuditEntry {

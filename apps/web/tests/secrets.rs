@@ -399,6 +399,20 @@ async fn values_for_checks_are_sealed_kept_apart_and_never_shown() {
         .unwrap();
     assert_eq!(listing.version, 1);
 
+    change(MINE, OWNER, "DATABASE_URL", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let left = app
+        .owner()
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT 1 FROM release_check_variables".to_owned(),
+        ))
+        .await
+        .unwrap();
+    assert!(left.is_none(), "none left is the same as never having any");
+
     // The same people, and nobody from another workspace.
     assert!(matches!(
         change(MINE, OBSERVER, "A", Some("b")).await.unwrap(),
