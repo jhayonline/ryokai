@@ -55,6 +55,9 @@ pub struct Environment {
     /// Decrypted here and nowhere else. None when the environment has no variables.
     pub env_vars: Option<BTreeMap<String, String>>,
 
+    /// Which set `env_vars` is. Sets are never edited, so it names their contents.
+    pub variables_id: Option<Uuid>,
+
     /// Which of its managed datastores are ready, as a stable stamp; empty when none
     /// are. One being removed stays in it until its connection string is gone. A connection string reaches a pod only when the pod starts, so this goes
     /// on the pod template: a database becoming ready, or going away, changes it and
@@ -184,6 +187,7 @@ mod tests {
             suspended: false,
             processes: Vec::new(),
             env_vars: None,
+            variables_id: None,
             datastores: String::new(),
             restart: String::new(),
         }

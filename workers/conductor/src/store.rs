@@ -98,6 +98,7 @@ impl Store {
                         rp.sleep_eligible,
                         rp.idle_threshold_seconds,
                         e.status::text AS status,
+                        sb.id AS variables_id,
                         sb.encrypted_values,
                         -- Verified names only, and sorted so the Ingress this
                         -- produces is byte-identical between passes. An unstable
@@ -191,6 +192,7 @@ impl Store {
                 idle_threshold_seconds: row.get("idle_threshold_seconds"),
                 processes: self.processes_for(profile_id).await?,
                 env_vars,
+                variables_id: row.get("variables_id"),
                 datastores: row.get("datastores"),
                 restart: row.get("restart"),
             });

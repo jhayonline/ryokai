@@ -133,21 +133,31 @@ impl Reconciler {
                 .with_context(|| format!("applying network policy {name}"))?;
         }
 
-        if let Some(secret) = objects::secret(env) {
-            Api::<Secret>::namespaced(self.client.clone(), &namespace)
-                .patch(naming::SECRET, &apply, &Patch::Apply(&secret))
-                .await
-                .context("applying the environment's secret")?;
-        }
-
+        let secrets: Api<Secret> = Api::namespaced(self.client.clone(), &namespace);
         let deployments: Api<Deployment> = Api::namespaced(self.client.clone(), &namespace);
         for process in &env.processes {
             let name = naming::deployment(&process.process_type);
+            let live = deployments
+                .get_opt(&name)
+                .await
+                .with_context(|| format!("reading the {name} deployment"))?;
+            let variables = objects::variables_secret(env, live.as_ref());
+
+            // Before the Deployment that reads it.
+            if let Some(variables) = &variables
+                && let Some(secret) = objects::secret(env, variables)
+            {
+                secrets
+                    .patch(variables, &apply, &Patch::Apply(&secret))
+                    .await
+                    .context("applying the revision's variables")?;
+            }
+
             deployments
                 .patch(
                     &name,
                     &apply,
-                    &Patch::Apply(objects::deployment(env, process)),
+                    &Patch::Apply(objects::deployment(env, process, variables.as_deref())),
                 )
                 .await
                 .with_context(|| format!("applying the {name} deployment"))?;
@@ -210,7 +220,56 @@ impl Reconciler {
             self.observe_certificates(store, env, &namespace).await;
         }
 
+        // Best effort: a Secret left behind for now must not fail the environment.
+        if let Err(error) = self.remove_unused_variables(&namespace).await {
+            tracing::warn!(
+                environment = %env.environment_id,
+                "could not remove unused variables: {error:#}"
+            );
+        }
+
         self.observe(store, env, &namespace).await
+    }
+
+    /// Deletes the Secrets of variables nothing can need again, so that a replaced
+    /// password does not stay in the cluster for good.
+    async fn remove_unused_variables(&self, namespace: &str) -> Result<()> {
+        let secrets: Api<Secret> = Api::namespaced(self.client.clone(), namespace);
+        let deployments: Api<Deployment> = Api::namespaced(self.client.clone(), namespace);
+        let pods: Api<Pod> = Api::namespaced(self.client.clone(), namespace);
+        let all = ListParams::default();
+
+        let names: Vec<String> = secrets
+            .list_metadata(&all)
+            .await
+            .context("listing secrets")?
+            .items
+            .iter()
+            .map(ResourceExt::name_any)
+            .collect();
+        if !names.iter().any(|name| naming::is_variables_secret(name)) {
+            return Ok(());
+        }
+
+        // Pods before Deployments. A pod missed because it started in between belongs
+        // to a Deployment that is then either still rolling out or reads the same one.
+        let pods = pods.list(&all).await.context("listing pods")?.items;
+        let deployments = deployments
+            .list(&all)
+            .await
+            .context("listing deployments")?
+            .items;
+
+        for name in objects::unused_variables_secrets(&names, &deployments, &pods) {
+            match secrets.delete(&name, &DeleteParams::default()).await {
+                Ok(_) => tracing::info!(namespace, secret = %name, "removed unused variables"),
+                Err(kube::Error::Api(error)) if error.code == 404 => {}
+                Err(error) => {
+                    return Err(error).with_context(|| format!("deleting secret {name}"));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Records where each custom hostname's certificate has got to.

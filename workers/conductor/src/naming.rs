@@ -142,8 +142,28 @@ pub fn deployment(process_type: &str) -> String {
 /// The Service in front of the web process.
 pub const SERVICE: &str = "web";
 
-/// The Secret holding the environment's variables.
-pub const SECRET: &str = "env-vars";
+/// The Secret that held an environment's variables when every revision shared one.
+///
+/// Still used by pods released before each set had its own; see
+/// [`crate::objects::variables_secret`].
+pub const SHARED_SECRET: &str = "env-vars";
+
+/// The Secret holding one set of variables, which never changes.
+#[must_use]
+pub fn variables_secret(variables: Uuid) -> String {
+    format!("{SHARED_SECRET}-{variables}")
+}
+
+/// Whether a Secret holds variables, as opposed to a certificate or a datastore's
+/// connection string.
+#[must_use]
+pub fn is_variables_secret(name: &str) -> bool {
+    name == SHARED_SECRET
+        || name
+            .strip_prefix(SHARED_SECRET)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+}
 
 /// The Ingress routing the environment's hostname.
 pub const INGRESS: &str = "web";

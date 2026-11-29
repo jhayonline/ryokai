@@ -13,9 +13,9 @@ use k8s_openapi::api::apps::v1::{
 };
 use k8s_openapi::api::core::v1::{
     Capabilities, Container, ContainerPort, EnvFromSource, EnvVar, HTTPGetAction, LimitRange,
-    LimitRangeItem, LimitRangeSpec, Namespace, PodSecurityContext, PodSpec, PodTemplateSpec, Probe,
-    ResourceQuota, ResourceQuotaSpec, SeccompProfile, Secret, SecretEnvSource, SecurityContext,
-    Service, ServicePort, ServiceSpec, TCPSocketAction,
+    LimitRangeItem, LimitRangeSpec, Namespace, Pod, PodSecurityContext, PodSpec, PodTemplateSpec,
+    Probe, ResourceQuota, ResourceQuotaSpec, SeccompProfile, Secret, SecretEnvSource,
+    SecurityContext, Service, ServicePort, ServiceSpec, TCPSocketAction,
 };
 use k8s_openapi::api::networking::v1::{
     HTTPIngressPath, HTTPIngressRuleValue, IPBlock, Ingress, IngressBackend, IngressRule,
@@ -26,7 +26,7 @@ use k8s_openapi::api::networking::v1::{
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The port every tenant process is expected to listen on.
 ///
@@ -429,22 +429,117 @@ pub fn network_policies(env: &Environment) -> Vec<NetworkPolicy> {
 /// writes it, and nothing reads it back. Returns None when there are no variables, so
 /// an empty Secret is not created and then mounted for no reason.
 #[must_use]
-pub fn secret(env: &Environment) -> Option<Secret> {
+pub fn secret(env: &Environment, name: &str) -> Option<Secret> {
     let values = env.env_vars.as_ref()?;
     if values.is_empty() {
         return None;
     }
 
     Some(Secret {
-        metadata: meta(env, naming::SECRET),
+        metadata: meta(env, name),
         string_data: Some(values.clone()),
         type_: Some("Opaque".to_owned()),
         ..Secret::default()
     })
 }
 
+/// The Secret a process's pods should read their variables from, or `None` if the
+/// revision has none. A reference to a Secret that does not exist stops a pod starting.
+///
+/// One for each set of variables. A container reads its variables each time it starts,
+/// so when every revision shared one Secret, a working pod that restarted during a
+/// release read the new revision's. If those were what was wrong, it broke too.
+///
+/// `live` is the Deployment as the cluster has it. One already running this revision
+/// from the shared Secret goes on doing so until its next release, because changing
+/// the name restarts the pods, and that would be every customer's at once. It is safe:
+/// the shared Secret has this revision's variables, and no other revision writes to it.
 #[must_use]
-pub fn deployment(env: &Environment, process: &Process) -> Deployment {
+pub fn variables_secret(env: &Environment, live: Option<&Deployment>) -> Option<String> {
+    let variables = env.variables_id?;
+    if env.env_vars.as_ref()?.is_empty() {
+        return None;
+    }
+
+    let shared =
+        live.and_then(|live| live.spec.as_ref())
+            .map(|spec| &spec.template)
+            .is_some_and(|template| {
+                let revision = template
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.labels.as_ref())
+                    .and_then(|labels| labels.get("ryokai.dev/revision"));
+
+                revision == Some(&env.revision_id.to_string())
+                    && template.spec.as_ref().is_some_and(|pod| {
+                        secrets_read(pod).any(|name| name == naming::SHARED_SECRET)
+                    })
+            });
+
+    Some(if shared {
+        naming::SHARED_SECRET.to_owned()
+    } else {
+        naming::variables_secret(variables)
+    })
+}
+
+/// The Secrets a pod's containers take their environment from.
+fn secrets_read(pod: &PodSpec) -> impl Iterator<Item = &str> {
+    pod.containers
+        .iter()
+        .flat_map(|container| container.env_from.iter().flatten())
+        .filter_map(|source| source.secret_ref.as_ref())
+        .map(|secret| secret.name.as_str())
+}
+
+/// Whether a Deployment has finished rolling out, so that no pod of an earlier version
+/// is running or could be started again.
+fn rolled_out(deployment: &Deployment) -> bool {
+    let (Some(spec), Some(status)) = (&deployment.spec, &deployment.status) else {
+        return false;
+    };
+    let wanted = spec.replicas.unwrap_or(1);
+
+    status.observed_generation.is_some()
+        && status.observed_generation >= deployment.metadata.generation
+        && status.replicas.unwrap_or(0) == wanted
+        && status.updated_replicas.unwrap_or(0) == wanted
+        && status.available_replicas.unwrap_or(0) == wanted
+}
+
+/// Which of a namespace's Secrets are sets of variables that nothing needs any more.
+///
+/// None while any Deployment is still rolling out, even if no pod reads them: if a
+/// working pod of the earlier version is lost, the cluster starts another, and that one
+/// needs its Secret. Afterwards, those no Deployment or pod reads. They are written
+/// again if a rollback needs them.
+#[must_use]
+pub fn unused_variables_secrets(
+    secrets: &[String],
+    deployments: &[Deployment],
+    pods: &[Pod],
+) -> Vec<String> {
+    if !deployments.iter().all(rolled_out) {
+        return Vec::new();
+    }
+
+    let read: BTreeSet<&str> = deployments
+        .iter()
+        .filter_map(|deployment| deployment.spec.as_ref()?.template.spec.as_ref())
+        .chain(pods.iter().filter_map(|pod| pod.spec.as_ref()))
+        .flat_map(secrets_read)
+        .collect();
+
+    secrets
+        .iter()
+        .filter(|name| naming::is_variables_secret(name) && !read.contains(name.as_str()))
+        .cloned()
+        .collect()
+}
+
+#[must_use]
+pub fn deployment(env: &Environment, process: &Process, variables: Option<&str>) -> Deployment {
     let size = sizes::resolve(&process.size);
 
     let mut env_vars = vec![
@@ -553,9 +648,9 @@ pub fn deployment(env: &Environment, process: &Process) -> Deployment {
                     }),
                     ..EnvFromSource::default()
                 }),
-                env.env_vars.as_ref().map(|_| EnvFromSource {
+                variables.map(|name| EnvFromSource {
                     secret_ref: Some(SecretEnvSource {
-                        name: naming::SECRET.to_owned(),
+                        name: name.to_owned(),
                         optional: Some(false),
                     }),
                     ..EnvFromSource::default()
@@ -980,6 +1075,14 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use k8s_openapi::api::apps::v1::DeploymentStatus;
+
+    const VARIABLES: Uuid = Uuid::from_u128(0x801);
+
+    /// A Deployment as a new release writes it.
+    fn released(env: &Environment, process: &Process) -> Deployment {
+        deployment(env, process, variables_secret(env, None).as_deref())
+    }
     use uuid::Uuid;
 
     fn env() -> Environment {
@@ -1018,6 +1121,7 @@ mod tests {
                 ("DATABASE_URL".to_owned(), "postgres://…".to_owned()),
                 ("SECRET_KEY".to_owned(), "…".to_owned()),
             ])),
+            variables_id: Some(VARIABLES),
             datastores: String::new(),
             restart: String::new(),
         }
@@ -1058,7 +1162,7 @@ mod tests {
     // recreate — taking the environment down between the two.
     #[test]
     fn deployment_selector_does_not_mention_the_revision() {
-        let deployment = deployment(&env(), &web());
+        let deployment = released(&env(), &web());
         let selector = deployment
             .spec
             .expect("spec")
@@ -1077,7 +1181,7 @@ mod tests {
     #[test]
     fn a_retry_restarts_the_pods_and_nothing_else_does() {
         let template = |env: &Environment| {
-            deployment(env, &web())
+            released(env, &web())
                 .spec
                 .expect("spec")
                 .template
@@ -1112,7 +1216,7 @@ mod tests {
     #[test]
     fn pod_template_does_mention_the_revision() {
         // Which is what rolls the pods when a new revision is activated.
-        let deployment = deployment(&env(), &web());
+        let deployment = released(&env(), &web());
         let labels = deployment
             .spec
             .expect("spec")
@@ -1130,7 +1234,7 @@ mod tests {
 
     #[test]
     fn pods_are_pinned_to_the_tenant_pool() {
-        let spec = deployment(&env(), &web())
+        let spec = released(&env(), &web())
             .spec
             .expect("spec")
             .template
@@ -1147,7 +1251,7 @@ mod tests {
 
     #[test]
     fn pods_get_no_kubernetes_api_token() {
-        let spec = deployment(&env(), &web())
+        let spec = released(&env(), &web())
             .spec
             .expect("spec")
             .template
@@ -1158,7 +1262,7 @@ mod tests {
 
     #[test]
     fn containers_drop_every_capability_and_cannot_escalate() {
-        let spec = deployment(&env(), &web())
+        let spec = released(&env(), &web())
             .spec
             .expect("spec")
             .template
@@ -1179,7 +1283,7 @@ mod tests {
 
     #[test]
     fn a_rolling_update_never_takes_the_last_pod_away_first() {
-        let strategy = deployment(&env(), &web())
+        let strategy = released(&env(), &web())
             .spec
             .expect("spec")
             .strategy
@@ -1196,7 +1300,7 @@ mod tests {
         let mut no_path = env();
         no_path.health_check_path = String::new();
 
-        let probe = deployment(&no_path, &web())
+        let probe = released(&no_path, &web())
             .spec
             .expect("spec")
             .template
@@ -1216,7 +1320,7 @@ mod tests {
 
     #[test]
     fn a_probe_path_is_asked_for_over_http() {
-        let probe = deployment(&env(), &web())
+        let probe = released(&env(), &web())
             .spec
             .expect("spec")
             .template
@@ -1236,9 +1340,9 @@ mod tests {
 
     #[test]
     fn only_the_web_process_is_probed() {
-        let web_deployment = deployment(&env(), &web());
+        let web_deployment = released(&env(), &web());
         let worker = env().processes[1].clone();
-        let worker_deployment = deployment(&env(), &worker);
+        let worker_deployment = released(&env(), &worker);
 
         let probe_of = |d: Deployment| {
             d.spec.expect("spec").template.spec.expect("pod").containers[0]
@@ -1254,7 +1358,7 @@ mod tests {
 
     #[test]
     fn a_command_is_only_set_when_one_was_given() {
-        let web_container = deployment(&env(), &web())
+        let web_container = released(&env(), &web())
             .spec
             .expect("spec")
             .template
@@ -1268,7 +1372,7 @@ mod tests {
         );
 
         let worker = env().processes[1].clone();
-        let worker_container = deployment(&env(), &worker)
+        let worker_container = released(&env(), &worker)
             .spec
             .expect("spec")
             .template
@@ -1281,7 +1385,7 @@ mod tests {
 
     #[test]
     fn the_port_is_injected_rather_than_assumed() {
-        let container = deployment(&env(), &web())
+        let container = released(&env(), &web())
             .spec
             .expect("spec")
             .template
@@ -1474,19 +1578,170 @@ mod tests {
     fn no_secret_is_created_when_there_are_no_variables() {
         let mut without = env();
         without.env_vars = None;
-        assert!(secret(&without).is_none());
+        assert!(secret(&without, "name").is_none());
 
         let mut empty = env();
         empty.env_vars = Some(BTreeMap::new());
         assert!(
-            secret(&empty).is_none(),
+            secret(&empty, "name").is_none(),
             "an empty secret was created and mounted"
+        );
+    }
+
+    /// `released`, as the cluster reports it once `replicas` of it are up.
+    fn settled(env: &Environment, replicas: i32) -> Deployment {
+        let mut live = released(env, &web());
+        live.metadata.generation = Some(4);
+        if let Some(spec) = &mut live.spec {
+            spec.replicas = Some(replicas);
+        }
+        live.status = Some(DeploymentStatus {
+            observed_generation: Some(4),
+            replicas: Some(replicas),
+            updated_replicas: Some(replicas),
+            available_replicas: Some(replicas),
+            ..DeploymentStatus::default()
+        });
+        live
+    }
+
+    fn pod_of(deployment: &Deployment) -> Pod {
+        Pod {
+            spec: deployment
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.template.spec.clone()),
+            ..Pod::default()
+        }
+    }
+
+    fn with_variables(id: u128, revision: u128) -> Environment {
+        let mut other = env();
+        other.variables_id = Some(Uuid::from_u128(id));
+        other.revision_id = Uuid::from_u128(revision);
+        other
+    }
+
+    fn reads(deployment: &Deployment) -> Vec<String> {
+        deployment
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.template.spec.as_ref())
+            .map(|pod| secrets_read(pod).map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_release_does_not_change_what_the_earlier_pods_read() {
+        let before = released(&with_variables(1, 1), &web());
+        let after = released(&with_variables(2, 2), &web());
+        assert_ne!(reads(&before), reads(&after));
+
+        // The same set is the same Secret, whichever revision has it.
+        let again = released(&with_variables(1, 3), &web());
+        assert_eq!(reads(&before), reads(&again));
+    }
+
+    #[test]
+    fn pods_already_on_the_shared_secret_are_not_restarted_by_it_going() {
+        let current = with_variables(1, 1);
+        let live = deployment(&current, &web(), Some(naming::SHARED_SECRET));
+
+        let kept = variables_secret(&current, Some(&live));
+        assert_eq!(kept.as_deref(), Some(naming::SHARED_SECRET));
+        assert_eq!(
+            deployment(&current, &web(), kept.as_deref()).spec,
+            live.spec,
+            "nothing about the pods may change"
+        );
+
+        // The next release leaves it, and so leaves it alone: the pods still reading
+        // it must not get the new revision's variables.
+        let next = variables_secret(&with_variables(2, 2), Some(&live));
+        assert_eq!(next, Some(naming::variables_secret(Uuid::from_u128(2))));
+    }
+
+    #[test]
+    fn a_revision_with_no_variables_asks_for_no_secret() {
+        let mut none = env();
+        none.variables_id = None;
+        none.env_vars = None;
+
+        // Every one of them removed, which is a set too.
+        let mut removed = env();
+        removed.env_vars = Some(BTreeMap::new());
+        let shared = deployment(&removed, &web(), Some(naming::SHARED_SECRET));
+
+        for (revision, live) in [(&none, None), (&removed, None), (&removed, Some(&shared))] {
+            let name = variables_secret(revision, live);
+            assert_eq!(name, None);
+            assert_eq!(
+                reads(&deployment(revision, &web(), name.as_deref())),
+                [naming::DATASTORE_SECRET]
+            );
+        }
+    }
+
+    #[test]
+    fn variables_are_kept_until_the_rollout_that_replaces_them_is_over() {
+        let old = released(&with_variables(1, 1), &web());
+        let new = with_variables(2, 2);
+        let secrets = [1, 2].map(|id| naming::variables_secret(Uuid::from_u128(id)));
+
+        // Even with no old pod to be seen: one may have just been lost, and the
+        // cluster about to replace it.
+        let mut unseen = settled(&new, 1);
+        unseen.metadata.generation = Some(5);
+        let mut unready = settled(&new, 1);
+        unready.status.as_mut().unwrap().available_replicas = Some(0);
+        let mut beside = settled(&new, 1);
+        beside.status.as_mut().unwrap().replicas = Some(2);
+        let mut unreported = settled(&new, 1);
+        unreported.status = None;
+        for live in [unseen, unready, beside, unreported] {
+            assert!(unused_variables_secrets(&secrets, &[live], &[]).is_empty());
+        }
+
+        // Nor while any other process is, or an old pod is still stopping.
+        let mut worker = settled(&new, 1);
+        worker.status = None;
+        assert!(unused_variables_secrets(&secrets, &[settled(&new, 1), worker], &[]).is_empty());
+        assert!(
+            unused_variables_secrets(&secrets, &[settled(&new, 1)], &[pod_of(&old)]).is_empty()
+        );
+
+        // Then only the replaced ones, whether the new version is up or asleep.
+        for replicas in [1, 0] {
+            let live = settled(&new, replicas);
+            let pods = [pod_of(&live)];
+            assert_eq!(
+                unused_variables_secrets(&secrets, &[live], &pods),
+                secrets[..1]
+            );
+        }
+    }
+
+    #[test]
+    fn only_variables_are_ever_removed() {
+        let live = settled(&with_variables(2, 2), 1);
+        let secrets = [
+            naming::SHARED_SECRET,
+            naming::DATASTORE_SECRET,
+            "env-vars-backup",
+            "env-vars2",
+            "tls-example",
+        ]
+        .map(str::to_owned);
+
+        assert_eq!(
+            unused_variables_secrets(&secrets, &[live], &[]),
+            [naming::SHARED_SECRET]
         );
     }
 
     #[test]
     fn the_secret_carries_the_variables() {
-        let secret = secret(&env()).expect("a secret");
+        let secret = secret(&env(), "name").expect("a secret");
         let data = secret.string_data.expect("string data");
 
         assert_eq!(data.len(), 2);
@@ -1546,7 +1801,7 @@ mod tests {
         assert_eq!(sleeping.replicas_for(&sleeping.processes[0]), None);
         assert!(sleeping.web_sleeps());
 
-        let built = deployment(&sleeping, &sleeping.processes[0].clone());
+        let built = released(&sleeping, &sleeping.processes[0].clone());
         assert_eq!(
             built.spec.as_ref().expect("spec").replicas,
             None,
@@ -1583,14 +1838,14 @@ mod tests {
         // And the namespace and its secrets are still described, because a
         // suspension must cost a customer nothing but their running pods.
         assert!(namespace(&suspended).metadata.name.is_some());
-        assert!(secret(&suspended).is_some());
+        assert!(secret(&suspended, "name").is_some());
     }
 
     #[test]
     fn a_datastore_becoming_ready_rolls_the_pods() {
         let process = &env().processes[0];
         let annotation = |env: &Environment| {
-            deployment(env, process)
+            released(env, process)
                 .spec
                 .and_then(|spec| spec.template.metadata)
                 .and_then(|meta| meta.annotations)
