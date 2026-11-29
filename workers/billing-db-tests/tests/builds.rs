@@ -6,7 +6,7 @@ mod support;
 
 use std::time::Duration;
 
-use ryokai_forge::store::{OpenBuild, Store, Work};
+use ryokai_forge::store::{LogPosition, MAX_TAKEOVERS, OpenBuild, Store, Work};
 use sea_orm_migration::sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use support::{DEPLOYMENT, ENVIRONMENT, PROJECT, WORKSPACE, World, id};
 use uuid::Uuid;
@@ -414,4 +414,186 @@ async fn a_cancelled_build_left_running_by_a_crash_is_found() {
         .await
         .unwrap();
     assert!(store.open_build_windows(REGION).await.unwrap().is_empty());
+}
+
+/// Stops a builder, and has `next` take what it was building.
+async fn stop(stopped: Store, next: &Store) {
+    drop(stopped);
+    for _ in 0..50 {
+        if next.take_abandoned(REGION).await.unwrap() == vec![id(DEPLOYMENT)] {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the stopped builder's deployment was never given up");
+}
+
+#[tokio::test]
+async fn a_build_that_had_not_started_is_queued_again_after_a_restart() {
+    let world = World::new().await;
+    let stopped = forge(&world).await;
+    let next = forge(&world).await;
+    claimed(&world, &stopped).await;
+    stop(stopped, &next).await;
+
+    assert!(next.requeue(id(DEPLOYMENT)).await.unwrap());
+    assert_eq!(
+        next.claim(REGION).await.unwrap().unwrap().deployment_id,
+        id(DEPLOYMENT)
+    );
+}
+
+#[tokio::test]
+async fn a_running_build_is_finished_by_the_next_builder() {
+    let world = World::new().await;
+    let stopped = forge(&world).await;
+    let next = forge(&world).await;
+    claimed(&world, &stopped).await;
+    detected(&stopped).await;
+    stopped.mark_build_started(id(DEPLOYMENT)).await.unwrap();
+    stop(stopped, &next).await;
+
+    let build = next.abandoned(id(DEPLOYMENT)).await.unwrap().unwrap();
+    assert_eq!(build.status, "building");
+    assert_eq!(build.commit, "a".repeat(40));
+    assert!(build.build_started);
+    assert_eq!(build.work.workspace_slug, "mine");
+    assert_eq!(build.work.project_slug, "web");
+
+    // It has run, so it must not be run again at the customer's cost.
+    assert!(!next.requeue(id(DEPLOYMENT)).await.unwrap());
+    assert!(next.take_over(id(DEPLOYMENT)).await.unwrap());
+
+    // Still this builder's, as if it had claimed it.
+    let other = forge(&world).await;
+    assert!(other.take_abandoned(REGION).await.unwrap().is_empty());
+
+    next.set_status(id(DEPLOYMENT), "publishing").await.unwrap();
+    assert!(built(&next, &build.work).await.is_some());
+    assert_eq!(
+        count(&world, "deployments", "status = 'releasing'").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_build_can_be_finished_after_its_repository_is_disconnected() {
+    let world = World::new().await;
+    let store = forge(&world).await;
+    claimed(&world, &store).await;
+    detected(&store).await;
+    world.run("DELETE FROM git_sources").await;
+
+    let build = store.abandoned(id(DEPLOYMENT)).await.unwrap().unwrap();
+    assert_eq!(build.work.project_slug, "web");
+    assert_eq!(build.work.repository_full_name, "");
+}
+
+#[tokio::test]
+async fn a_build_is_not_taken_over_without_end() {
+    let world = World::new().await;
+    let store = forge(&world).await;
+    queue(&world).await;
+
+    // Claiming fails every time, because no repository is connected.
+    for _ in 0..MAX_TAKEOVERS {
+        assert!(store.claim(REGION).await.is_err());
+        assert_eq!(store.take_abandoned(REGION).await.unwrap().len(), 1);
+        assert!(store.requeue(id(DEPLOYMENT)).await.unwrap());
+    }
+    assert!(store.claim(REGION).await.is_err());
+    assert_eq!(store.take_abandoned(REGION).await.unwrap().len(), 1);
+    assert!(!store.requeue(id(DEPLOYMENT)).await.unwrap());
+
+    // Nor by the other route, and then it can be failed.
+    world
+        .run("UPDATE deployments SET status = 'building'")
+        .await;
+    assert!(!store.take_over(id(DEPLOYMENT)).await.unwrap());
+    assert!(store.fail_abandoned(id(DEPLOYMENT)).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_interrupted_build_gives_way_to_one_already_queued() {
+    let world = World::new().await;
+    let store = forge(&world).await;
+    claimed(&world, &store).await;
+    assert_eq!(push(&world, &store, "main").await, 1);
+
+    assert!(store.requeue(id(DEPLOYMENT)).await.unwrap());
+    assert_eq!(
+        count(
+            &world,
+            "deployments",
+            &format!("id = '{DEPLOYMENT}' AND status = 'cancelled' AND finished_at IS NOT NULL")
+        )
+        .await,
+        1
+    );
+    assert_eq!(count(&world, "deployments", "status = 'queued'").await, 1);
+}
+
+#[tokio::test]
+async fn a_cancelled_build_is_not_taken_over() {
+    let world = World::new().await;
+    let store = forge(&world).await;
+    claimed(&world, &store).await;
+    world.run(CANCEL).await;
+
+    assert!(store.abandoned(id(DEPLOYMENT)).await.unwrap().is_none());
+    assert!(!store.requeue(id(DEPLOYMENT)).await.unwrap());
+    assert!(!store.take_over(id(DEPLOYMENT)).await.unwrap());
+    assert_eq!(
+        count(&world, "deployments", "status = 'cancelled'").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_builder_gives_up_what_it_cannot_take_over_yet() {
+    let world = World::new().await;
+    queue(&world).await;
+    world
+        .run("UPDATE deployments SET status = 'building', started_at = now()")
+        .await;
+    let busy = forge(&world).await;
+    let other = forge(&world).await;
+
+    assert_eq!(busy.take_abandoned(REGION).await.unwrap().len(), 1);
+    assert!(other.take_abandoned(REGION).await.unwrap().is_empty());
+    busy.release(id(DEPLOYMENT)).await.unwrap();
+    assert_eq!(other.take_abandoned(REGION).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_log_continues_where_the_last_builder_left_it() {
+    let world = World::new().await;
+    let store = forge(&world).await;
+    queue(&world).await;
+    assert_eq!(
+        store.log_position(id(DEPLOYMENT)).await.unwrap(),
+        LogPosition {
+            next_sequence: 0,
+            output_lines: 0
+        }
+    );
+
+    for (sequence, stream) in [
+        (0, "platform"),
+        (1, "stdout"),
+        (2, "stdout"),
+        (5, "platform"),
+    ] {
+        store
+            .append_log(id(WORKSPACE), id(DEPLOYMENT), sequence, stream, "A line")
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store.log_position(id(DEPLOYMENT)).await.unwrap(),
+        LogPosition {
+            next_sequence: 6,
+            output_lines: 2
+        }
+    );
 }
