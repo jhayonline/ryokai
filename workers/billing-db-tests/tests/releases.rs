@@ -1122,3 +1122,188 @@ async fn a_release_whose_data_cannot_be_made_never_goes_live() {
         );
     }
 }
+
+/// A new build that has passed its check, on a copy of the database, while revision 3,
+/// which is other code and has been live, serves.
+async fn passed_on_a_copy() -> (World, Store) {
+    let (world, store) = world().await;
+    own_image(&world, 3).await;
+    history(&world, 3, "push", "live", "1 day").await;
+    with_database(&world).await;
+    ready(&world).await;
+    (world, store)
+}
+
+async fn pass(world: &World, store: &mut Store) {
+    promote(store).await;
+    data(world, "ready_at", "now()").await;
+    check_pod(world, Some("d.id"), "ready", false).await;
+    check(store).await;
+}
+
+/// The pod trying revision 3 on what the release changed.
+async fn previous_pod(world: &World, phase: &str, detail: &str) {
+    world
+        .run(&format!(
+            "INSERT INTO replicas (workspace_id, environment_id, revision_id, pod_uid, namespace, pod_name, process_type, phase, detail, started_at, last_seen_at, checking_deployment_id)
+             SELECT '{WORKSPACE}', '{ENVIRONMENT}', '{}', gen_random_uuid()::text, 'ns', 'pod', 'web', '{phase}', {detail}, now(), now(), e.checking_deployment_id
+             FROM environments e",
+            revision(3)
+        ))
+        .await;
+}
+
+const TRYING: &str = "status = 'releasing' AND previous_revision_id IS NOT NULL";
+
+#[tokio::test]
+async fn what_is_live_must_work_on_what_the_release_changed() {
+    let (world, mut store) = passed_on_a_copy().await;
+    pass(&world, &mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (3, 4));
+    assert_eq!(deployments(&world, TRYING).await, 1);
+
+    // The pods serving it have not been tried on anything, and it gets its full time.
+    world
+        .run(&format!(
+            "INSERT INTO replicas (workspace_id, environment_id, revision_id, pod_uid, namespace, pod_name, process_type, phase, started_at, last_seen_at)
+             VALUES ('{WORKSPACE}', '{ENVIRONMENT}', '{}', 'serving', 'ns', 'pod', 'web', 'ready', now(), now())",
+            revision(3)
+        ))
+        .await;
+    time_out(&world).await;
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (3, 4));
+
+    previous_pod(&world, "ready", "NULL").await;
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (4, 0));
+}
+
+#[tokio::test]
+async fn a_release_that_breaks_what_is_live_is_stopped() {
+    let (world, mut store) = passed_on_a_copy().await;
+    pass(&world, &mut store).await;
+    // Something its serving pods once said has nothing to do with it.
+    world
+        .run(&format!(
+            "INSERT INTO replicas (workspace_id, environment_id, revision_id, pod_uid, namespace, pod_name, process_type, phase, detail, started_at, last_seen_at)
+             VALUES ('{WORKSPACE}', '{ENVIRONMENT}', '{}', 'serving', 'ns', 'pod', 'web', 'ready', 'unrelated', now(), now() + interval '1 hour')",
+            revision(3)
+        ))
+        .await;
+    previous_pod(&world, "unhealthy", "'no such column'").await;
+    world
+        .run(&format!(
+            "UPDATE deployments SET previous_tested_at = now() - interval '1 hour' WHERE {TRYING}"
+        ))
+        .await;
+    time_out(&world).await;
+    world
+        .run("UPDATE release_check_data SET ready_at = now() - interval '1 hour'")
+        .await;
+
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (3, 0));
+    assert_eq!(
+        deployments(
+            &world,
+            "status = 'failed' AND breaks_previous AND switched_at IS NULL
+             AND failure_reason LIKE '%revision 3 did not work%Release anyway%no such column'"
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn what_is_live_is_tried_only_when_that_would_mean_something() {
+    for (why, change) in [
+        (
+            "someone accepted it",
+            "UPDATE deployments SET released_anyway_by_user_id = gen_random_uuid() WHERE status = 'releasing'".to_owned(),
+        ),
+        (
+            "it never worked",
+            "UPDATE deployments SET status = 'cancelled' WHERE status = 'live'".to_owned(),
+        ),
+        (
+            "nothing was copied",
+            "DELETE FROM datastores".to_owned(),
+        ),
+        (
+            "only a cache, which starts empty",
+            "UPDATE datastores SET engine = 'valkey'".to_owned(),
+        ),
+        (
+            "it is going back to code that has been live, perhaps because this is broken",
+            format!(
+                "INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, revision_id, started_at, switched_at, finished_at)
+                 VALUES ('{WORKSPACE}', '{ENVIRONMENT}', 'push', 'live', 'main', '{}', now() - interval '2 days', now() - interval '2 days', now() - interval '2 days')",
+                revision(1)
+            ),
+        ),
+    ] {
+        let (world, mut store) = passed_on_a_copy().await;
+        world.run(&change).await;
+        pass(&world, &mut store).await;
+        assert_eq!(
+            (active(&world).await, deployments(&world, TRYING).await),
+            (4, 0),
+            "{why}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn what_is_live_is_tried_on_a_customers_own_test_database() {
+    let (world, mut store) = passed_on_a_copy().await;
+    world.run("DELETE FROM datastores").await;
+    world
+        .run(&format!(
+            "INSERT INTO release_check_variables (environment_id, workspace_id, encrypted_values)
+             VALUES ('{ENVIRONMENT}', '{WORKSPACE}', '')"
+        ))
+        .await;
+    pass(&world, &mut store).await;
+    assert_eq!(
+        (active(&world).await, deployments(&world, TRYING).await),
+        (3, 1)
+    );
+}
+
+#[tokio::test]
+async fn calling_it_a_rollback_does_not_get_a_stopped_build_released() {
+    let (world, mut store) = passed_on_a_copy().await;
+    promote(&mut store).await;
+    world
+        .run("UPDATE deployments SET trigger = 'rollback' WHERE status = 'releasing'")
+        .await;
+    data(&world, "ready_at", "now()").await;
+    check_pod(&world, Some("d.id"), "ready", false).await;
+    check(&mut store).await;
+    assert_eq!(
+        (active(&world).await, deployments(&world, TRYING).await),
+        (3, 1)
+    );
+}
+
+#[tokio::test]
+async fn replaced_variables_go_out_of_use_even_when_the_release_breaks_what_is_live() {
+    let (world, mut store) = passed_on_a_copy().await;
+    save_variables(&world, 1, "2 hours").await;
+    pass(&world, &mut store).await;
+    world
+        .run(&format!(
+            "UPDATE deployments SET previous_tested_at = now() - interval '1 hour' WHERE {TRYING}"
+        ))
+        .await;
+    time_out(&world).await;
+    world
+        .run("UPDATE release_check_data SET ready_at = now() - interval '1 hour'")
+        .await;
+    check(&mut store).await;
+
+    // Revision 3's code with the new variables, which is revision 5.
+    assert_eq!((active(&world).await, checking(&world).await), (3, 5));
+    assert_eq!(deployments(&world, "breaks_previous").await, 1);
+}
