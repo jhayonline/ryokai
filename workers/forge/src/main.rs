@@ -274,7 +274,7 @@ async fn build(
         workspace_id: work.workspace_id,
         clone_url,
         auth,
-        branch: work.branch.clone(),
+        commit: commit.clone(),
         root_directory: work.root_directory.clone(),
         image_ref: image_ref.clone(),
         cache_image_ref,
@@ -356,7 +356,9 @@ async fn build(
         .context("the image was built but the registry did not report a digest")?;
 
     let pinned = format!("{}/{image_repository}@{digest}", config.registry_push_host);
-    let artifact_id = store.record_artifact(work, &pinned, &digest).await?;
+    let artifact_id = store
+        .record_artifact(work, &pinned, &digest, &commit)
+        .await?;
 
     log.platform(store, &format!("Published {digest}")).await;
     tracing::info!(deployment = %work.deployment_id, artifact = %artifact_id, "built");

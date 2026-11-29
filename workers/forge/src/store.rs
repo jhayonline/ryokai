@@ -569,6 +569,7 @@ impl Store {
         work: &Work,
         image_ref: &str,
         digest: &str,
+        commit: &str,
     ) -> Result<Uuid> {
         let row = self
             .client
@@ -582,7 +583,7 @@ impl Store {
                     &work.project_id,
                     &image_ref,
                     &digest,
-                    &String::new(),
+                    &commit,
                 ],
             )
             .await

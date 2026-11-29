@@ -68,7 +68,11 @@ pub struct BuildRequest {
     /// repository, given to git as a header so it is never written into the
     /// checkout that the build reads.
     pub auth: Option<GitAuth>,
-    pub branch: String,
+
+    /// The full hash of the commit detection read. A commit rather than a branch: the
+    /// branch can move before this Job clones, and the build would then run settings
+    /// chosen for one commit against the source of another.
+    pub commit: String,
 
     /// Subdirectory to build, or empty for the repository root.
     pub root_directory: String,
@@ -210,7 +214,9 @@ pub fn build_job(request: &BuildRequest) -> Job {
     }
 }
 
-/// Shallow-clones the repository into the shared volume.
+/// Shallow-clones the commit that was inspected into the shared volume.
+///
+/// `--revision` needs git 2.49 or newer, which the image's tag pins.
 ///
 /// Separate from the build so a clone failure is distinguishable from a build failure:
 /// "we could not reach your repository" and "your code did not compile" are different
@@ -232,9 +238,7 @@ fn fetch_container(request: &BuildRequest) -> Container {
                     "clone".to_owned(),
                     "--depth".to_owned(),
                     "1".to_owned(),
-                    "--single-branch".to_owned(),
-                    "--branch".to_owned(),
-                    request.branch.clone(),
+                    format!("--revision={}", request.commit),
                     request.clone_url.clone(),
                     "/workspace".to_owned(),
                 ])
@@ -640,7 +644,7 @@ mod tests {
             workspace_id: Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
             clone_url: "https://github.com/ama/checkout.git".to_owned(),
             auth: Some(GitAuth::installation_token("ghs_secret")),
-            branch: "main".to_owned(),
+            commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
             root_directory: String::new(),
             image_ref: "registry:5000/ama/checkout:abc123".to_owned(),
             cache_image_ref: "registry:5000/ama/checkout:cache-9f8e".to_owned(),
@@ -824,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn cloning_is_shallow_and_single_branch() {
+    fn cloning_is_shallow_and_pinned_to_the_inspected_commit() {
         let spec = pod(&request());
         let args = spec.init_containers.as_ref().unwrap()[0]
             .args
@@ -834,7 +838,9 @@ mod tests {
         // A build needs one commit. Fetching the history of a large repository is
         // minutes of someone else's time and bandwidth.
         assert!(args.contains(&"--depth".to_owned()));
-        assert!(args.contains(&"--single-branch".to_owned()));
+        // Never by branch, which may have moved since detection read it.
+        assert!(args.contains(&format!("--revision={}", request().commit)));
+        assert!(!args.iter().any(|arg| arg.starts_with("--branch")));
     }
 
     #[test]
