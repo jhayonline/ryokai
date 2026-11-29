@@ -167,7 +167,11 @@ async fn a_rollback_moves_the_pointer_without_a_build() {
         .await
         .unwrap()
         .expect("an earlier revision may be put back");
-    assert_eq!(released.superseded, 2);
+    assert_eq!(released.superseded, 3);
+    // Built but not released: left alone, it would be released over the rollback.
+    for cancelled in [QUEUED, BUILDING, RELEASING] {
+        assert_eq!(status_of(&app, cancelled).await, "cancelled");
+    }
 
     let row = text(
         &app,
@@ -187,6 +191,27 @@ async fn a_rollback_moves_the_pointer_without_a_build() {
         text(&app, "SELECT after->>'version' FROM audit_log_entries WHERE action = 'environment.rolled_back'").await,
         "1"
     );
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_rollback_leaves_a_deployment_that_was_already_released() {
+    let app = boot().await;
+    app.owner()
+        .execute_unprepared(&format!(
+            "UPDATE deployments SET revision_id = '{REV_2}' WHERE id = '{RELEASING}'"
+        ))
+        .await
+        .unwrap();
+
+    let released = deployments::roll_back(app.app_db(), MINE, OWNER, WEB_ENV, REV_1, None)
+        .await
+        .unwrap()
+        .expect("an earlier revision may be put back");
+
+    // The release step sees that the environment has moved on, and closes it.
+    assert_eq!(released.superseded, 2);
+    assert_eq!(status_of(&app, RELEASING).await, "releasing");
 }
 
 #[tokio::test]

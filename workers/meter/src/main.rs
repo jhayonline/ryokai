@@ -11,13 +11,12 @@
 //! reconciling stops the accrual rather than billing minutes nobody confirmed.
 
 mod metrics;
-mod store;
 
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
+use ryokai_meter::store::{Store, last_closed_minute, window_start};
 use ryokai_shared::domain::BillableResource;
 use std::time::Duration as StdDuration;
-use store::{Store, last_closed_minute, window_start};
 use tokio::signal::unix::{SignalKind, signal};
 
 /// How far before the watermark each pass starts reading.

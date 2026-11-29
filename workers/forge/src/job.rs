@@ -9,6 +9,7 @@
 //! rather than inferred from a cluster that happens to be configured correctly today.
 
 use crate::github::GitAuth;
+use chrono::{DateTime, Utc};
 use k8s_openapi::api::batch::v1::{Job, JobSpec};
 use k8s_openapi::api::core::v1::{
     Capabilities, Container, EmptyDirVolumeSource, EnvVar, PodSecurityContext, PodSpec,
@@ -48,7 +49,7 @@ pub struct BuilderUser {
 ///
 /// A hard ceiling rather than a nudge: a build that hangs holds a slot in a quota that
 /// other customers' builds are queuing behind.
-pub const DEADLINE_SECONDS: i64 = 1800;
+pub const DEADLINE_SECONDS: i64 = ryokai_shared::BUILD_DEADLINE_SECONDS;
 
 /// How long a finished Job sticks around.
 ///
@@ -68,7 +69,11 @@ pub struct BuildRequest {
     /// repository, given to git as a header so it is never written into the
     /// checkout that the build reads.
     pub auth: Option<GitAuth>,
-    pub branch: String,
+
+    /// The full hash of the commit detection read. A commit rather than a branch: the
+    /// branch can move before this Job clones, and the build would then run settings
+    /// chosen for one commit against the source of another.
+    pub commit: String,
 
     /// Subdirectory to build, or empty for the repository root.
     pub root_directory: String,
@@ -109,6 +114,57 @@ pub fn job_name(deployment_id: Uuid) -> String {
     // The full uuid: a Job name may be 63 characters and "build-" plus 36 fits, so
     // there is no reason to truncate and risk two builds colliding.
     format!("build-{deployment_id}")
+}
+
+fn revision_argument(commit: &str) -> String {
+    format!("--revision={commit}")
+}
+
+fn init_container<'a>(job: &'a Job, name: &str) -> Option<&'a Container> {
+    job.spec
+        .as_ref()?
+        .template
+        .spec
+        .as_ref()?
+        .init_containers
+        .as_ref()?
+        .iter()
+        .find(|container| container.name == name)
+}
+
+/// Whether a Job builds exactly this commit, read from what it was told to clone.
+#[must_use]
+pub fn builds_commit(job: &Job, commit: &str) -> bool {
+    let wanted = revision_argument(commit);
+    !commit.is_empty()
+        && init_container(job, "fetch")
+            .and_then(|fetch| fetch.args.as_ref())
+            .is_some_and(|args| args.contains(&wanted))
+}
+
+/// Whether a Job has the step that prepares a static site.
+#[must_use]
+pub fn prepares_site(job: &Job) -> bool {
+    init_container(job, "prepare").is_some()
+}
+
+/// When a Job ended, or `None` while it has not.
+///
+/// From the Job's terminal condition rather than its pod counts: the condition is the
+/// cluster's own statement that nothing is running, and carries the time it happened.
+#[must_use]
+pub fn ended_at(job: &Job) -> Option<DateTime<Utc>> {
+    let status = job.status.as_ref()?;
+    let terminal = status.conditions.iter().flatten().find(|condition| {
+        matches!(condition.type_.as_str(), "Complete" | "Failed") && condition.status == "True"
+    })?;
+
+    // Only a Job that succeeded has a completion time.
+    status
+        .completion_time
+        .as_ref()
+        .or(terminal.last_transition_time.as_ref())
+        .map(|time| time.0)
 }
 
 #[must_use]
@@ -210,7 +266,9 @@ pub fn build_job(request: &BuildRequest) -> Job {
     }
 }
 
-/// Shallow-clones the repository into the shared volume.
+/// Shallow-clones the commit that was inspected into the shared volume.
+///
+/// `--revision` needs git 2.49 or newer, which the image's tag pins.
 ///
 /// Separate from the build so a clone failure is distinguishable from a build failure:
 /// "we could not reach your repository" and "your code did not compile" are different
@@ -232,9 +290,7 @@ fn fetch_container(request: &BuildRequest) -> Container {
                     "clone".to_owned(),
                     "--depth".to_owned(),
                     "1".to_owned(),
-                    "--single-branch".to_owned(),
-                    "--branch".to_owned(),
-                    request.branch.clone(),
+                    revision_argument(&request.commit),
                     request.clone_url.clone(),
                     "/workspace".to_owned(),
                 ])
@@ -640,7 +696,7 @@ mod tests {
             workspace_id: Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
             clone_url: "https://github.com/ama/checkout.git".to_owned(),
             auth: Some(GitAuth::installation_token("ghs_secret")),
-            branch: "main".to_owned(),
+            commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
             root_directory: String::new(),
             image_ref: "registry:5000/ama/checkout:abc123".to_owned(),
             cache_image_ref: "registry:5000/ama/checkout:cache-9f8e".to_owned(),
@@ -824,7 +880,71 @@ mod tests {
     }
 
     #[test]
-    fn cloning_is_shallow_and_single_branch() {
+    fn a_job_is_matched_by_the_commit_it_clones() {
+        let job = build_job(&request());
+        assert!(builds_commit(&job, &request().commit));
+        assert!(!builds_commit(&job, &"f".repeat(40)));
+        assert!(!builds_commit(&job, ""));
+        assert!(!builds_commit(&Job::default(), &request().commit));
+    }
+
+    #[test]
+    fn a_job_says_whether_it_prepares_a_site() {
+        assert!(!prepares_site(&build_job(&request())));
+        assert!(prepares_site(&build_job(&bun_request())));
+    }
+
+    fn job_with(status: serde_json::Value) -> Job {
+        serde_json::from_value(serde_json::json!({ "metadata": {}, "status": status })).unwrap()
+    }
+
+    #[test]
+    fn a_running_job_has_not_ended() {
+        assert_eq!(ended_at(&Job::default()), None);
+        assert_eq!(
+            ended_at(&job_with(serde_json::json!({ "active": 1 }))),
+            None
+        );
+        // Failing, with its pod still being stopped.
+        assert_eq!(
+            ended_at(&job_with(serde_json::json!({
+                "conditions": [{
+                    "type": "FailureTarget", "status": "True",
+                    "lastTransitionTime": "2026-11-29T10:00:00Z"
+                }]
+            }))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_finished_job_says_when_it_ended() {
+        let succeeded = job_with(serde_json::json!({
+            "completionTime": "2026-11-29T10:05:00Z",
+            "conditions": [{
+                "type": "Complete", "status": "True",
+                "lastTransitionTime": "2026-11-29T10:05:01Z"
+            }]
+        }));
+        assert_eq!(
+            ended_at(&succeeded).unwrap().to_rfc3339(),
+            "2026-11-29T10:05:00+00:00"
+        );
+
+        let failed = job_with(serde_json::json!({
+            "conditions": [{
+                "type": "Failed", "status": "True", "reason": "DeadlineExceeded",
+                "lastTransitionTime": "2026-11-29T10:30:00Z"
+            }]
+        }));
+        assert_eq!(
+            ended_at(&failed).unwrap().to_rfc3339(),
+            "2026-11-29T10:30:00+00:00"
+        );
+    }
+
+    #[test]
+    fn cloning_is_shallow_and_pinned_to_the_inspected_commit() {
         let spec = pod(&request());
         let args = spec.init_containers.as_ref().unwrap()[0]
             .args
@@ -834,7 +954,9 @@ mod tests {
         // A build needs one commit. Fetching the history of a large repository is
         // minutes of someone else's time and bandwidth.
         assert!(args.contains(&"--depth".to_owned()));
-        assert!(args.contains(&"--single-branch".to_owned()));
+        // Never by branch, which may have moved since detection read it.
+        assert!(args.contains(&format!("--revision={}", request().commit)));
+        assert!(!args.iter().any(|arg| arg.starts_with("--branch")));
     }
 
     #[test]

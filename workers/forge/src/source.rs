@@ -5,7 +5,8 @@
 //! repository is executed — not a script, not a hook, not a Makefile — because this
 //! runs in the worker rather than in the build sandbox.
 //!
-//! The build Job clones again rather than sharing this checkout. That is one extra
+//! The build Job clones again, pinned to the commit read here, rather than sharing
+//! this checkout. That is one extra
 //! shallow clone, accepted deliberately: sharing it would mean the worker handing a
 //! writable volume to the sandbox, and the sandbox is the one thing that executes
 //! customer code.

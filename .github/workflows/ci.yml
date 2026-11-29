@@ -96,6 +96,11 @@ jobs:
       DATABASE_URL_OWNER: postgresql://ryokai:ryokai@127.0.0.1:5432/ryokai
       DATABASE_URL: postgresql://ryokai:ryokai@127.0.0.1:5432/ryokai
       REDIS_URL: redis://127.0.0.1:6379
+      # Each of the 40-odd test files links the whole app. Without debug information and
+      # symbols each is about half the size, which matters on a runner's small disk.
+      # Panics still name their file and line; backtraces lose their function names.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: symbols
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -103,8 +108,17 @@ jobs:
           toolchain: 1.94.0
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - name: install cargo-leptos
-        run: cargo install cargo-leptos --version 0.3.11 --locked
+      # The published binary rather than `cargo install`: building 0.3.11 needs a newer
+      # Rust than this project uses. The checksum is the release's own.
+      - name: install pinned cargo-leptos
+        run: |
+          archive=cargo-leptos-x86_64-unknown-linux-gnu
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive.tar.gz" \
+            "https://github.com/leptos-rs/cargo-leptos/releases/download/v0.3.11/$archive.tar.gz"
+          echo "1c9cf0e1e3ffae6c8b58d29281d949dab560cea613b80d361f323f93071df7c8  $RUNNER_TEMP/$archive.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$archive.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 "$archive/cargo-leptos"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/cargo-leptos" --version
       - name: install pinned Tailwind standalone CLI
         run: |
           curl -fsSL -o "$RUNNER_TEMP/tailwindcss" \
@@ -113,7 +127,13 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: apply SeaORM migrations
         run: cargo run -p ryokai-migration -- up
+      # A full disk shows up only as the linker crashing with a bus error.
+      - name: free disk space before the tests
+        run: df -h /
       - run: cargo test -p ryokai-web-ui
+      - name: free disk space after the tests
+        if: always()
+        run: df -h /
       - run: cargo check -p ryokai-web-ui --no-default-features --features hydrate --target wasm32-unknown-unknown
       - run: cargo leptos build -p ryokai-web-ui
 
@@ -129,3 +149,22 @@ jobs:
         with:
           workspaces: workers
       - run: cargo test --manifest-path workers/Cargo.toml --all
+
+  # Crates of their own, outside the workers workspace (their Cargo.toml says why), so
+  # the job above does not run them. Each test starts its own Postgres container.
+  worker-database:
+    name: worker database (${{ matrix.crate }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [billing-db-tests, lens/db-tests]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.94.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: workers/${{ matrix.crate }}
+      - run: cargo test --locked --manifest-path workers/${{ matrix.crate }}/Cargo.toml -- --test-threads=2

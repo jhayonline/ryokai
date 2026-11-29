@@ -189,6 +189,12 @@ Static sites deserve the explicit row: they need no pod at all, so they cost not
 
 **4. Build.** A Kubernetes Job in an isolated build namespace, using Cloud Native Buildpacks for detected frameworks and BuildKit for Dockerfiles. The Job gets no cluster API access, a CPU and memory ceiling, a hard timeout, and a layer cache keyed on the lockfile hash. Output is pushed to the internal registry and pinned by digest.
 
+A builder holds a Postgres session lock on the deployment it is building, and Postgres releases it if the builder stops. A build runs in its own Job, so restarting or updating `forge` does not interrupt it: the next builder follows the same Job and publishes its image, provided the Job is building the commit the deployment records. If nothing had run yet, the deployment is queued again. If the build had started and its Job is gone, the deployment fails. Each deployment can be taken over three times, because a build may be what stops the builder. The next builder reads the Job's output from the beginning, through the redactor, and skips the lines already stored; starting partway could store the rest of a private key. This needs `forge` to connect to Postgres directly, not through a transaction-level pooler. A new deploy or a rollback cancels a build in progress, and a cancellation is final: the builder stops the Job, and can change a deployment's status only while it is still `detecting`, `building` or `publishing`. A new deploy leaves one already `releasing` to finish, then replaces it. A rollback also cancels one that is `releasing` but has no revision yet.
+
+The release step must never undo a rollback. Before releasing a deployment it locks the environment, then checks that the deployment is still waiting; the web tier takes its locks in the same order. A deploy that does not start goes back to the latest revision that went live or that the customer chose in a rollback, and only if the environment still points at the failed one. A rollback that does not start is marked failed but stays where the customer put it; Kubernetes keeps the old pods serving until the new ones are ready. A rollback's time to start is counted from the rollback, not from when its revision was made.
+
+Each environment builds one deployment at a time, and a push that arrives meanwhile is queued behind it; only a deployment still queued can stand in for a new push, because it has not read the branch yet.
+
 Build logs are redacted line by line by `forge` as it reads them and written to Postgres with a sequence number; `relay` serves them from there, by cursor, so a developer who opens the page mid-build gets the backlog and then the live tail from the same endpoint. Redaction happens before the insert, so the stored line never contained the credential — a stronger claim than deleting it afterwards.
 
 *As built, this differs from the original plan of streaming through `relay` directly. A build's output has to be durable anyway — someone will read it an hour later — so writing it once to the durable store and serving every reader from there means one copy and one redaction point, rather than a live path and an archive path that can disagree.*
@@ -293,7 +299,7 @@ What is charged, and what is not, is decided from observed state rather than int
 - a minute is charged when a replica **overlapped any part of it**, since rounding the other way would make a pod that lived entirely inside one minute free;
 - a running replica's window ends at `last_seen_at`, not now, so a controller that has stopped reconciling stops the accrual rather than billing minutes nobody confirmed;
 - `pending` is not charged — scheduled, but no container, so no compute — while a crash-looping pod is, because it is holding the capacity it was given;
-- build minutes come from the build Job's own window, not the deployment's, because the deployment's spans the release step waiting on a readiness probe.
+- build minutes come from the build Job's own window, not the deployment's, because the deployment's spans the release step waiting on a readiness probe. They stop at the Job's deadline even when its end was never recorded, and `forge` fills in a missing end from the Job itself.
 
 | Resource | Charged | While asleep |
 | --- | --- | --- |
@@ -315,7 +321,7 @@ LedgerEntry kinds: `topup` (with provider reference), `usage_debit` (referencing
 
 The invariant: **balance equals the sum of the ledger.** A scheduled reconciliation recomputes it and alerts on drift rather than trusting the cached total. A wallet whose balance has silently diverged from its history cannot be explained to a customer, and is the one class of bug that destroys trust in a prepaid product permanently.
 
-`treasury` rolls accrued ticks into debits on a short cycle. The dashboard's live figure is **balance − accrued-not-yet-debited**, which is both honest and cheap to compute.
+`treasury` rolls accrued ticks into debits on a short cycle. Each tick records when it was settled, so one written after later minutes were settled is still charged, once. The dashboard's live figure is **balance − accrued-not-yet-debited**, which is both honest and cheap to compute.
 
 Usage accrues in micropesewas and the ledger is in whole pesewas, so every settlement leaves a remainder. It is **carried on the wallet, not rounded**: a nano minute costs 0.069 pesewas, and rounding each settlement would move money on every pass in the same direction every time. Carrying means settling every minute and settling ten hours at once reach the same total. The carry and the settlement cursor are only ever read under the wallet's row lock — a stale carry is a wrong bill.
 

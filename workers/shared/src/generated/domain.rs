@@ -1527,6 +1527,8 @@ pub struct Deployment {
     pub build_started_at: Option<DateTime<Utc>>,
     /// When the build Job stopped, successfully or not. Build minutes are metered on this window rather than on started_at to finished_at, so a customer is not charged build rates for the release step waiting.
     pub build_finished_at: Option<DateTime<Utc>>,
+    /// How many times a builder has picked this up after another stopped partway.
+    pub takeovers: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1616,6 +1618,8 @@ pub struct UsageTick {
     pub shape: Option<String>,
     /// When the meter wrote it, which is after the minute it describes.
     pub created_at: DateTime<Utc>,
+    /// When the treasury settled it; null until then. The only column that ever changes.
+    pub settled_at: Option<DateTime<Utc>>,
 }
 
 impl UsageTick {

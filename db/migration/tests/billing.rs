@@ -116,3 +116,48 @@ async fn billing_and_sleep_history_preserves_money_and_usage_guards() {
         "{duplicate_replica_minute}"
     );
 }
+
+#[tokio::test]
+async fn ticks_already_behind_the_cursor_are_not_charged_again() {
+    let container = postgres().await;
+    let database = connect_owner(&container).await;
+    apply_through(&database, 43).await;
+
+    for statement in [
+        "INSERT INTO workspaces (id, name, slug) VALUES ('10000000-0000-0000-0000-000000000001', 'Settled', 'settled'), ('10000000-0000-0000-0000-000000000002', 'New', 'new')",
+        "INSERT INTO wallets (workspace_id, usage_settled_through) VALUES ('10000000-0000-0000-0000-000000000001', '2026-11-19 10:01:00+00'), ('10000000-0000-0000-0000-000000000002', NULL)",
+        "INSERT INTO usage_ticks (workspace_id, subject_kind, subject_id, resource, minute_start, quantity, unit, rate_micropesewas, amount_micropesewas)
+         SELECT w.id, 'replica', w.id, 'process_compute', m, 1, 'minute', 1, 1
+         FROM workspaces w, generate_series('2026-11-19 10:00:00+00'::timestamptz, '2026-11-19 10:02:00+00', interval '1 minute') AS m",
+    ] {
+        execute(&database, statement)
+            .await
+            .expect("fixture should insert");
+    }
+
+    apply_through(&database, 1).await;
+
+    // Through the cursor, and only there; a wallet never settled has all of it to come.
+    assert_eq!(
+        count(&database, "SELECT count(*)::bigint AS count FROM usage_ticks WHERE settled_at IS NOT NULL AND workspace_id = '10000000-0000-0000-0000-000000000001' AND minute_start <= '2026-11-19 10:01:00+00'").await,
+        2
+    );
+    assert_eq!(
+        count(
+            &database,
+            "SELECT count(*)::bigint AS count FROM usage_ticks WHERE settled_at IS NULL"
+        )
+        .await,
+        4
+    );
+
+    // The treasury may mark a tick settled, and change nothing else about it.
+    assert_eq!(
+        count(&database, "SELECT count(*)::bigint AS count FROM information_schema.column_privileges WHERE table_schema = 'public' AND table_name = 'usage_ticks' AND privilege_type = 'UPDATE' AND grantee = 'ryokai_treasury' AND column_name = 'settled_at'").await,
+        1
+    );
+    assert_eq!(
+        count(&database, "SELECT count(*)::bigint AS count FROM information_schema.column_privileges WHERE table_schema = 'public' AND table_name = 'usage_ticks' AND privilege_type = 'UPDATE' AND grantee IN ('ryokai_treasury', 'ryokai_app', 'ryokai_meter')").await,
+        1
+    );
+}

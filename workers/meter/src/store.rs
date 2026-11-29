@@ -9,6 +9,7 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration, DurationRound as _, Utc};
+use ryokai_shared::BUILD_DEADLINE_SECONDS;
 use ryokai_shared::domain::{BillableResource, RATES};
 use tokio_postgres::{Client, NoTls};
 
@@ -42,6 +43,7 @@ fn build_rate() -> Option<i64> {
         .map(|rate| rate.micropesewas)
 }
 
+#[derive(Debug)]
 pub struct Store {
     client: Client,
     compute_rates: String,
@@ -291,6 +293,11 @@ impl Store {
     /// A build still running is accrued up to the last closed minute, which is how the
     /// dashboard shows a build costing money while it runs. A failed build is accrued
     /// too: it consumed the same capacity as one that worked.
+    ///
+    /// Never past the Job's deadline. A missing finish time can also mean the builder
+    /// could not record one, and the cluster stops every build at the deadline, so
+    /// there is nothing after it to charge for. Ticks cannot be taken back, so the
+    /// limit has to be here rather than in whatever repairs the finish time later.
     pub async fn accrue_builds(&self, from: DateTime<Utc>, through: DateTime<Utc>) -> Result<u64> {
         self.client
             .execute(
@@ -309,19 +316,22 @@ impl Store {
                         $3::bigint,
                         $3::bigint
                  FROM deployments d
+                 CROSS JOIN LATERAL (
+                     SELECT least(
+                         coalesce(d.build_finished_at, now()),
+                         d.build_started_at + $4::bigint * interval '1 second'
+                     ) AS ended_at
+                 ) AS build
                  CROSS JOIN LATERAL generate_series(
                      greatest(date_trunc('minute', d.build_started_at), $1::timestamptz),
-                     least(
-                         date_trunc('minute', coalesce(d.build_finished_at, now())),
-                         $2::timestamptz
-                     ),
+                     least(date_trunc('minute', build.ended_at), $2::timestamptz),
                      interval '1 minute'
                  ) AS m(minute)
                  WHERE d.build_started_at IS NOT NULL
-                   AND coalesce(d.build_finished_at, now()) >= $1::timestamptz
+                   AND build.ended_at >= $1::timestamptz
                    AND d.build_started_at <= $2::timestamptz + interval '1 minute'
                  ON CONFLICT DO NOTHING",
-                &[&from, &through, &self.build_rate],
+                &[&from, &through, &self.build_rate, &BUILD_DEADLINE_SECONDS],
             )
             .await
             .context("accruing build minutes")

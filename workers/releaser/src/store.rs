@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
+#[derive(Debug)]
 pub struct Store {
     client: Client,
 }
@@ -27,6 +28,8 @@ pub struct Awaiting {
     pub environment_id: Uuid,
     pub revision_id: Uuid,
     pub revision_version: i32,
+    /// Whether the customer chose this revision, rather than a build producing it.
+    pub is_rollback: bool,
     pub promoted_at: DateTime<Utc>,
     pub environment_status: String,
     pub active_revision_id: Option<Uuid>,
@@ -91,12 +94,43 @@ impl Store {
     /// One transaction: an environment pointed at a revision that does not exist, or a
     /// revision nothing points at, are both states somebody would have to be talked
     /// through repairing.
-    pub async fn promote(&mut self, work: &Promotable) -> Result<(Uuid, i32)> {
+    ///
+    /// Returns nothing if the deployment is no longer waiting to be released: a
+    /// rollback cancels it. The environment is locked first, then the deployment, as
+    /// the web tier does. So either the rollback is seen here, or it waits for this
+    /// release and then replaces it, and the two cannot deadlock.
+    pub async fn promote(&mut self, work: &Promotable) -> Result<Option<(Uuid, i32)>> {
         let transaction = self
             .client
             .transaction()
             .await
             .context("opening the release transaction")?;
+
+        let environment = transaction
+            .query_opt(
+                "SELECT 1 FROM environments
+                 WHERE id = $1 AND deleted_at IS NULL
+                 FOR UPDATE",
+                &[&work.environment_id],
+            )
+            .await
+            .context("locking the environment")?;
+
+        // A statement of its own, after the lock, so it sees what was committed while
+        // this waited.
+        let deployment = transaction
+            .query_opt(
+                "SELECT 1 FROM deployments
+                 WHERE id = $1 AND status = 'releasing' AND revision_id IS NULL
+                 FOR UPDATE",
+                &[&work.deployment_id],
+            )
+            .await
+            .context("checking the deployment is still to be released")?;
+
+        if environment.is_none() || deployment.is_none() {
+            return Ok(None);
+        }
 
         // Per environment, so a developer can say "revision 7" and mean something.
         let version: i32 = transaction
@@ -167,16 +201,23 @@ impl Store {
             .await
             .context("committing the release")?;
 
-        Ok((revision_id, version))
+        Ok(Some((revision_id, version)))
     }
 
     /// Deployments that have been promoted and are waiting to serve.
+    ///
+    /// Timed from whichever came last, the revision or the deployment. A build's
+    /// revision is made once it is ready to start. A rollback's was made long before,
+    /// and timed from that it would be out of time before it began, and be taken back
+    /// to a revision older still.
     pub async fn awaiting(&self, region: &str) -> Result<Vec<Awaiting>> {
         let rows = self
             .client
             .query(
                 "SELECT d.id, d.workspace_id, d.environment_id, d.revision_id,
-                        r.version, r.created_at AS promoted_at,
+                        r.version,
+                        d.trigger = 'rollback' AS is_rollback,
+                        greatest(r.created_at, d.started_at) AS promoted_at,
                         e.status::text AS environment_status,
                         e.active_revision_id
                  FROM deployments d
@@ -186,7 +227,7 @@ impl Store {
                    AND d.revision_id IS NOT NULL
                    AND e.region = $1
                    AND e.deleted_at IS NULL
-                 ORDER BY r.created_at
+                 ORDER BY promoted_at
                  LIMIT 20",
                 &[&region],
             )
@@ -201,6 +242,7 @@ impl Store {
                 environment_id: row.get("environment_id"),
                 revision_id: row.get("revision_id"),
                 revision_version: row.get("version"),
+                is_rollback: row.get("is_rollback"),
                 promoted_at: row.get("promoted_at"),
                 environment_status: row.get("environment_status"),
                 active_revision_id: row.get("active_revision_id"),
@@ -222,25 +264,31 @@ impl Store {
         Ok(())
     }
 
-    /// The revision that was serving before this one, if there was one.
-    pub async fn previous_revision(
-        &self,
-        environment_id: Uuid,
-        before_version: i32,
-    ) -> Result<Option<Uuid>> {
+    /// The revision to return to when this one does not start, and its number.
+    ///
+    /// The latest, by when each took its place, that either went live or was chosen by
+    /// the customer in a rollback. Not the next number down, which may never have
+    /// served, or may be the one the customer rolled back to get away from. A rollback
+    /// counts even if it has not started, for the same reason: what came before it is
+    /// what the customer left.
+    pub async fn previous_revision(&self, work: &Awaiting) -> Result<Option<(Uuid, i32)>> {
         let row = self
             .client
             .query_opt(
-                "SELECT id FROM revisions
-                 WHERE environment_id = $1 AND version < $2
-                 ORDER BY version DESC
+                "SELECT r.id, r.version
+                 FROM deployments d
+                 JOIN revisions r ON r.id = d.revision_id
+                 WHERE d.environment_id = $1
+                   AND d.revision_id <> $2
+                   AND (d.status = 'live' OR d.trigger = 'rollback')
+                 ORDER BY greatest(r.created_at, d.started_at) DESC
                  LIMIT 1",
-                &[&environment_id, &before_version],
+                &[&work.environment_id, &work.revision_id],
             )
             .await
-            .context("finding the previous revision")?;
+            .context("finding the revision to return to")?;
 
-        Ok(row.map(|row| row.get("id")))
+        Ok(row.map(|row| (row.get("id"), row.get("version"))))
     }
 
     /// What Kubernetes said about the pods of a revision that would not serve.
@@ -263,13 +311,35 @@ impl Store {
         Ok(row.and_then(|row| row.get("detail")))
     }
 
-    /// Takes the environment back to its previous revision and fails the deployment.
+    /// Fails a deployment and leaves the environment alone, because where it points is
+    /// somebody's decision: whatever replaced this deployment, or, for a rollback that
+    /// did not start, the customer who chose it.
+    pub async fn fail_in_place(&self, deployment_id: Uuid, reason: &str) -> Result<()> {
+        let reason = truncate(reason, 400);
+        self.client
+            .execute(
+                "UPDATE deployments
+                 SET status = 'failed', failure_reason = $2,
+                     finished_at = coalesce(finished_at, now()), updated_at = now()
+                 WHERE id = $1 AND status = 'releasing'",
+                &[&deployment_id, &reason],
+            )
+            .await
+            .context("failing a deployment in place")?;
+        Ok(())
+    }
+
+    /// Takes the environment back to `previous` and fails the deployment.
+    ///
+    /// Only if the environment still points at this deployment's revision, checked by
+    /// the statement that moves it: `work` was read earlier, and a customer may have
+    /// moved it since. Returns false, having changed nothing, if it does not.
     pub async fn roll_back(
         &mut self,
         work: &Awaiting,
         previous: Option<Uuid>,
         reason: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let transaction = self
             .client
             .transaction()
@@ -279,7 +349,7 @@ impl Store {
         // Null when there is nothing to go back to — a first deploy that never
         // served. The controller stops the workload rather than leaving it to
         // crash-loop, and nothing is deleted.
-        transaction
+        let moved = transaction
             .execute(
                 // The CASE is cast explicitly: its branches are text literals, and
                 // assigning text to an enum column is an error rather than an
@@ -289,11 +359,15 @@ impl Store {
                      status = (CASE WHEN $2::uuid IS NULL THEN 'failed' ELSE 'deploying' END)
                               ::environment_status,
                      updated_at = now()
-                 WHERE id = $1",
-                &[&work.environment_id, &previous],
+                 WHERE id = $1 AND active_revision_id = $3",
+                &[&work.environment_id, &previous, &work.revision_id],
             )
             .await
             .context("restoring the previous revision")?;
+
+        if moved == 0 {
+            return Ok(false);
+        }
 
         // Capped: Kubernetes' pull errors repeat the whole image reference three
         // times and run past nine hundred characters. A status field that long is not
@@ -316,7 +390,7 @@ impl Store {
             .await
             .context("committing the rollback")?;
 
-        Ok(())
+        Ok(true)
     }
 
     /// Appends to the deployment's log, continuing its sequence.

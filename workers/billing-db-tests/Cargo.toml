@@ -1,0 +1,30 @@
+# `forge`, `releaser`, `meter` and `treasury` against real Postgres with every migration applied,
+# each connected as its own database role.
+#
+# Outside the workers workspace for the reason `lens/db-tests` is: it depends on the
+# migration crate, which the workers' image does not have.
+#
+#   cargo test --manifest-path workers/billing-db-tests/Cargo.toml
+
+[package]
+name = "ryokai-billing-db-tests"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+
+[dev-dependencies]
+ryokai-forge = { path = "../forge" }
+ryokai-meter = { path = "../meter" }
+ryokai-releaser = { path = "../releaser" }
+ryokai-treasury = { path = "../treasury" }
+ryokai-migration = { path = "../../db/migration" }
+chrono = "0.4"
+sea-orm-migration = { version = "2.0", default-features = false, features = ["runtime-tokio-rustls", "sqlx-postgres", "with-uuid", "with-chrono", "with-json"] }
+testcontainers = "0.27.3"
+testcontainers-modules = { version = "0.15", features = ["postgres"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+uuid = { version = "1", features = ["v4"] }

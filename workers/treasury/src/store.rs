@@ -8,24 +8,39 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use tokio_postgres::{Client, NoTls};
+use tokio_postgres::{Client, NoTls, Row, Transaction};
 use uuid::Uuid;
 
 use crate::money::{self, Settlement};
 
+#[derive(Debug)]
 pub struct Store {
     client: Client,
 }
 
-/// A wallet with usage waiting to be turned into a debit.
+/// A wallet as it stands now, and whether its workspace is stopped.
 #[derive(Debug, Clone)]
 pub struct Wallet {
     pub id: Uuid,
     pub workspace_id: Uuid,
     pub balance_pesewas: i64,
     pub low_balance_threshold_pesewas: i64,
-    pub suspended_at: Option<DateTime<Utc>>,
+    /// Whether the wallet says so, or any of its environments does.
+    ///
+    /// Either, because the two were once written separately: an interrupted
+    /// suspension could stop the environments and leave the wallet unmarked, and
+    /// resuming on the mark alone would then never start them again.
+    pub suspended: bool,
     pub low_balance_notified_at: Option<DateTime<Utc>>,
+}
+
+/// What stopping a workspace changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Suspension {
+    /// How many of its environments are now stopped.
+    pub environments: u64,
+    /// Whether this is what triggered its spending limit.
+    pub limit_applied: bool,
 }
 
 /// What one pass did, for the metrics endpoint and the log line.
@@ -53,17 +68,15 @@ impl Store {
         Ok(Self { client })
     }
 
-    /// Every wallet, with what it owes and whether it is stopped.
-    pub async fn wallets(&self) -> Result<Vec<Wallet>> {
+    /// Every wallet whose workspace still exists.
+    ///
+    /// Only ids. A balance read here would be stale by the time the wallet's turn
+    /// came, so [`Self::wallet`] reads each one after it has been settled.
+    pub async fn wallet_ids(&self) -> Result<Vec<Uuid>> {
         let rows = self
             .client
             .query(
-                // The sub-pesewa carry is deliberately not read here. It is only
-                // ever correct under the row lock a settlement takes, and carrying a
-                // stale copy around would be an invitation to use one.
-                "SELECT w.id, w.workspace_id, w.balance_pesewas,
-                        w.low_balance_threshold_pesewas, w.suspended_at,
-                        w.low_balance_notified_at
+                "SELECT w.id
                  FROM wallets w
                  JOIN workspaces s ON s.id = w.workspace_id
                  WHERE s.deleted_at IS NULL",
@@ -72,28 +85,60 @@ impl Store {
             .await
             .context("listing wallets")?;
 
-        Ok(rows
-            .iter()
-            .map(|row| Wallet {
-                id: row.get("id"),
-                workspace_id: row.get("workspace_id"),
-                balance_pesewas: row.get("balance_pesewas"),
-                low_balance_threshold_pesewas: row.get("low_balance_threshold_pesewas"),
-                suspended_at: row.get("suspended_at"),
-                low_balance_notified_at: row.get("low_balance_notified_at"),
-            })
-            .collect())
+        Ok(rows.iter().map(|row| row.get("id")).collect())
     }
 
-    /// Turns a window of accrued usage into one debit.
+    /// One wallet, or nothing if its workspace has been deleted.
+    pub async fn wallet(&self, wallet_id: Uuid) -> Result<Option<Wallet>> {
+        let row = self
+            .client
+            .query_opt(
+                // The sub-pesewa carry is deliberately not read here. It is only
+                // ever correct under the row lock a settlement takes, and carrying a
+                // stale copy around would be an invitation to use one.
+                "SELECT w.id, w.workspace_id, w.balance_pesewas,
+                        w.low_balance_threshold_pesewas, w.low_balance_notified_at,
+                        w.suspended_at IS NOT NULL OR EXISTS (
+                            SELECT 1 FROM environments e
+                            WHERE e.workspace_id = w.workspace_id
+                              AND e.deleted_at IS NULL
+                              AND e.status = 'suspended'
+                        ) AS suspended
+                 FROM wallets w
+                 JOIN workspaces s ON s.id = w.workspace_id
+                 WHERE w.id = $1 AND s.deleted_at IS NULL",
+                &[&wallet_id],
+            )
+            .await
+            .context("reading a wallet")?;
+
+        Ok(row.map(|row| Wallet {
+            id: row.get("id"),
+            workspace_id: row.get("workspace_id"),
+            balance_pesewas: row.get("balance_pesewas"),
+            low_balance_threshold_pesewas: row.get("low_balance_threshold_pesewas"),
+            suspended: row.get("suspended"),
+            low_balance_notified_at: row.get("low_balance_notified_at"),
+        }))
+    }
+
+    /// Turns accrued usage into one debit.
     ///
-    /// The cursor advances in the same transaction as the ledger entry, so a crash
-    /// between them is not a state this can be left in. The unique index on the
-    /// window is the second line of defence, and the one that would catch a bug here
-    /// rather than a crash.
+    /// Settles every unsettled tick up to `through`, however old. A tick can be
+    /// written after later minutes were settled (the meter catching up, or a replica
+    /// the controller reported late), so what has been charged is recorded on each
+    /// tick rather than inferred from how far a cursor has moved.
+    ///
+    /// The ticks are marked, the ledger entry written and the balance moved in one
+    /// transaction, and the same statement marks the ticks and reads their amounts, so
+    /// a tick the meter commits meanwhile is either in both or left for next time.
+    ///
+    /// At most once for each `through`. That keeps every debit's window distinct,
+    /// which the unique index on it requires: ticks arriving late for a minute just
+    /// settled wait for the next one.
     pub async fn settle_usage(
         &mut self,
-        wallet: &Wallet,
+        wallet_id: Uuid,
         through: DateTime<Utc>,
     ) -> Result<Option<i64>> {
         let tx = self
@@ -104,50 +149,50 @@ impl Store {
 
         // The lock. Everything that moves this balance takes it, so a settlement and
         // a credit arriving together are serialised rather than racing.
-        let wallet_row = tx
-            .query_one(
-                "SELECT balance_pesewas, unsettled_micropesewas, usage_settled_through
-                 FROM wallets WHERE id = $1 FOR UPDATE",
-                &[&wallet.id],
-            )
-            .await
-            .context("locking the wallet")?;
+        let wallet = lock_wallet(&tx, wallet_id).await?;
 
-        let balance: i64 = wallet_row.get("balance_pesewas");
-        let carry: i64 = wallet_row.get("unsettled_micropesewas");
-        let settled_through: Option<DateTime<Utc>> = wallet_row.get("usage_settled_through");
+        let workspace_id: Uuid = wallet.get("workspace_id");
+        let balance: i64 = wallet.get("balance_pesewas");
+        let carry: i64 = wallet.get("unsettled_micropesewas");
+        let settled_through: Option<DateTime<Utc>> = wallet.get("usage_settled_through");
 
-        let accrued = tx
-            .query_one(
-                "SELECT coalesce(sum(t.amount_micropesewas), 0)::bigint AS total,
-                        min(t.minute_start) AS first_minute
-                 FROM usage_ticks t
-                 WHERE t.workspace_id = $1
-                   AND ($2::timestamptz IS NULL OR t.minute_start > $2)
-                   AND t.minute_start <= $3",
-                &[&wallet.workspace_id, &settled_through, &through],
-            )
-            .await
-            .context("summing accrued usage")?;
-
-        let total: i64 = accrued.get("total");
-        let first_minute: Option<DateTime<Utc>> = accrued.get("first_minute");
-
-        // Nothing accrued and nothing carried: leave the cursor alone so the window
-        // stays meaningful rather than marching forward over empty time.
-        if total == 0 && carry == 0 {
-            tx.commit()
-                .await
-                .context("committing an empty settlement")?;
+        if settled_through.is_some_and(|at| at >= through) {
             return Ok(None);
         }
 
+        let accrued = tx
+            .query_one(
+                "WITH settled AS (
+                     UPDATE usage_ticks
+                     SET settled_at = now()
+                     WHERE workspace_id = $1
+                       AND settled_at IS NULL
+                       AND minute_start <= $2
+                     RETURNING amount_micropesewas, minute_start
+                 )
+                 SELECT coalesce(sum(amount_micropesewas), 0)::bigint AS total,
+                        min(minute_start) AS first_minute
+                 FROM settled",
+                &[&workspace_id, &through],
+            )
+            .await
+            .context("settling accrued usage")?;
+
+        let total: i64 = accrued.get("total");
+
+        // Nothing accrued: leave the cursor alone so the window stays meaningful
+        // rather than marching forward over empty time. Dropping the transaction
+        // undoes nothing, because nothing was marked.
+        let Some(first_minute) = accrued.get::<_, Option<DateTime<Utc>>>("first_minute") else {
+            return Ok(None);
+        };
+
         let Settlement { pesewas, carry } = money::settle(total, carry);
 
-        let period_start = settled_through
-            .map(|at| at + chrono::Duration::minutes(1))
-            .or(first_minute)
-            .unwrap_or(through);
+        // From where the last window ended, or further back to take in a late tick.
+        let period_start = settled_through.map_or(first_minute, |at| {
+            first_minute.min(at + chrono::Duration::minutes(1))
+        });
 
         if pesewas > 0 {
             let after = balance - pesewas;
@@ -159,8 +204,8 @@ impl Store {
                  )
                  VALUES ($1, $2, 'usage_debit', $3, $4, $5, $6)",
                 &[
-                    &wallet.workspace_id,
-                    &wallet.id,
+                    &workspace_id,
+                    &wallet_id,
                     &(-pesewas),
                     &after,
                     &period_start,
@@ -178,7 +223,7 @@ impl Store {
                  usage_settled_through = $4,
                  updated_at = now()
              WHERE id = $1",
-            &[&wallet.id, &pesewas, &carry, &through],
+            &[&wallet_id, &pesewas, &carry, &through],
         )
         .await
         .context("applying a settlement to the balance")?;
@@ -388,7 +433,7 @@ impl Store {
         let row = self
             .client
             .query_opt(
-                "SELECT id, limit_pesewas, action::text AS action, triggered_at
+                "SELECT id, limit_pesewas, action::text AS action
                  FROM budget_rules WHERE workspace_id = $1",
                 &[&workspace_id],
             )
@@ -399,7 +444,6 @@ impl Store {
             id: row.get("id"),
             limit_pesewas: row.get("limit_pesewas"),
             action: row.get("action"),
-            triggered_at: row.get("triggered_at"),
         }))
     }
 
@@ -407,35 +451,124 @@ impl Store {
     ///
     /// Scoped to the status column by grant, so this cannot become a deletion however
     /// wrong the logic above it is. Environments already archived are left alone.
-    pub async fn suspend(&self, workspace_id: Uuid, reason: &str) -> Result<u64> {
-        let stopped = self
+    ///
+    /// The environments, the wallet's mark, the audit entry, the customer's message
+    /// and the triggered limit are one transaction. Resuming depends on this having
+    /// been recorded, so stopping an application without recording it could leave it
+    /// stopped after the customer has paid.
+    ///
+    /// Returns nothing when there was nothing to stop or record: every pass over a
+    /// workspace already stopped, and one just created with nothing deployed. `rule`
+    /// is the spending limit being enforced, if it is one.
+    pub async fn suspend(
+        &mut self,
+        wallet: &Wallet,
+        exhausted: bool,
+        rule: Option<&BudgetRule>,
+    ) -> Result<Option<Suspension>> {
+        let tx = self
             .client
+            .transaction()
+            .await
+            .context("opening a suspension transaction")?;
+        lock_wallet(&tx, wallet.id).await?;
+
+        let stopped = tx
             .execute(
                 "UPDATE environments
                  SET status = 'suspended', updated_at = now()
                  WHERE workspace_id = $1
                    AND deleted_at IS NULL
                    AND status NOT IN ('suspended', 'archived')",
-                &[&workspace_id],
+                &[&wallet.workspace_id],
             )
             .await
             .context("suspending a workspace")?;
 
-        if stopped > 0 {
-            self.client
-                .execute(
-                    "INSERT INTO audit_log_entries (workspace_id, action, subject_type, after)
-                     VALUES ($1, 'workspace.suspended', 'workspace', $2)",
-                    &[
-                        &workspace_id,
-                        &serde_json::json!({ "reason": reason, "environments": stopped }),
-                    ],
-                )
-                .await
-                .context("recording a suspension")?;
+        // Asked of the environments rather than of `stopped`, so a wallet left unmarked
+        // by an interrupted suspension is marked on the next pass.
+        let marked = tx
+            .execute(
+                "UPDATE wallets w
+                 SET suspended_at = now(), updated_at = now()
+                 WHERE w.id = $1
+                   AND w.suspended_at IS NULL
+                   AND EXISTS (
+                       SELECT 1 FROM environments e
+                       WHERE e.workspace_id = w.workspace_id
+                         AND e.deleted_at IS NULL
+                         AND e.status = 'suspended'
+                   )",
+                &[&wallet.id],
+            )
+            .await
+            .context("recording a wallet's suspension")?;
+
+        if stopped == 0 && marked == 0 {
+            return Ok(None);
         }
 
-        Ok(stopped)
+        let environments: i64 = tx
+            .query_one(
+                "SELECT count(*)::bigint AS stopped FROM environments
+                 WHERE workspace_id = $1 AND deleted_at IS NULL AND status = 'suspended'",
+                &[&wallet.workspace_id],
+            )
+            .await
+            .context("counting suspended environments")?
+            .get("stopped");
+
+        let reason = if exhausted {
+            "zero_balance"
+        } else {
+            "spending_limit"
+        };
+        record(
+            &tx,
+            wallet.workspace_id,
+            "workspace.suspended",
+            serde_json::json!({ "reason": reason, "environments": environments }),
+        )
+        .await?;
+
+        queue_notification(
+            &tx,
+            wallet.workspace_id,
+            if exhausted {
+                "wallet.exhausted"
+            } else {
+                "budget.limit_reached"
+            },
+            &serde_json::json!({
+                "balancePesewas": wallet.balance_pesewas,
+                "environmentsStopped": environments,
+                // Said in the message itself, because this is the moment a customer is
+                // most afraid they have lost something.
+                "dataRetained": true,
+            }),
+        )
+        .await?;
+
+        let limit_applied = match rule {
+            Some(rule) => {
+                tx.execute(
+                    "UPDATE budget_rules SET triggered_at = now(), updated_at = now()
+                     WHERE id = $1 AND triggered_at IS NULL",
+                    &[&rule.id],
+                )
+                .await
+                .context("recording a limit being reached")?
+                    > 0
+            }
+            None => false,
+        };
+
+        tx.commit().await.context("committing a suspension")?;
+
+        Ok(Some(Suspension {
+            environments: u64::try_from(environments).unwrap_or(0),
+            limit_applied,
+        }))
     }
 
     /// Starts a suspended workspace again, once it has money.
@@ -443,46 +576,51 @@ impl Store {
     /// Back to `created` rather than `running`: what is actually running is the
     /// controller's to observe, and claiming otherwise here would put a lie in the
     /// column the dashboard reads.
-    pub async fn resume(&self, workspace_id: Uuid) -> Result<u64> {
-        let started = self
+    ///
+    /// One transaction, for the same reason suspending is.
+    pub async fn resume(&mut self, wallet: &Wallet) -> Result<u64> {
+        let tx = self
             .client
+            .transaction()
+            .await
+            .context("opening a resumption transaction")?;
+        lock_wallet(&tx, wallet.id).await?;
+
+        let started = tx
             .execute(
                 "UPDATE environments
                  SET status = 'created', updated_at = now()
                  WHERE workspace_id = $1 AND deleted_at IS NULL AND status = 'suspended'",
-                &[&workspace_id],
+                &[&wallet.workspace_id],
             )
             .await
             .context("resuming a workspace")?;
 
+        // Started again means funded again, so the next drain warns afresh.
+        tx.execute(
+            "UPDATE wallets
+             SET suspended_at = NULL,
+                 low_balance_notified_at =
+                     CASE WHEN $2 THEN NULL ELSE low_balance_notified_at END,
+                 updated_at = now()
+             WHERE id = $1",
+            &[&wallet.id, &(started > 0)],
+        )
+        .await
+        .context("clearing a wallet's suspension")?;
+
         if started > 0 {
-            self.client
-                .execute(
-                    "INSERT INTO audit_log_entries (workspace_id, action, subject_type, after)
-                     VALUES ($1, 'workspace.resumed', 'workspace', $2)",
-                    &[
-                        &workspace_id,
-                        &serde_json::json!({ "environments": started }),
-                    ],
-                )
-                .await
-                .context("recording a resumption")?;
+            record(
+                &tx,
+                wallet.workspace_id,
+                "workspace.resumed",
+                serde_json::json!({ "environments": started }),
+            )
+            .await?;
         }
 
+        tx.commit().await.context("committing a resumption")?;
         Ok(started)
-    }
-
-    pub async fn mark_suspended(&self, wallet_id: Uuid, suspended: bool) -> Result<()> {
-        self.client
-            .execute(
-                "UPDATE wallets
-                 SET suspended_at = CASE WHEN $2 THEN now() ELSE NULL END, updated_at = now()
-                 WHERE id = $1",
-                &[&wallet_id, &suspended],
-            )
-            .await
-            .context("recording a wallet's suspension")?;
-        Ok(())
     }
 
     /// What a workspace is spending a day, from the last week it actually spent in.
@@ -510,41 +648,28 @@ impl Store {
         Ok(row.get("burn"))
     }
 
-    /// Queues something for the customer to be told, once.
-    ///
-    /// Both channels, because a developer whose application stopped at midnight is
-    /// reachable by text and not by an inbox they will open on Monday.
-    pub async fn notify(
-        &self,
-        workspace_id: Uuid,
-        kind: &str,
-        payload: serde_json::Value,
+    /// Warns that the balance is running out, and records that it did.
+    pub async fn warn_low_balance(
+        &mut self,
+        wallet: &Wallet,
+        payload: &serde_json::Value,
     ) -> Result<()> {
-        for channel in ["email", "sms"] {
-            self.client
-                .execute(
-                    "INSERT INTO notifications (workspace_id, kind, channel, payload)
-                     VALUES ($1, $2, $3::text::notification_channel, $4)",
-                    &[&workspace_id, &kind, &channel, &payload],
-                )
-                .await
-                .context("queueing a notification")?;
-        }
-
-        Ok(())
-    }
-
-    /// Records that the customer has been warned, so the next pass does not repeat it.
-    pub async fn mark_low_balance_notified(&self, wallet_id: Uuid) -> Result<()> {
-        self.client
-            .execute(
-                "UPDATE wallets SET low_balance_notified_at = now(), updated_at = now()
-                 WHERE id = $1",
-                &[&wallet_id],
-            )
+        let tx = self
+            .client
+            .transaction()
             .await
-            .context("recording a low-balance notice")?;
-        Ok(())
+            .context("opening a low-balance transaction")?;
+
+        queue_notification(&tx, wallet.workspace_id, "wallet.low_balance", payload).await?;
+        tx.execute(
+            "UPDATE wallets SET low_balance_notified_at = now(), updated_at = now()
+             WHERE id = $1",
+            &[&wallet.id],
+        )
+        .await
+        .context("recording a low-balance notice")?;
+
+        tx.commit().await.context("committing a low-balance notice")
     }
 
     /// Clears the throttle once a wallet is comfortably funded again.
@@ -557,17 +682,6 @@ impl Store {
             )
             .await
             .context("clearing a low-balance notice")?;
-        Ok(())
-    }
-
-    pub async fn mark_limit_triggered(&self, rule_id: Uuid) -> Result<()> {
-        self.client
-            .execute(
-                "UPDATE budget_rules SET triggered_at = now(), updated_at = now() WHERE id = $1",
-                &[&rule_id],
-            )
-            .await
-            .context("recording a limit being reached")?;
         Ok(())
     }
 
@@ -613,6 +727,55 @@ impl Store {
     }
 }
 
+/// Takes the row lock everything that changes a wallet holds while it does.
+async fn lock_wallet(tx: &Transaction<'_>, wallet_id: Uuid) -> Result<Row> {
+    tx.query_one(
+        "SELECT workspace_id, balance_pesewas, unsettled_micropesewas, usage_settled_through
+         FROM wallets WHERE id = $1 FOR UPDATE",
+        &[&wallet_id],
+    )
+    .await
+    .context("locking the wallet")
+}
+
+async fn record(
+    tx: &Transaction<'_>,
+    workspace_id: Uuid,
+    action: &str,
+    after: serde_json::Value,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO audit_log_entries (workspace_id, action, subject_type, after)
+         VALUES ($1, $2, 'workspace', $3)",
+        &[&workspace_id, &action, &after],
+    )
+    .await
+    .with_context(|| format!("recording {action}"))?;
+    Ok(())
+}
+
+/// Queues something for the customer to be told, once.
+///
+/// Both channels, because a developer whose application stopped at midnight is
+/// reachable by text and not by an inbox they will open on Monday.
+async fn queue_notification(
+    tx: &Transaction<'_>,
+    workspace_id: Uuid,
+    kind: &str,
+    payload: &serde_json::Value,
+) -> Result<()> {
+    for channel in ["email", "sms"] {
+        tx.execute(
+            "INSERT INTO notifications (workspace_id, kind, channel, payload)
+             VALUES ($1, $2, $3::text::notification_channel, $4)",
+            &[&workspace_id, &kind, &channel, payload],
+        )
+        .await
+        .context("queueing a notification")?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct PaymentEvent {
     pub id: Uuid,
@@ -629,7 +792,6 @@ pub struct BudgetRule {
     pub id: Uuid,
     pub limit_pesewas: i64,
     pub action: String,
-    pub triggered_at: Option<DateTime<Utc>>,
 }
 
 /// A wallet whose balance does not equal the sum of its ledger.
