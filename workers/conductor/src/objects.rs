@@ -43,6 +43,9 @@ pub const CONTAINER_PORT: i32 = 8080;
 /// On the pod template: which managed datastores were ready when it was written.
 pub const DATASTORES_ANNOTATION: &str = "ryokai.dev/datastores";
 
+/// On the pod template: when a customer last asked for fresh pods.
+pub const RESTART_ANNOTATION: &str = "ryokai.dev/restart-requested";
+
 const TENANT_POOL_LABEL: &str = "ryokai.dev/pool";
 const TENANT_POOL: &str = "tenant";
 
@@ -88,6 +91,25 @@ pub fn process_selector(env: &Environment, process: &Process) -> BTreeMap<String
             process.process_type.clone(),
         ),
     ])
+}
+
+/// What restarts the pods when it changes, other than the revision: a managed
+/// datastore becoming ready or going away, so they pick up its connection string, and
+/// a customer's retry.
+///
+/// An environment with neither has no annotations at all, and one that gains this code
+/// but has neither does not restart.
+fn pod_annotations(env: &Environment) -> Option<BTreeMap<String, String>> {
+    let annotations: BTreeMap<String, String> = [
+        (DATASTORES_ANNOTATION, &env.datastores),
+        (RESTART_ANNOTATION, &env.restart),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.is_empty())
+    .map(|(name, value)| (name.to_owned(), value.clone()))
+    .collect();
+
+    (!annotations.is_empty()).then_some(annotations)
 }
 
 fn pod_labels(env: &Environment, process: &Process) -> BTreeMap<String, String> {
@@ -584,11 +606,7 @@ pub fn deployment(env: &Environment, process: &Process) -> Deployment {
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta {
                     labels: Some(pod_labels(env, process)),
-                    // Changes when a managed datastore becomes ready or goes away, so
-                    // the pods restart and pick up its connection string.
-                    annotations: (!env.datastores.is_empty()).then(|| {
-                        BTreeMap::from([(DATASTORES_ANNOTATION.to_owned(), env.datastores.clone())])
-                    }),
+                    annotations: pod_annotations(env),
                     ..ObjectMeta::default()
                 }),
                 spec: Some(PodSpec {
@@ -1001,6 +1019,7 @@ mod tests {
                 ("SECRET_KEY".to_owned(), "…".to_owned()),
             ])),
             datastores: String::new(),
+            restart: String::new(),
         }
     }
 
@@ -1053,6 +1072,41 @@ mod tests {
             !selector.contains_key("ryokai.dev/revision"),
             "the selector names the revision, which makes every deploy a recreate"
         );
+    }
+
+    #[test]
+    fn a_retry_restarts_the_pods_and_nothing_else_does() {
+        let template = |env: &Environment| {
+            deployment(env, &web())
+                .spec
+                .expect("spec")
+                .template
+                .metadata
+                .expect("metadata")
+        };
+
+        // Never retried: exactly what it was before retries existed.
+        assert_eq!(template(&env()).annotations, None);
+
+        let mut retried = env();
+        retried.restart = "1764441000000000".to_owned();
+        let first = template(&retried);
+        assert_eq!(first.labels, template(&env()).labels);
+        assert_eq!(
+            first
+                .annotations
+                .as_ref()
+                .and_then(|all| all.get(RESTART_ANNOTATION)),
+            Some(&retried.restart)
+        );
+        assert_eq!(template(&retried), first, "the same retry, seen again");
+
+        // Beside the other reason to restart, not instead of it.
+        retried.datastores = "a-database".to_owned();
+        assert_eq!(template(&retried).annotations.expect("both").len(), 2);
+
+        retried.restart = "1764441300000000".to_owned();
+        assert_ne!(template(&retried), first, "another retry");
     }
 
     #[test]

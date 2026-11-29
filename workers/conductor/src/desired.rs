@@ -60,6 +60,11 @@ pub struct Environment {
     /// on the pod template: a database becoming ready, or going away, changes it and
     /// the pods roll with the new variables instead of waiting for the next deploy.
     pub datastores: String,
+
+    /// When a customer last retried a rollback that had not started, as a stable
+    /// stamp; empty if never. On the pod template for the same reason: the revision is
+    /// unchanged, so nothing else would give them fresh pods.
+    pub restart: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +185,7 @@ mod tests {
             processes: Vec::new(),
             env_vars: None,
             datastores: String::new(),
+            restart: String::new(),
         }
     }
 

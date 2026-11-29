@@ -129,7 +129,14 @@ impl Store {
                               AND ((d.status = 'available' AND d.deleted_at IS NULL)
                                    OR (d.deleted_at IS NOT NULL AND d.database_name <> ''))),
                           ''
-                        ) AS datastores
+                        ) AS datastores,
+                        -- A number rather than text: text depends on the session's time
+                        -- zone, and a stamp that changed by itself would restart
+                        -- every pod that has one.
+                        coalesce(
+                          (extract(epoch FROM e.restart_requested_at) * 1000000)::bigint::text,
+                          ''
+                        ) AS restart
                  FROM environments e
                  JOIN projects   p  ON p.id  = e.project_id
                  JOIN workspaces w  ON w.id  = e.workspace_id
@@ -185,6 +192,7 @@ impl Store {
                 processes: self.processes_for(profile_id).await?,
                 env_vars,
                 datastores: row.get("datastores"),
+                restart: row.get("restart"),
             });
         }
 
