@@ -189,6 +189,8 @@ Static sites deserve the explicit row: they need no pod at all, so they cost not
 
 **4. Build.** A Kubernetes Job in an isolated build namespace, using Cloud Native Buildpacks for detected frameworks and BuildKit for Dockerfiles. The Job gets no cluster API access, a CPU and memory ceiling, a hard timeout, and a layer cache keyed on the lockfile hash. Output is pushed to the internal registry and pinned by digest.
 
+A builder holds a Postgres session lock on the deployment it is building. If the builder dies, Postgres releases the lock, and the next pass stops the Job and fails the deployment so the customer can deploy again. It is not retried automatically, because the build may be what stopped the builder. This needs `forge` to connect to Postgres directly, not through a transaction-level pooler. Each environment builds one deployment at a time, and a push that arrives meanwhile is queued behind it; only a deployment still queued can stand in for a new push, because it has not read the branch yet.
+
 Build logs are redacted line by line by `forge` as it reads them and written to Postgres with a sequence number; `relay` serves them from there, by cursor, so a developer who opens the page mid-build gets the backlog and then the live tail from the same endpoint. Redaction happens before the insert, so the stored line never contained the credential — a stronger claim than deleting it afterwards.
 
 *As built, this differs from the original plan of streaming through `relay` directly. A build's output has to be durable anyway — someone will read it an hour later — so writing it once to the durable store and serving every reader from there means one copy and one redaction point, rather than a live path and an archive path that can disagree.*
