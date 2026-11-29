@@ -110,6 +110,12 @@ fn BuildSection(
         settings.root_directory.clone()
     };
 
+    let check_shown = if settings.release_check_path.is_empty() {
+        "None".to_owned()
+    } else {
+        settings.release_check_path.clone()
+    };
+
     if !settings.can_change_build {
         return view! {
             <section class="setting">
@@ -120,6 +126,7 @@ fn BuildSection(
                     <dl class="mt-5 grid gap-4 sm:grid-cols-2">
                         <div><dt class="field-label">"Branch"</dt><dd class="mt-1 font-mono text-ink">{settings.branch.clone()}</dd></div>
                         <div><dt class="field-label">"Folder"</dt><dd class="mt-1 font-mono text-ink">{folder_shown}</dd></div>
+                        <div><dt class="field-label">"Release check page"</dt><dd class="mt-1 font-mono text-ink">{check_shown}</dd></div>
                     </dl>
                 </div>
                 <div class="setting__foot">"Changing these needs the engineer role or above."</div>
@@ -155,6 +162,21 @@ fn BuildSection(
                         />
                         <span class="field-hint">"Where the site lives, such as apps/web."</span>
                         <FieldProblem state field="root_directory"/>
+                    </label>
+                    <label class="block sm:col-span-2">
+                        <span class="field-label">"Release check page"</span>
+                        <input
+                            name="release_check_path"
+                            value=settings.release_check_path.clone()
+                            placeholder="/ready"
+                            class="control mt-2 h-11 w-full font-mono"
+                            autocomplete="off"
+                            spellcheck="false"
+                        />
+                        <span class="field-hint">
+                            "Before your site switches to a new version, Ryokai starts a private copy and asks it for this page. Have the page use your database and the other services you rely on, and answer 200 if they all work or 503 if any does not. It has 10 seconds to answer. A redirect counts as working, so it must not need signing in. Without a page, Ryokai can only tell that your app starts, and a wrong password could still go live."
+                        </span>
+                        <FieldProblem state field="release_check_path"/>
                     </label>
                 </div>
                 <FormOutcome state/>

@@ -60,13 +60,23 @@ async fn boot() -> World {
 
 impl World {
     async fn save(&self, actor: Uuid, branch: &str, folder: &str) -> Result<bool, Refused> {
+        self.save_with(actor, branch, folder, "").await
+    }
+
+    async fn save_with(
+        &self,
+        actor: Uuid,
+        branch: &str,
+        folder: &str,
+        page: &str,
+    ) -> Result<bool, Refused> {
         environments::update_build(
             self.app.app_db(),
             &self.github,
             MINE,
             actor,
             WEB_ENV,
-            BuildSettings::normalized(branch, folder),
+            BuildSettings::normalized(branch, folder, page),
             None,
         )
         .await
@@ -196,4 +206,76 @@ async fn an_observer_cannot_change_it_and_github_being_down_is_said_plainly() {
     );
     // Only the folder changed: GitHub is not needed, so it still saves.
     assert_eq!(world.save(OWNER, "main", "site").await, Ok(true));
+}
+
+#[tokio::test]
+async fn a_release_check_page_is_saved_audited_and_removed() {
+    let world = boot().await;
+    let stored = || async {
+        world
+            .app
+            .owner()
+            .query_one_raw(Statement::from_string(
+                DbBackend::Postgres,
+                format!("SELECT release_check_path FROM environments WHERE id = '{WEB_ENV}'"),
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get::<String>("", "release_check_path")
+            .unwrap()
+    };
+
+    let save = |page: &'static str| world.save_with(ENGINEER, "main", "", page);
+    assert_eq!(save(" /ready?deep=1 ").await, Ok(true));
+    assert_eq!(stored().await, "/ready?deep=1");
+    assert_eq!(save("/ready?deep=1").await, Ok(false));
+    assert_eq!(save("").await, Ok(true));
+    assert_eq!(stored().await, "");
+
+    let changes = world
+        .app
+        .owner()
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT string_agg(before->>'release_check_path' || '>' || (after->>'release_check_path'), ' ' ORDER BY created_at) AS changes
+             FROM audit_log_entries WHERE action = 'environment.updated'",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get::<String>("", "changes")
+        .unwrap();
+    assert_eq!(changes, ">/ready?deep=1 /ready?deep=1>");
+}
+
+#[tokio::test]
+async fn only_a_path_on_the_site_can_be_a_release_check_page() {
+    let world = boot().await;
+    let long = format!("/{}", "a".repeat(255));
+    for page in [
+        "ready",
+        "https://example.com/ready",
+        "//example.com/ready",
+        "/two words",
+        "/line\nbreak",
+        "/caf\u{e9}",
+        long.as_str(),
+    ] {
+        assert!(
+            message(world.save_with(ENGINEER, "main", "", page).await)
+                .starts_with("release_check_path: "),
+            "{page:?}"
+        );
+    }
+
+    // What is accepted is what the database accepts, up to the longest.
+    let longest = format!("/{}", "a".repeat(254));
+    for page in ["/", "/ready", "/~ready/%20?a=b&c=d", longest.as_str()] {
+        assert_eq!(
+            world.save_with(ENGINEER, "main", "", page).await,
+            Ok(true),
+            "{page:?}"
+        );
+    }
 }

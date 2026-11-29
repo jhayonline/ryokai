@@ -572,6 +572,9 @@ struct Release {
     version: i32,
     artifact_id: Uuid,
     runtime_profile_id: Uuid,
+    /// The page its check must answer. Its own, not the environment's: its code may
+    /// not have a newer one, and then it could never be rolled back to.
+    release_check_path: String,
     /// The variables it was released with, and the environment's newest.
     variables: Option<Uuid>,
     newest: Option<Uuid>,
@@ -593,7 +596,7 @@ async fn release(
             DbBackend::Postgres,
             format!(
                 "SELECT r.id, r.version, r.artifact_id, r.runtime_profile_id,
-                        r.secret_bundle_id AS variables, {NEWEST_VARIABLES} AS newest,
+                        r.release_check_path, r.secret_bundle_id AS variables, {NEWEST_VARIABLES} AS newest,
                         EXISTS (SELECT 1 FROM deployments c
                                  WHERE c.id = e.checking_deployment_id
                                    AND c.revision_id = r.id
@@ -614,6 +617,7 @@ async fn release(
         version: row.try_get("", "version")?,
         artifact_id: row.try_get("", "artifact_id")?,
         runtime_profile_id: row.try_get("", "runtime_profile_id")?,
+        release_check_path: row.try_get("", "release_check_path")?,
         variables: row.try_get("", "variables")?,
         newest: row.try_get("", "newest")?,
         state: RevisionState::read(&row)?,
@@ -655,6 +659,7 @@ async fn with_newest_variables(
             "SELECT id FROM revisions
              WHERE environment_id = $1 AND artifact_id = $2 AND runtime_profile_id = $3
                AND secret_bundle_id IS NOT DISTINCT FROM $4
+               AND release_check_path = $5
              ORDER BY version DESC
              LIMIT 1",
             [
@@ -662,6 +667,7 @@ async fn with_newest_variables(
                 revision.artifact_id.into(),
                 revision.runtime_profile_id.into(),
                 revision.newest.into(),
+                revision.release_check_path.clone().into(),
             ],
         ))
         .await?;
@@ -675,8 +681,8 @@ async fn with_newest_variables(
             DbBackend::Postgres,
             "INSERT INTO revisions
                  (workspace_id, environment_id, artifact_id, runtime_profile_id,
-                  secret_bundle_id, version)
-             SELECT $1, $2, $3, $4, $5, coalesce(max(version), 0) + 1
+                  secret_bundle_id, release_check_path, version)
+             SELECT $1, $2, $3, $4, $5, $6, coalesce(max(version), 0) + 1
              FROM revisions WHERE environment_id = $2
              RETURNING id",
             [
@@ -685,6 +691,7 @@ async fn with_newest_variables(
                 revision.artifact_id.into(),
                 revision.runtime_profile_id.into(),
                 revision.newest.into(),
+                revision.release_check_path.clone().into(),
             ],
         ))
         .await?

@@ -253,7 +253,8 @@ async fn the_folder_can_be_changed_and_a_bad_one_is_refused() {
                 ("workspace", "ama-studio"),
                 ("environment_id", &env),
                 ("branch", "main"),
-                ("root_directory", "apps/web")
+                ("root_directory", "apps/web"),
+                ("release_check_path", "/ready")
             ],
             &ama,
         )
@@ -268,12 +269,32 @@ async fn the_folder_can_be_changed_and_a_bad_one_is_refused() {
                 ("workspace", "ama-studio"),
                 ("environment_id", &env),
                 ("branch", "main"),
-                ("root_directory", "../etc")
+                ("root_directory", "../etc"),
+                ("release_check_path", "/ready")
             ],
             &ama,
         )
         .await
         .contains("Use a folder inside the repository")
+    );
+    // Left out, as by a page opened before there was one, it is refused, not cleared.
+    call(
+        &app,
+        "/_fn/save-build-settings",
+        &[
+            ("workspace", "ama-studio"),
+            ("environment_id", &env),
+            ("branch", "main"),
+            ("root_directory", "apps/web"),
+        ],
+        &ama,
+    )
+    .await;
+    assert!(
+        app.get_as("/ama-studio/projects/web/settings", &ama)
+            .await
+            .text()
+            .contains("value=\"/ready\"")
     );
     let html = app
         .get_as("/ama-studio/projects/web/settings", &ama)
