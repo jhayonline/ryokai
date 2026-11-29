@@ -113,6 +113,7 @@ Rust, in `deploy/cluster/tests`, and run the real controller and release step.
 | --- | --- |
 | `network_policy` | Network policies are enforced, both halves |
 | `releases` | A release is checked in a copy that gets no visitors. Bad variables, a wrong password caught by the release check page, a suspension part way, and a release made while asleep all leave the site as it should be |
+| `data` | A release being checked uses a copy of its database, made and deleted by the real `steward`, even when the app has a copy of the real connection string. The real data is the same after one that fails, and after one stopped for breaking what is live, and changes when that is released anyway |
 
 Two earlier tests were retired with the JavaScript they were written in, and **nothing
 replaces them yet**: a repository being built and going live, which also covers `forge`

@@ -8,7 +8,7 @@
 #   gh workflow run cluster.yml --ref <branch>
 #
 # Everything it needs is downloaded to the runner. It leaves out what these tests do not
-# use: the databases, monitoring and log archive, and the 6GB buildpack builder. See
+# use: monitoring, the log archive and the 6GB buildpack builder. See
 # deploy/cluster/README.md for what that means is not tested.
 
 name: cluster
@@ -88,19 +88,19 @@ jobs:
       # absent from the schema so that no real deployment inherits it.
       - name: set role passwords
         run: |
-          for role in conductor releaser; do
+          for role in conductor releaser steward; do
             psql "$DATABASE_URL_OWNER" -v ON_ERROR_STOP=1 \
               -c "ALTER ROLE ryokai_${role} PASSWORD 'ryokai'"
           done
 
       - name: build the workers and the tests
         run: |
-          cargo build --locked --manifest-path workers/Cargo.toml -p ryokai-conductor -p ryokai-releaser
+          cargo build --locked --manifest-path workers/Cargo.toml -p ryokai-conductor -p ryokai-releaser -p ryokai-steward
           cargo test --locked --no-run --manifest-path deploy/cluster/tests/Cargo.toml
 
       # Nodes stay NotReady until Cilium is up, which is expected with flannel disabled.
       - name: create the cluster
-        run: deploy/cluster/cluster.sh up cilium traefik certs sleeping
+        run: deploy/cluster/cluster.sh up cilium traefik certs sleeping datastores tenancy
 
       - name: show what is running
         run: deploy/cluster/cluster.sh status
@@ -109,11 +109,21 @@ jobs:
       # knows the same registry by another name.
       - name: give the cluster the app the tests release
         run: |
-          docker build -t localhost:5050/test/app:latest deploy/cluster/tests/app
-          docker push localhost:5050/test/app:latest
-          digest="$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5050/test/app:latest | cut -d@ -f2)"
-          [[ "$digest" == sha256:* ]]
-          echo "RYOKAI_TEST_IMAGE=ryokai-registry:5000/test/app@$digest" >> "$GITHUB_ENV"
+          give() {
+            local variable="$1" name="localhost:5050/test/app:$2" digest
+            shift 2
+            docker build -t "$name" "$@" deploy/cluster/tests/app
+            docker push "$name"
+            digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$name" | cut -d@ -f2)"
+            [[ "$digest" == sha256:* ]]
+            echo "$variable=ryokai-registry:5000/test/app@$digest" >> "$GITHUB_ENV"
+          }
+          give RYOKAI_TEST_IMAGE latest
+          # A newer version, which renames a table the one above needs.
+          give RYOKAI_TEST_BREAKING_IMAGE breaking \
+            --build-arg ANSWER=renamed \
+            --build-arg MIGRATE="ALTER TABLE IF EXISTS orders RENAME TO purchases" \
+            --build-arg QUERY="SELECT total FROM purchases"
 
       # First, because everything else is built on the assumption that it holds.
       - name: network policies are enforced
@@ -122,6 +132,9 @@ jobs:
       # One at a time: they time how long things take, on a small machine.
       - name: releases are checked before the site is switched to them
         run: cargo test --locked --manifest-path deploy/cluster/tests/Cargo.toml --test releases -- --nocapture --test-threads=1
+
+      - name: checks and stopped releases leave the real data alone
+        run: cargo test --locked --manifest-path deploy/cluster/tests/Cargo.toml --test data -- --nocapture
 
       - name: what the cluster was doing, on failure
         if: failure()
