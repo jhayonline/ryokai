@@ -471,6 +471,7 @@ A running copy of a project, and the unit that has a URL, secrets, a database an
 | `restart_requested_at` | `timestamptz` | yes | When a customer last retried a rollback that had not started. On the pods, so a retry replaces them although the revision is unchanged. Never cleared, which would restart them again. |
 | `checking_deployment_id` | `uuid` | yes | The deployment being started in a copy that gets no traffic. The environment is switched to it only if it works. |
 | `source_pull_request` | `integer` | yes | The pull request a preview environment belongs to. Null for every other kind of environment. Teardown finds the environment by it from nothing but a webhook. |
+| `release_check_path` | `text` | no | The page the next release must answer successfully before it is switched to. Empty to check only that it starts. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
 | `deleted_at` | `timestamptz` | yes | Set when soft-deleted; excluded from every default query. |
@@ -627,6 +628,7 @@ The immutable deployable unit: one artifact, one secret bundle, one runtime prof
 | `runtime_profile_id` | `uuid` | no | — |
 | `secret_bundle_id` | `uuid` | yes | Null when the environment has no variables set. |
 | `version` | `integer` | no | Human-readable counter per environment: revision 7 of this environment. |
+| `release_check_path` | `text` | no | The environment's when this was released. A rollback is checked with its own. |
 | `created_at` | `timestamptz` | no | — |
 
 ### `replicas`

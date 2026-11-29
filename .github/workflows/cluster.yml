@@ -1,9 +1,15 @@
-# The cluster suite: Cilium enforcement, a revision becoming a live URL, and the
-# log archive.
+# The platform on a real cluster: the real controller and release step, real pods, and
+# requests that come in the way a visitor's do.
 #
 # A separate workflow from ci.yml on purpose. It builds a Kubernetes cluster from
-# nothing and takes minutes rather than seconds, so it must not sit in the way of the
-# checks that answer in under one. It runs on main and on request.
+# nothing, which takes many minutes, so it must not sit in the way of the checks there.
+# It runs on main, and for any branch on request:
+#
+#   gh workflow run cluster.yml --ref <branch>
+#
+# Everything it needs is downloaded to the runner. It leaves out what these tests do not
+# use: the databases, monitoring and log archive, and the 6GB buildpack builder. See
+# deploy/cluster/README.md for what that means is not tested.
 
 name: cluster
 
@@ -13,7 +19,7 @@ on:
     paths:
       - "deploy/cluster/**"
       - "workers/**"
-      - "db/migrations/**"
+      - "db/migration/**"
       - ".github/workflows/cluster.yml"
   workflow_dispatch:
 
@@ -21,11 +27,14 @@ concurrency:
   group: cluster-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   cluster:
     name: cluster
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
 
     services:
       postgres:
@@ -44,92 +53,84 @@ jobs:
 
     env:
       DATABASE_URL_OWNER: postgresql://ryokai:ryokai@127.0.0.1:55432/ryokai
-      DATABASE_URL: postgresql://ryokai_app:ryokai@127.0.0.1:55432/ryokai
-      RYOKAI_CONDUCTOR_DATABASE_URL: postgresql://ryokai_conductor:ryokai@127.0.0.1:55432/ryokai
+      CARGO_TERM_COLOR: always
+      # Smaller builds, as for the web job in ci.yml.
+      CARGO_PROFILE_DEV_DEBUG: "0"
 
     steps:
       - uses: actions/checkout@v4
 
-      # The cluster outgrew the runner's disk when phases 8 and 9 added KEDA,
-      # SeaweedFS and the tenant Postgres clusters: every run since 28 October has
-      # failed with the image filesystem at 94%, which taints both nodes
-      # disk-pressure and leaves object storage Pending until the rollout gives up.
-      # The 6GB buildpack builder pushed later needs room as well.
-      #
-      # None of what is removed is used by this job. Printed either side, so the next
-      # time this gets tight it is visible rather than inferred.
+      # A full disk taints the nodes, and pods then never start. None of what is removed
+      # is used here. Printed either side, so that running short is visible.
       - name: reclaim disk space
         run: |
           df -h / | tail -1
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
             /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup
-          sudo docker image prune --all --force
           df -h / | tail -1
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@master
         with:
-          bun-version: 1.4.2
-
-      - uses: dtolnay/rust-toolchain@stable
+          toolchain: 1.94.0
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: workers
-
-      - run: bun install --frozen-lockfile
+          workspaces: |
+            .
+            workers
+            deploy/cluster/tests
 
       - name: fetch the cluster toolchain
         run: deploy/cluster/toolchain.sh
 
       - name: apply migrations
-        run: bun run db:migrate
-      # The migrations create the roles; this gives them a password. Deliberately
-      # trivial here, and absent from the schema so no real deployment inherits it.
+        run: cargo run -p ryokai-migration -- up
+      # The migrations create the roles without one. Deliberately trivial here, and
+      # absent from the schema so that no real deployment inherits it.
       - name: set role passwords
-        env:
-          RYOKAI_ROLE_PASSWORD: ryokai
-        run: bun run db:roles
+        run: |
+          for role in conductor releaser; do
+            psql "$DATABASE_URL_OWNER" -v ON_ERROR_STOP=1 \
+              -c "ALTER ROLE ryokai_${role} PASSWORD 'ryokai'"
+          done
 
-      - name: build the workers
-        run: cargo build --manifest-path workers/Cargo.toml
+      - name: build the workers and the tests
+        run: |
+          cargo build --locked --manifest-path workers/Cargo.toml -p ryokai-conductor -p ryokai-releaser
+          cargo test --locked --no-run --manifest-path deploy/cluster/tests/Cargo.toml
 
-      # Includes Cilium and cert-manager. Nodes stay NotReady until Cilium is up,
-      # which is expected with flannel disabled.
+      # Nodes stay NotReady until Cilium is up, which is expected with flannel disabled.
       - name: create the cluster
-        run: deploy/cluster/cluster.sh up
+        run: deploy/cluster/cluster.sh up cilium traefik certs sleeping
 
       - name: show what is running
         run: deploy/cluster/cluster.sh status
 
-      # First, because everything else is built on the assumption that it holds.
-      - name: network policy is enforced
-        run: bun test deploy/cluster/tests/network-policy.test.ts
-
-      - name: a revision becomes a live url
-        run: bun test deploy/cluster/tests/revision-to-url.test.ts
-
-      # Needs the buildpack builder in the cluster's registry, which is a 6GB
-      # transfer. Pushed here rather than pulled inside containerd, where it would be
-      # pulled again per node.
-      - name: stage the buildpack builder
+      # By digest, because the schema refuses an image that is not pinned. The cluster
+      # knows the same registry by another name.
+      - name: give the cluster the app the tests release
         run: |
-          docker pull -q paketobuildpacks/builder-jammy-full:latest
-          docker tag paketobuildpacks/builder-jammy-full:latest \
-            localhost:5050/paketo/builder:jammy-full
-          docker push -q localhost:5050/paketo/builder:jammy-full
+          docker build -t localhost:5050/test/app:latest deploy/cluster/tests/app
+          docker push localhost:5050/test/app:latest
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' localhost:5050/test/app:latest | cut -d@ -f2)"
+          [[ "$digest" == sha256:* ]]
+          echo "RYOKAI_TEST_IMAGE=ryokai-registry:5000/test/app@$digest" >> "$GITHUB_ENV"
 
-      - name: a repository becomes a live url
-        run: bun test deploy/cluster/tests/repository-to-url.test.ts
+      # First, because everything else is built on the assumption that it holds.
+      - name: network policies are enforced
+        run: cargo test --locked --manifest-path deploy/cluster/tests/Cargo.toml --test network_policy -- --nocapture
 
-      # Last, because it is the slowest: the archive is batched on a one-minute timer
-      # and the test waits for a real flush rather than shortening it.
-      - name: a printed credential does not reach the archive
-        run: bun test deploy/cluster/tests/log-retention.test.ts
+      # One at a time: they time how long things take, on a small machine.
+      - name: releases are checked before the site is switched to them
+        run: cargo test --locked --manifest-path deploy/cluster/tests/Cargo.toml --test releases -- --nocapture --test-threads=1
 
-      - name: controller logs on failure
+      - name: what the cluster was doing, on failure
         if: failure()
         run: |
-          .bin/kubectl --context k3d-ryokai get pods -A
-          .bin/kubectl --context k3d-ryokai -n kube-system logs -l k8s-app=cilium --tail=50 || true
-          .bin/kubectl --context k3d-ryokai -n ryokai-logs logs -l app.kubernetes.io/name=log-collector --tail=50 || true
-          .bin/kubectl --context k3d-ryokai -n ryokai-system logs -l app.kubernetes.io/name=object-storage --tail=30 || true
-          .bin/kubectl --context k3d-ryokai get events -A --sort-by=.lastTimestamp | tail -40 || true
+          df -h / | tail -1
+          k() { .bin/kubectl --context k3d-ryokai "$@" || true; }
+          k get nodes -o wide
+          k get pods -A -o wide
+          k get deployments,httpscaledobjects,ingress -A
+          k get events -A --sort-by=.lastTimestamp | tail -60
+          k -n keda logs -l app.kubernetes.io/name=keda-add-ons-http --all-containers --tail=40 --prefix
+          psql "$DATABASE_URL_OWNER" -c "SELECT e.region, e.status AS environment, d.trigger, d.status, d.switched_at IS NOT NULL AS switched, d.failure_reason FROM deployments d JOIN environments e ON e.id = d.environment_id ORDER BY d.queued_at" || true

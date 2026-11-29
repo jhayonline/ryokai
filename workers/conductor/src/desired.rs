@@ -39,6 +39,9 @@ pub struct Environment {
 
     /// Empty string means no HTTP readiness probe.
     pub health_check_path: String,
+    /// The page a check of this revision must answer, which tests what the customer's
+    /// code depends on. Empty to check only that it starts.
+    pub release_check_path: String,
     pub sleep_eligible: bool,
     pub idle_threshold_seconds: i32,
 
@@ -196,6 +199,7 @@ mod tests {
             processes: Vec::new(),
             env_vars: None,
             variables_id: None,
+            release_check_path: String::new(),
             check: None,
             keep_awake: false,
             datastores: String::new(),

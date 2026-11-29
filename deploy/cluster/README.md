@@ -98,23 +98,31 @@ locally.
 
 ## Tests
 
+The `cluster` workflow runs these on GitHub's machines, on every push to `main` that
+touches the workers, the migrations or the cluster, and on request for any branch:
+
 ```sh
-bun test deploy/cluster/tests/network-policy.test.ts     # enforcement, both halves
-bun test deploy/cluster/tests/revision-to-url.test.ts    # a row becomes a live URL
-bun test deploy/cluster/tests/repository-to-url.test.ts  # a commit becomes a live URL
-bun test deploy/cluster/tests/log-retention.test.ts      # a printed secret is not archived
-bun test deploy/cluster/tests/redaction-parity.test.ts   # no cluster needed
+gh workflow run cluster.yml --ref <branch>
 ```
+
+That is the way to run them on a slow or metered connection: nothing is downloaded
+here. `.github/workflows/cluster.yml` has the same steps to run by hand. They are in
+Rust, in `deploy/cluster/tests`, and run the real controller and release step.
+
+| Test | What it shows |
+| --- | --- |
+| `network_policy` | Network policies are enforced, both halves |
+| `releases` | A release is checked in a copy that gets no visitors. Bad variables, a wrong password caught by the release check page, a suspension part way, and a release made while asleep all leave the site as it should be |
+
+Two earlier tests were retired with the JavaScript they were written in, and **nothing
+replaces them yet**: a repository being built and going live, which also covers `forge`
+following a build after a restart, and a printed credential staying out of the log
+archive.
 
 The enforcement test is the one that cannot be skipped, and it asserts both halves:
 two namespaces are shown to reach each other **before** a policy exists, then
 default-deny is applied and the same probe is shown to fail. A deny-only test passes
 just as well on a cluster where nothing can reach anything.
-
-The retention test uses a **fresh environment id on every run**. The archive is keyed
-by environment and nothing deletes an object once written, so with a fixed id the test
-passed in seventeen seconds on the objects its previous run had written — green
-without the pipeline having done anything.
 
 ## Looking at the metrics and the archive
 

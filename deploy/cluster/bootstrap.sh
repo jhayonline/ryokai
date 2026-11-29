@@ -131,9 +131,15 @@ tenancy() {
   $K -n ryokai-data rollout status deployment/tenant-cache --timeout=5m
 }
 
-metrics() {
-  echo "==> traefik metrics"
+# Its metrics, and leave to reach the sleeper, which sleeping environments need. Apart
+# from `metrics`, so that a cluster can have the second without the monitoring stack.
+traefik() {
+  echo "==> traefik settings"
   $K apply -f "$ROOT/deploy/cluster/manifests/60-traefik-metrics.yaml"
+}
+
+metrics() {
+  traefik
 
   echo "==> victoriametrics and vmalert"
 
@@ -261,6 +267,7 @@ logs() {
 case "${1:-all}" in
   cilium) cilium ;;
   certs) certs ;;
+  traefik) traefik ;;
   datastores) datastores ;;
   tenancy) tenancy ;;
   metrics) metrics ;;
@@ -279,7 +286,7 @@ case "${1:-all}" in
     tenancy
     ;;
   *)
-    echo "usage: bootstrap.sh [all|cilium|certs|datastores|tenancy|metrics|sleeping|logs]" >&2
+    echo "usage: bootstrap.sh [all|cilium|certs|traefik|datastores|tenancy|metrics|sleeping|logs]" >&2
     exit 1
     ;;
 esac

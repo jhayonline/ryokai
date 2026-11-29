@@ -1189,6 +1189,8 @@ pub struct ProjectSettingsView {
     pub environment_id: String,
     pub branch: String,
     pub root_directory: String,
+    /// Empty when only starting is checked.
+    pub release_check_path: String,
     pub can_change_build: bool,
     /// `None` when the viewer's role cannot see variable names.
     pub variables: Option<VariablesView>,
@@ -1242,18 +1244,20 @@ pub async fn load_project_settings(
         environment_id: found.environment_id.to_string(),
         branch: found.branch,
         root_directory: found.root_directory,
+        release_check_path: found.release_check_path,
         can_change_build: access.can(Capability::EnvironmentDeploy),
         variables,
     }))
 }
 
-/// Saves the branch and folder the next deploy uses.
+/// Saves the branch, folder and release check page the next deploy uses.
 #[server(prefix = "/_fn", endpoint = "save-build-settings")]
 pub async fn save_build_settings(
     workspace: String,
     environment_id: String,
     branch: String,
     root_directory: String,
+    release_check_path: String,
 ) -> Result<FormState, ServerFnError> {
     use crate::backend::{flows, services::environments::BuildSettings};
 
@@ -1264,7 +1268,7 @@ pub async fn save_build_settings(
     let Some(environment) = server::uuid(&environment_id) else {
         return Ok(server::gone());
     };
-    let settings = BuildSettings::normalized(&branch, &root_directory);
+    let settings = BuildSettings::normalized(&branch, &root_directory, &release_check_path);
     Ok(
         match flows::update_build_settings(
             &ctx,

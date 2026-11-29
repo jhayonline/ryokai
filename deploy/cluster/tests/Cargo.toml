@@ -1,0 +1,23 @@
+# The platform on a real cluster: the real controller and release step, real pods, and
+# requests that come in the way a visitor's do.
+#
+# Run by .github/workflows/cluster.yml, which makes the cluster. By hand, see
+# deploy/cluster/README.md. A workspace of its own, so that nothing else runs these:
+# without a cluster they fail, rather than pass having tested nothing.
+
+[package]
+name = "ryokai-cluster-tests"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+
+[dev-dependencies]
+aes-gcm = "0.10"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "sync"] }
+tokio-postgres = { version = "0.7", features = ["with-uuid-1"] }
+uuid = { version = "1", features = ["v4"] }

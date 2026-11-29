@@ -142,6 +142,7 @@ impl Store {
                         w.slug  AS workspace_slug,
                         r.id    AS revision_id,
                         r.version,
+                        r.release_check_path,
                         a.image_ref,
                         rp.id   AS runtime_profile_id,
                         rp.health_check_path,
@@ -268,6 +269,7 @@ impl Store {
                     custom_hostnames: row.get("custom_hostnames"),
                     primary_hostname: row.get("primary_hostname"),
                     health_check_path: row.get("health_check_path"),
+                    release_check_path: row.get("release_check_path"),
                     sleep_eligible: row.get("sleep_eligible"),
                     // Read here rather than filtered out of the query: a suspended
                     // environment still has to be reconciled, because its namespace,

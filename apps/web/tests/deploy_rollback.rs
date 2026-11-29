@@ -405,6 +405,34 @@ async fn a_rollback_does_not_bring_back_replaced_variables() {
 
 #[tokio::test]
 #[serial_test::file_serial]
+async fn a_rollback_keeps_the_release_check_page_its_code_has() {
+    let app = boot().await;
+    changed_variables(&app).await;
+    // Revision 1 predates the page the customer has since added.
+    app.owner()
+        .execute_unprepared(&format!(
+            "UPDATE environments SET release_check_path = '/ready';
+             UPDATE revisions SET release_check_path = '/ready' WHERE id = '{REV_2}'"
+        ))
+        .await
+        .unwrap();
+
+    let rolled = roll_back_with(&app, REV_1, Variables::Current)
+        .await
+        .unwrap();
+    assert_eq!(rolled.revision, Some(3));
+    assert_eq!(
+        text(
+            &app,
+            "SELECT release_check_path || '.' FROM revisions WHERE version = 3"
+        )
+        .await,
+        "."
+    );
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
 async fn a_static_site_stays_free_after_a_rollback() {
     let app = boot().await;
     changed_variables(&app).await;

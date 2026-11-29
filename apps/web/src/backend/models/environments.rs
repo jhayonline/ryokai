@@ -20,6 +20,7 @@ pub struct Model {
     pub active_revision_id: Option<Uuid>,
     pub restart_requested_at: Option<DateTimeWithTimeZone>,
     pub checking_deployment_id: Option<Uuid>,
+    pub release_check_path: String,
     /// The pull request a preview environment belongs to. `None` for production.
     pub source_pull_request: Option<i32>,
     pub created_at: DateTimeWithTimeZone,

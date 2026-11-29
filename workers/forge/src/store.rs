@@ -535,9 +535,9 @@ impl Store {
             .execute(
                 "INSERT INTO environments
                      (project_id, workspace_id, name, kind, branch, root_directory,
-                      region, source_pull_request)
+                      region, source_pull_request, release_check_path)
                  SELECT e.project_id, e.workspace_id, $3, 'preview', $4,
-                        e.root_directory, e.region, $2
+                        e.root_directory, e.region, $2, e.release_check_path
                  FROM environments e
                  JOIN projects    p  ON p.id = e.project_id
                  JOIN git_sources gs ON gs.project_id = p.id

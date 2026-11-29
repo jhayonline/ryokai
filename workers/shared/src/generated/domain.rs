@@ -1154,6 +1154,8 @@ pub struct Environment {
     pub updated_at: DateTime<Utc>,
     /// Set when soft-deleted; excluded from every default query.
     pub deleted_at: Option<DateTime<Utc>>,
+    /// The page a release must answer before it is switched to; empty for none.
+    pub release_check_path: String,
 }
 
 impl Environment {
@@ -1401,6 +1403,8 @@ pub struct Revision {
     /// Human-readable counter per environment: revision 7 of this environment.
     pub version: i32,
     pub created_at: DateTime<Utc>,
+    /// The page a release must answer before it is switched to; empty for none.
+    pub release_check_path: String,
 }
 
 impl Revision {

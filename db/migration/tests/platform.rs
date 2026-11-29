@@ -125,6 +125,7 @@ fn migration_registry_is_exactly_0001_through_0043() {
         "m0046_restart_requested",
         "m0047_releaser_returns",
         "m0048_release_checks",
+        "m0049_release_check_page",
     ];
 
     assert_eq!(actual, expected);
