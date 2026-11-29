@@ -17,7 +17,7 @@ pub async fn promote_ready(
 ) -> Result<()> {
     for work in store.promotable(region).await? {
         match store.promote(&work).await {
-            Ok((revision_id, version)) => {
+            Ok(Some((revision_id, version))) => {
                 tracing::info!(
                     deployment = %work.deployment_id,
                     revision = %revision_id,
@@ -32,6 +32,9 @@ pub async fn promote_ready(
                         &format!("Released as revision {version}. Starting it up."),
                     )
                     .await?;
+            }
+            Ok(None) => {
+                tracing::info!(deployment = %work.deployment_id, "cancelled before it was released");
             }
             Err(error) => {
                 // Left in `releasing` rather than failed: the artifact exists and the

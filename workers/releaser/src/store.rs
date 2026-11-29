@@ -92,12 +92,43 @@ impl Store {
     /// One transaction: an environment pointed at a revision that does not exist, or a
     /// revision nothing points at, are both states somebody would have to be talked
     /// through repairing.
-    pub async fn promote(&mut self, work: &Promotable) -> Result<(Uuid, i32)> {
+    ///
+    /// Returns nothing if the deployment is no longer waiting to be released: a
+    /// rollback cancels it. The environment is locked first, then the deployment, as
+    /// the web tier does. So either the rollback is seen here, or it waits for this
+    /// release and then replaces it, and the two cannot deadlock.
+    pub async fn promote(&mut self, work: &Promotable) -> Result<Option<(Uuid, i32)>> {
         let transaction = self
             .client
             .transaction()
             .await
             .context("opening the release transaction")?;
+
+        let environment = transaction
+            .query_opt(
+                "SELECT 1 FROM environments
+                 WHERE id = $1 AND deleted_at IS NULL
+                 FOR UPDATE",
+                &[&work.environment_id],
+            )
+            .await
+            .context("locking the environment")?;
+
+        // A statement of its own, after the lock, so it sees what was committed while
+        // this waited.
+        let deployment = transaction
+            .query_opt(
+                "SELECT 1 FROM deployments
+                 WHERE id = $1 AND status = 'releasing' AND revision_id IS NULL
+                 FOR UPDATE",
+                &[&work.deployment_id],
+            )
+            .await
+            .context("checking the deployment is still to be released")?;
+
+        if environment.is_none() || deployment.is_none() {
+            return Ok(None);
+        }
 
         // Per environment, so a developer can say "revision 7" and mean something.
         let version: i32 = transaction
@@ -168,7 +199,7 @@ impl Store {
             .await
             .context("committing the release")?;
 
-        Ok((revision_id, version))
+        Ok(Some((revision_id, version)))
     }
 
     /// Deployments that have been promoted and are waiting to serve.
