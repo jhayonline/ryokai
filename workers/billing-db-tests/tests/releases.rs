@@ -23,7 +23,7 @@ fn revision(n: u32) -> String {
 /// What the web tier writes for a rollback, after locking the environment.
 const CANCEL: &str = "UPDATE deployments SET status = 'cancelled', finished_at = now()
     WHERE status IN ('queued', 'detecting', 'building', 'publishing')
-       OR (status = 'releasing' AND revision_id IS NULL)";
+       OR (status = 'releasing' AND switched_at IS NULL)";
 
 async fn world() -> (World, Store) {
     let world = World::new().await;
@@ -86,11 +86,51 @@ async fn history(world: &World, n: u32, trigger: &str, status: &str, ago: &str) 
     };
     world
         .run(&format!(
-            "INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, revision_id, failure_reason, started_at, finished_at)
-             VALUES ('{WORKSPACE}', '{ENVIRONMENT}', '{trigger}', '{status}', 'main', '{}', {reason}, now() - interval '{ago}', now() - interval '{ago}')",
+            "INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, revision_id, failure_reason, started_at, switched_at, finished_at)
+             VALUES ('{WORKSPACE}', '{ENVIRONMENT}', '{trigger}', '{status}', 'main', '{}', {reason}, now() - interval '{ago}', now() - interval '{ago}', now() - interval '{ago}')",
             revision(n)
         ))
         .await;
+}
+
+/// The number of the revision being checked, or zero for none.
+async fn checking(world: &World) -> i64 {
+    world
+        .number(
+            "SELECT coalesce(max(r.version), 0)::bigint AS n FROM environments e
+             JOIN deployments d ON d.id = e.checking_deployment_id
+             JOIN revisions r ON r.id = d.revision_id",
+        )
+        .await
+}
+
+/// A pod of the revision being checked, for deployment `of`, or an ordinary one.
+async fn check_pod(world: &World, of: Option<&str>, phase: &str, stopped: bool) {
+    let of = of.map_or_else(|| "NULL".to_owned(), str::to_owned);
+    let stopped = if stopped { "now()" } else { "NULL" };
+    world
+        .run(&format!(
+            "INSERT INTO replicas (workspace_id, environment_id, revision_id, pod_uid, namespace, pod_name, process_type, phase, started_at, last_seen_at, stopped_at, checking_deployment_id)
+             SELECT '{WORKSPACE}', '{ENVIRONMENT}', d.revision_id, gen_random_uuid()::text, 'ns', 'pod', 'web', '{phase}', now(), now(), {stopped}, {of}
+             FROM environments e JOIN deployments d ON d.id = e.checking_deployment_id"
+        ))
+        .await;
+}
+
+/// Has what is being checked be out of time.
+async fn time_out(world: &World) {
+    world
+        .run("UPDATE revisions SET created_at = now() - interval '1 hour' WHERE id IN (SELECT d.revision_id FROM environments e JOIN deployments d ON d.id = e.checking_deployment_id)")
+        .await;
+    world
+        .run("UPDATE deployments SET started_at = now() - interval '1 hour' WHERE id IN (SELECT checking_deployment_id FROM environments)")
+        .await;
+}
+
+async fn promote(store: &mut Store) {
+    promote_ready(store, REGION, &Metrics::default())
+        .await
+        .unwrap();
 }
 
 async fn check(store: &mut Store) {
@@ -113,8 +153,8 @@ async fn ready(world: &World) {
 async fn released(world: &World, n: u32, trigger: &str, ago: &str) {
     world
         .run(&format!(
-            "INSERT INTO deployments (id, workspace_id, environment_id, trigger, status, source_branch, artifact_id, runtime_profile_id, revision_id, started_at)
-             VALUES ('{DEPLOYMENT}', '{WORKSPACE}', '{ENVIRONMENT}', '{trigger}', 'releasing', 'main', '{ARTIFACT}', '{PROFILE}', '{}', now() - interval '{ago}')",
+            "INSERT INTO deployments (id, workspace_id, environment_id, trigger, status, source_branch, artifact_id, runtime_profile_id, revision_id, started_at, switched_at)
+             VALUES ('{DEPLOYMENT}', '{WORKSPACE}', '{ENVIRONMENT}', '{trigger}', 'releasing', 'main', '{ARTIFACT}', '{PROFILE}', '{}', now() - interval '{ago}', now() - interval '{ago}')",
             revision(n)
         ))
         .await;
@@ -122,15 +162,266 @@ async fn released(world: &World, n: u32, trigger: &str, ago: &str) {
 }
 
 #[tokio::test]
-async fn a_finished_build_is_released() {
+async fn a_finished_build_is_switched_to_only_once_it_passes() {
     let (world, mut store) = world().await;
     ready(&world).await;
 
     for _ in 0..2 {
-        promote_ready(&mut store, REGION, &Metrics::default())
+        promote(&mut store).await;
+        check(&mut store).await;
+        assert_eq!((active(&world).await, checking(&world).await), (3, 4));
+    }
+    // What is running is not disturbed by it.
+    assert_eq!(
+        world
+            .number("SELECT count(*) AS n FROM environments WHERE status = 'running'")
+            .await,
+        1
+    );
+
+    check_pod(&world, Some("d.id"), "ready", false).await;
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (4, 0));
+    assert_eq!(
+        deployments(&world, "status = 'releasing' AND switched_at IS NOT NULL").await,
+        1
+    );
+
+    world
+        .run("UPDATE environments SET status = 'running'")
+        .await;
+    check(&mut store).await;
+    assert_eq!(deployments(&world, "status = 'live'").await, 1);
+}
+
+#[tokio::test]
+async fn a_first_release_has_nothing_to_protect_so_is_not_checked() {
+    let (world, mut store) = world().await;
+    world
+        .run("UPDATE environments SET active_revision_id = NULL, status = 'created'")
+        .await;
+    ready(&world).await;
+
+    promote(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (4, 0));
+    assert_eq!(deployments(&world, "switched_at IS NOT NULL").await, 1);
+}
+
+#[tokio::test]
+async fn only_its_own_ready_pod_passes_a_check() {
+    let (world, mut store) = world().await;
+    ready(&world).await;
+    promote(&mut store).await;
+
+    // One of the same revision that is serving, one from another check of it, and its
+    // own that is not ready or has gone.
+    check_pod(&world, None, "ready", false).await;
+    check_pod(&world, Some("gen_random_uuid()"), "ready", false).await;
+    check_pod(&world, Some("d.id"), "unhealthy", false).await;
+    check_pod(&world, Some("d.id"), "ready", true).await;
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (3, 4));
+
+    check_pod(&world, Some("d.id"), "ready", false).await;
+    check(&mut store).await;
+    assert_eq!(active(&world).await, 4);
+}
+
+#[tokio::test]
+async fn a_release_that_fails_its_check_leaves_everything_as_it_was() {
+    let (world, mut store) = world().await;
+    history(&world, 3, "push", "live", "3 hours").await;
+    // Asleep, so there is no pod that could have been relied on.
+    world
+        .run("UPDATE environments SET status = 'sleeping'")
+        .await;
+    ready(&world).await;
+    promote(&mut store).await;
+    time_out(&world).await;
+
+    for _ in 0..2 {
+        check(&mut store).await;
+        assert_eq!((active(&world).await, checking(&world).await), (3, 0));
+        assert_eq!(
+            world
+                .number("SELECT count(*) AS n FROM environments WHERE status = 'sleeping'")
+                .await,
+            1
+        );
+        assert_eq!(deployments(&world, "status = 'releasing'").await, 0);
+        assert_eq!(
+            deployments(
+                &world,
+                "status = 'failed' AND switched_at IS NULL
+                 AND failure_reason LIKE '%was not switched to it. It is still set to revision 3.%Cause:%'"
+            )
+            .await,
+            1
+        );
+    }
+}
+
+/// Revision 3 is live with the first variables. The customer has since replaced them
+/// with ones that do not work, and deploys.
+async fn deploy_with_bad_variables() -> (World, Store) {
+    let (world, mut store) = world().await;
+    for n in 1..=3 {
+        own_image(&world, n).await;
+    }
+    save_variables(&world, 1, "1 day").await;
+    released_with(&world, 3, 1).await;
+    history(&world, 3, "push", "live", "3 hours").await;
+    save_variables(&world, 2, "1 hour").await;
+    ready(&world).await;
+    promote(&mut store).await;
+    time_out(&world).await;
+    (world, store)
+}
+
+#[tokio::test]
+async fn bad_variables_never_reach_what_is_running() {
+    let (world, mut store) = deploy_with_bad_variables().await;
+
+    // The running code is tried with them, so that replaced ones do not stay in use
+    // only because the new code was broken. But only tried.
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (3, 5));
+    assert_eq!(active_variables(&world).await, 1);
+    assert_eq!(
+        deployments(
+            &world,
+            "failure_reason LIKE '%Now checking revision 3''s code with your current variables, as revision 5.%'"
+        )
+        .await,
+        1
+    );
+
+    time_out(&world).await;
+    for _ in 0..2 {
+        check(&mut store).await;
+        assert_eq!((active(&world).await, checking(&world).await), (3, 0));
+        assert_eq!(active_variables(&world).await, 1);
+    }
+    assert_eq!(
+        deployments(
+            &world,
+            "trigger = 'rollback' AND status = 'failed'
+             AND failure_reason LIKE '%still set to revision 3.%If your current variables are the problem%Cause:%'"
+        )
+        .await,
+        1
+    );
+
+    // The next deploy that fails does not try the same thing again.
+    world
+        .run(&format!(
+            "INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, artifact_id, runtime_profile_id, started_at)
+             VALUES ('{WORKSPACE}', '{ENVIRONMENT}', 'push', 'releasing', 'main', '{ARTIFACT}', '{PROFILE}', now())"
+        ))
+        .await;
+    promote(&mut store).await;
+    time_out(&world).await;
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (3, 0));
+    assert_eq!(deployments(&world, "trigger = 'rollback'").await, 1);
+}
+
+#[tokio::test]
+async fn replaced_variables_go_out_of_use_even_when_the_new_code_is_broken() {
+    let (world, mut store) = deploy_with_bad_variables().await;
+    check(&mut store).await;
+
+    // They were fine: it was the code.
+    check_pod(&world, Some("d.id"), "ready", false).await;
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (5, 0));
+    assert_eq!(active_variables(&world).await, 2);
+}
+
+#[tokio::test]
+async fn running_out_of_money_during_a_check_keeps_the_working_version() {
+    let (world, mut store) = deploy_with_bad_variables().await;
+    // Even if it had just passed.
+    check_pod(&world, Some("d.id"), "ready", false).await;
+    let listed = store.awaiting(REGION).await.unwrap();
+    world
+        .run("UPDATE environments SET status = 'suspended'")
+        .await;
+
+    assert!(!store.switch(&listed[0]).await.unwrap());
+    for _ in 0..2 {
+        check(&mut store).await;
+        // What starts again after a top-up, with the variables it worked with.
+        assert_eq!((active(&world).await, checking(&world).await), (3, 0));
+        assert_eq!(active_variables(&world).await, 1);
+        assert_eq!(
+            world
+                .number("SELECT count(*) AS n FROM environments WHERE status = 'suspended'")
+                .await,
+            1
+        );
+    }
+    assert_eq!(
+        deployments(
+            &world,
+            "status = 'failed' AND failure_reason LIKE '%suspended%'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(deployments(&world, "status = 'releasing'").await, 0);
+}
+
+#[tokio::test]
+async fn a_check_replaced_by_a_rollback_neither_switches_nor_ends_the_new_one() {
+    let (world, mut store) = world().await;
+    ready(&world).await;
+    promote(&mut store).await;
+    check_pod(&world, Some("d.id"), "ready", false).await;
+    let listed = store.awaiting(REGION).await.unwrap();
+    assert!(listed[0].passed);
+
+    // The customer rolls back to revision 1 in between.
+    world.run(CANCEL).await;
+    world
+        .run(&format!(
+            "WITH asked AS (
+                 INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, artifact_id, runtime_profile_id, revision_id, started_at)
+                 VALUES ('{WORKSPACE}', '{ENVIRONMENT}', 'rollback', 'releasing', 'main', '{ARTIFACT}', '{PROFILE}', '{}', now())
+                 RETURNING id
+             )
+             UPDATE environments SET checking_deployment_id = asked.id FROM asked",
+            revision(1)
+        ))
+        .await;
+
+    assert!(!store.switch(&listed[0]).await.unwrap());
+    assert!(
+        store
+            .fail_check(&listed[0], "", "late")
             .await
-            .unwrap();
+            .unwrap()
+            .is_none()
+    );
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (3, 1));
+    assert_eq!(deployments(&world, "status = 'cancelled'").await, 1);
+}
+
+#[tokio::test]
+async fn a_release_gets_its_full_time_again_once_switched_to() {
+    let (world, mut store) = world().await;
+    history(&world, 3, "push", "live", "3 hours").await;
+    ready(&world).await;
+    promote(&mut store).await;
+    time_out(&world).await;
+    check_pod(&world, Some("d.id"), "ready", false).await;
+
+    // Passed at the last moment. The check took an hour; the switch has only begun.
+    for _ in 0..2 {
+        check(&mut store).await;
         assert_eq!(active(&world).await, 4);
+        assert_eq!(deployments(&world, "status = 'releasing'").await, 1);
     }
 }
 
@@ -365,27 +656,46 @@ async fn a_failed_rollback_says_what_is_still_serving() {
 #[tokio::test]
 async fn a_release_does_not_lift_a_suspension() {
     let (world, mut store) = world().await;
+    let suspend = || world.run("UPDATE environments SET status = 'suspended'");
     let suspended =
         || world.number("SELECT count(*) AS n FROM environments WHERE status = 'suspended'");
     ready(&world).await;
+    suspend().await;
+    promote(&mut store).await;
+    assert_eq!(suspended().await, 1);
+    check(&mut store).await;
+    assert_eq!(suspended().await, 1);
+
+    // Nor does a first release, which is switched to at once.
+    let (world, mut store) = self::world().await;
+    world
+        .run("UPDATE environments SET active_revision_id = NULL, status = 'suspended'")
+        .await;
+    ready(&world).await;
+    promote(&mut store).await;
+    assert_eq!(active(&world).await, 4);
+    assert_eq!(
+        world
+            .number("SELECT count(*) AS n FROM environments WHERE status = 'suspended'")
+            .await,
+        1
+    );
+
+    // Nor does taking one back.
+    let (world, mut store) = self::world().await;
     history(&world, 2, "push", "live", "3 hours").await;
+    released(&world, 3, "push", "1 hour").await;
     world
         .run("UPDATE environments SET status = 'suspended'")
         .await;
-
-    promote_ready(&mut store, REGION, &Metrics::default())
-        .await
-        .unwrap();
-    assert_eq!(active(&world).await, 4);
-    assert_eq!(suspended().await, 1);
-
-    // Nor does taking it back. Already out of time, by more than this machine's clock
-    // and the database's can differ.
-    confirm_or_roll_back(&mut store, REGION, Span::minutes(-5), &Metrics::default())
-        .await
-        .unwrap();
+    check(&mut store).await;
     assert_eq!(active(&world).await, 2);
-    assert_eq!(suspended().await, 1);
+    assert_eq!(
+        world
+            .number("SELECT count(*) AS n FROM environments WHERE status = 'suspended'")
+            .await,
+        1
+    );
 }
 
 #[tokio::test]
@@ -501,7 +811,8 @@ async fn a_failed_deploy_does_not_bring_back_replaced_variables() {
     let (world, mut store) = failing_after_a_change().await;
 
     check(&mut store).await;
-    assert_eq!(active(&world).await, 4);
+    // Not switched to yet: it has not been checked.
+    assert_eq!((active(&world).await, checking(&world).await), (3, 4));
     assert_eq!(active_variables(&world).await, 2);
     // Revision 2's code, and revision 2 itself is as it was.
     assert_eq!(
@@ -525,13 +836,16 @@ async fn a_failed_deploy_respects_old_variables_the_customer_chose() {
     let (world, mut store) = failing_after_a_change().await;
     history(&world, 2, "rollback", "live", "90 minutes").await;
     check(&mut store).await;
-    assert_eq!(active(&world).await, 2);
+    assert_eq!((active(&world).await, checking(&world).await), (2, 0));
     assert_eq!(active_variables(&world).await, 1);
 
     // Until they save others, which that choice was not about.
     let (world, mut store) = failing_after_a_change().await;
     history(&world, 2, "rollback", "live", "90 minutes").await;
     save_variables(&world, 3, "80 minutes").await;
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (3, 4));
+    check_pod(&world, Some("d.id"), "ready", false).await;
     check(&mut store).await;
     assert_eq!(active(&world).await, 4);
     assert_eq!(active_variables(&world).await, 3);
@@ -553,7 +867,7 @@ async fn going_back_with_new_variables_is_watched_like_any_release() {
     assert_eq!(
         deployments(
             &world,
-            "status = 'failed' AND failure_reason LIKE '%revision 2''s code with your current variables, as revision 4.%'"
+            "status = 'failed' AND failure_reason LIKE '%Now checking revision 2''s code with your current variables, as revision 4, before switching to it.%'"
         )
         .await,
         1
@@ -561,7 +875,7 @@ async fn going_back_with_new_variables_is_watched_like_any_release() {
     // Static as the build was, which is what keeps it free.
     let watched = "trigger = 'rollback' AND framework = 'static' AND source_branch = 'main'
                    AND source_message LIKE '%after revision 3 did not start'
-                   AND revision_id = (SELECT active_revision_id FROM environments)";
+                   AND revision_id = (SELECT id FROM revisions WHERE version = 4)";
     assert_eq!(
         deployments(&world, &format!("status = 'releasing' AND {watched}")).await,
         1
@@ -573,6 +887,9 @@ async fn going_back_with_new_variables_is_watched_like_any_release() {
         deployments(&world, &format!("status = 'releasing' AND {watched}")).await,
         1
     );
+    check_pod(&world, Some("d.id"), "ready", false).await;
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (4, 0));
     world
         .run("UPDATE environments SET status = 'running'")
         .await;
@@ -597,7 +914,7 @@ async fn going_back_with_new_variables_never_falls_through_to_old_ones() {
 
     for _ in 0..2 {
         check(&mut store).await;
-        assert_eq!(active(&world).await, 4);
+        assert_eq!((active(&world).await, checking(&world).await), (3, 0));
         assert_eq!(active_variables(&world).await, 2);
         assert_eq!(deployments(&world, "status = 'releasing'").await, 0);
         assert_eq!(
@@ -627,7 +944,7 @@ async fn going_back_uses_a_revision_that_already_has_the_new_variables() {
     released_with(&world, 1, 2).await;
 
     check(&mut store).await;
-    assert_eq!(active(&world).await, 1);
+    assert_eq!((active(&world).await, checking(&world).await), (3, 1));
     assert_eq!(world.number("SELECT count(*) AS n FROM revisions").await, 3);
     // Not live before, for all anyone knows, so watched all the same.
     assert_eq!(deployments(&world, "status = 'releasing'").await, 1);
