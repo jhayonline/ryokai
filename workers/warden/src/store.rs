@@ -163,8 +163,10 @@ impl Store {
         .context("opening a sleep window")?;
 
         tx.execute(
+            // Not if it has been suspended since `watched` was read. Only the treasury
+            // lifts that, and a sleeping environment wakes for anyone who visits.
             "UPDATE environments SET status = 'sleeping', updated_at = now()
-             WHERE id = $1 AND status <> 'sleeping'",
+             WHERE id = $1 AND status NOT IN ('sleeping', 'suspended', 'archived')",
             &[&watched.environment_id],
         )
         .await
@@ -219,9 +221,15 @@ impl Store {
         // Back to running rather than to whatever it was: what is actually serving is
         // the controller's to observe, and this is only claiming it is awake.
         tx.execute(
-            "UPDATE environments SET status = 'running', updated_at = now()
+            // `running` only if something answered. This is also how a wake that never
+            // became ready is given up on, and the release step takes `running` to
+            // mean that the revision works.
+            "UPDATE environments
+             SET status = (CASE WHEN $2 THEN 'running' ELSE 'deploying' END)
+                          ::environment_status,
+                 updated_at = now()
              WHERE id = $1 AND status = 'sleeping'",
-            &[&watched.environment_id],
+            &[&watched.environment_id, &(watched.ready_replicas > 0)],
         )
         .await
         .context("marking an environment awake")?;
