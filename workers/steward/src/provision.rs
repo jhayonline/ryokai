@@ -303,42 +303,95 @@ pub async fn create_reader(
     password: &str,
     owner: &str,
 ) -> Result<()> {
-    if !naming::is_safe_identifier(reader) || !naming::is_safe_identifier(owner) {
-        bail!("refusing to create a reader named {reader:?} of {owner:?}");
-    }
-    if !crate::secrets::is_safe_literal(password) {
-        bail!("refusing to write a password that would need escaping");
-    }
-
-    let exists: bool = admin
-        .query_one(
-            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)",
-            &[&reader],
-        )
-        .await
-        .context("checking whether the reader already exists")?
-        .get(0);
-    let verb = if exists { "ALTER" } else { "CREATE" };
-
-    admin
-        .batch_execute(&format!(
-            "{verb} ROLE {reader} WITH LOGIN PASSWORD '{password}' NOSUPERUSER NOCREATEDB \
-             NOCREATEROLE BYPASSRLS"
-        ))
-        .await
-        .context("creating the reader")?;
+    create_member(admin, reader, password, owner, "BYPASSRLS").await?;
     admin
         .batch_execute(&format!(
             "ALTER ROLE {reader} SET default_transaction_read_only = on"
         ))
         .await
-        .context("making the reader read-only")?;
-    admin
-        .batch_execute(&format!("GRANT {owner} TO {reader}"))
-        .await
-        .context("letting the reader read the database")?;
+        .context("making the reader read-only")
+}
 
-    Ok(())
+/// Creates the role a restore writes a customer's database with.
+///
+/// Not the superuser, for the same reason as [`create_reader`]. The restore takes on the
+/// customer's own role, so that everything in the database is theirs. A function that
+/// resets that gets only this role, which can do nothing the customer cannot.
+///
+/// Its password stops working after a day, in case it is never removed.
+pub async fn create_writer(
+    admin: &Client,
+    writer: &str,
+    password: &str,
+    owner: &str,
+) -> Result<()> {
+    let expires = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    create_member(
+        admin,
+        writer,
+        password,
+        owner,
+        &format!("NOBYPASSRLS VALID UNTIL '{expires}'"),
+    )
+    .await
+}
+
+/// Removes the role a restore wrote with.
+pub async fn drop_writer(admin: &Client, writer: &str) -> Result<()> {
+    retire_role(admin, writer).await
+}
+
+/// Creates a login that is a member of a customer's role, and has nothing else but
+/// `attributes`. Can be repeated.
+async fn create_member(
+    admin: &Client,
+    member: &str,
+    password: &str,
+    owner: &str,
+    attributes: &str,
+) -> Result<()> {
+    if !naming::is_safe_identifier(member) || !naming::is_safe_identifier(owner) {
+        bail!("refusing to create {member:?} as a member of {owner:?}");
+    }
+    if !crate::secrets::is_safe_literal(password) {
+        bail!("refusing to write a password that would need escaping");
+    }
+
+    // A member can become the role it belongs to. So one of a superuser is as good as
+    // the superuser, and no customer's role should ever be one.
+    let owner_is_superuser: bool = admin
+        .query_one(
+            "SELECT coalesce(bool_or(rolsuper), false) FROM pg_roles WHERE rolname = $1",
+            &[&owner],
+        )
+        .await
+        .context("checking the customer's role")?
+        .get(0);
+    if owner_is_superuser {
+        bail!("{owner} is a superuser, which no customer's role should be");
+    }
+
+    let exists: bool = admin
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)",
+            &[&member],
+        )
+        .await
+        .context("checking whether the login already exists")?
+        .get(0);
+    let verb = if exists { "ALTER" } else { "CREATE" };
+
+    admin
+        .batch_execute(&format!(
+            "{verb} ROLE {member} WITH LOGIN PASSWORD '{password}' NOSUPERUSER NOCREATEDB \
+             NOCREATEROLE NOREPLICATION {attributes}"
+        ))
+        .await
+        .context("creating the login")?;
+    admin
+        .batch_execute(&format!("GRANT {owner} TO {member}"))
+        .await
+        .context("letting the login act for the customer")
 }
 
 /// Removes the reader once the copy is made, or is not going to be.

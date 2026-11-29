@@ -46,6 +46,8 @@ pub struct PendingRestore {
     pub id: Uuid,
     /// The database to take data out of, as it was named on the source cluster.
     pub source_database: String,
+    /// The customer's role that owns it.
+    pub source_role: String,
     pub source_cluster: String,
     pub recovery_target: DateTime<Utc>,
 
@@ -293,6 +295,7 @@ impl Store {
                 "SELECT r.id,
                         r.recovery_target,
                         source.database_name AS source_database,
+                        source.role_name     AS source_role,
                         source.cluster_name  AS source_cluster,
                         r.target_datastore_id,
                         target.status::text  AS target_status,
@@ -317,6 +320,7 @@ impl Store {
             .map(|row| PendingRestore {
                 id: row.get("id"),
                 source_database: row.get("source_database"),
+                source_role: row.get("source_role"),
                 source_cluster: row.get("source_cluster"),
                 recovery_target: row.get("recovery_target"),
                 target_datastore_id: row.get("target_datastore_id"),
