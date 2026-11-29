@@ -135,6 +135,21 @@ impl Reconciler {
 
         let secrets: Api<Secret> = Api::namespaced(self.client.clone(), &namespace);
         let deployments: Api<Deployment> = Api::namespaced(self.client.clone(), &namespace);
+
+        // Before the new version is applied. Once it is, an environment that went to
+        // sleep could only wake as the new version. Not for a first release, when
+        // there is nothing yet to keep awake.
+        if env.keep_awake
+            && env.web_sleeps()
+            && deployments
+                .get_opt(&naming::deployment("web"))
+                .await
+                .context("reading the web deployment")?
+                .is_some()
+        {
+            self.reconcile_sleeping(env, &namespace).await?;
+        }
+
         for process in &env.processes {
             let name = naming::deployment(&process.process_type);
             let live = deployments

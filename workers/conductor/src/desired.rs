@@ -42,6 +42,10 @@ pub struct Environment {
     pub sleep_eligible: bool,
     pub idle_threshold_seconds: i32,
 
+    /// Whether it must not sleep for now, although it may otherwise. See
+    /// [`crate::store::Store::desired_environments`].
+    pub keep_awake: bool,
+
     /// Stopped for a zero balance or a spending limit.
     ///
     /// Everything the environment owns stays; only the pods go. It is deliberately
@@ -188,6 +192,7 @@ mod tests {
             processes: Vec::new(),
             env_vars: None,
             variables_id: None,
+            keep_awake: false,
             datastores: String::new(),
             restart: String::new(),
         }

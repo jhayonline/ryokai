@@ -77,6 +77,15 @@ impl Store {
     /// namespace whose environment has since gone away, which means a row being
     /// deleted and a row losing its revision are handled by one mechanism rather than
     /// two that can disagree.
+    ///
+    /// `keep_awake` is set for two reasons:
+    ///
+    /// - The revision is being released. Asleep, it would start no pods, and the
+    ///   release step would wait for them, give up, and take it back.
+    /// - It has not served since it was chosen, and an earlier revision's pods still
+    ///   are, or were until ten minutes ago, which allows for one being replaced. They
+    ///   are all that keeps the site up, and sleeping would lose them for good: on
+    ///   waking, the cluster starts only the newest version.
     pub async fn desired_environments(
         &self,
         region: &str,
@@ -137,7 +146,34 @@ impl Store {
                         coalesce(
                           (extract(epoch FROM e.restart_requested_at) * 1000000)::bigint::text,
                           ''
-                        ) AS restart
+                        ) AS restart,
+                        -- See the doc comment. The web process only: nothing else
+                        -- sleeps.
+                        (EXISTS (
+                           SELECT 1 FROM deployments d
+                            WHERE d.environment_id = e.id AND d.revision_id = r.id
+                              AND d.status = 'releasing'
+                         ) OR (
+                           NOT EXISTS (
+                             SELECT 1 FROM replicas p
+                              WHERE p.environment_id = e.id AND p.revision_id = r.id
+                                AND p.process_type = 'web'
+                                AND ((p.phase = 'ready' AND p.stopped_at IS NULL)
+                                     OR p.ready_at >= coalesce(
+                                          (SELECT max(d.started_at) FROM deployments d
+                                            WHERE d.environment_id = e.id
+                                              AND d.revision_id = r.id),
+                                          '-infinity'))
+                           )
+                           AND EXISTS (
+                             SELECT 1 FROM replicas p
+                              WHERE p.environment_id = e.id AND p.revision_id <> r.id
+                                AND p.process_type = 'web'
+                                AND p.ready_at IS NOT NULL
+                                AND (p.stopped_at IS NULL
+                                     OR p.stopped_at > now() - interval '10 minutes')
+                           )
+                         )) AS keep_awake
                  FROM environments e
                  JOIN projects   p  ON p.id  = e.project_id
                  JOIN workspaces w  ON w.id  = e.workspace_id
@@ -190,6 +226,7 @@ impl Store {
                 // replica count changes.
                 suspended: row.get::<_, String>("status") == "suspended",
                 idle_threshold_seconds: row.get("idle_threshold_seconds"),
+                keep_awake: row.get("keep_awake"),
                 processes: self.processes_for(profile_id).await?,
                 env_vars,
                 variables_id: row.get("variables_id"),

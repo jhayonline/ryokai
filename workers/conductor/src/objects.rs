@@ -827,7 +827,8 @@ pub fn http_scaled_object(env: &Environment, base_domain: &str) -> serde_json::V
                 "service": naming::SERVICE,
                 "port": 80,
             },
-            "replicas": { "min": 0, "max": ceiling },
+            // One keeps it awake, and wakes it if it is asleep.
+            "replicas": { "min": i32::from(env.keep_awake), "max": ceiling },
             "scaledownPeriod": env.idle_threshold_seconds,
         }
     })
@@ -1122,6 +1123,7 @@ mod tests {
                 ("SECRET_KEY".to_owned(), "…".to_owned()),
             ])),
             variables_id: Some(VARIABLES),
+            keep_awake: false,
             datastores: String::new(),
             restart: String::new(),
         }
@@ -1629,6 +1631,17 @@ mod tests {
             .and_then(|spec| spec.template.spec.as_ref())
             .map(|pod| secrets_read(pod).map(str::to_owned).collect())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn an_environment_kept_awake_never_goes_to_zero() {
+        let mut sleeper = env();
+        for (keep_awake, min) in [(false, 0), (true, 1)] {
+            sleeper.keep_awake = keep_awake;
+            let scaled = http_scaled_object(&sleeper, "ryokai.test");
+            assert_eq!(scaled["spec"]["replicas"]["min"], min);
+            assert!(scaled["spec"]["replicas"]["max"].as_i64() >= Some(min));
+        }
     }
 
     #[test]
