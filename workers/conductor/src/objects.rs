@@ -1838,6 +1838,7 @@ mod tests {
             release: Box::new(release),
             datastores: Vec::new(),
             data_ready: false,
+            previous_revision_id: None,
             values: BTreeMap::new(),
         });
         checking

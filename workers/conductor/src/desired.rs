@@ -84,12 +84,15 @@ pub struct Environment {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Check {
     pub deployment_id: Uuid,
-    /// The environment as it would be with the revision the copy runs.
+    /// The environment as it would be with the revision the copy runs: the release's,
+    /// then, once that has passed, [`Self::previous_revision_id`].
     pub release: Box<Environment>,
     /// The managed datastores its application would use. The copy never gets these.
     pub datastores: Vec<Datastore>,
     /// Whether the copy's own are ready for it to use.
     pub data_ready: bool,
+    /// The live revision, once it is to be tried on the data the release changed.
+    pub previous_revision_id: Option<Uuid>,
     /// The customer's values for checks only.
     pub values: BTreeMap<String, String>,
 }

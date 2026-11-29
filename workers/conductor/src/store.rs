@@ -122,7 +122,13 @@ impl Store {
             .collect();
         for environment in &mut environments {
             if let Some((deployment, release)) = checks.remove(&environment.environment_id) {
-                environment.check = Some(self.check(deployment, release, secret_key).await?);
+                let mut check = self.check(deployment, release, secret_key).await?;
+                // The release has passed. What is live is now tried on the data it
+                // changed, in its place.
+                if check.previous_revision_id == Some(environment.revision_id) {
+                    check.release = Box::new(environment.clone());
+                }
+                environment.check = Some(check);
             }
         }
 
@@ -163,6 +169,8 @@ impl Store {
                              WHERE deployment_id = $1
                                AND ready_at IS NOT NULL AND removed_at IS NULL
                         ) AS data_ready,
+                        (SELECT previous_revision_id FROM deployments
+                          WHERE id = $1) AS previous_revision_id,
                         (SELECT encrypted_values FROM release_check_variables
                           WHERE environment_id = $2) AS encrypted_values",
                 &[&deployment_id, &release.environment_id],
@@ -181,6 +189,7 @@ impl Store {
             release,
             datastores,
             data_ready: row.get("data_ready"),
+            previous_revision_id: row.get("previous_revision_id"),
             values,
         })
     }
