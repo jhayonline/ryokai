@@ -6,7 +6,7 @@ use ryokai_web_ui::backend::{
     auth::rbac::Capability,
     services::{
         Refused,
-        deployments::{self, RevisionState},
+        deployments::{self, RevisionState, Variables},
     },
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, prelude::Uuid};
@@ -153,10 +153,18 @@ async fn an_observer_can_neither_deploy_nor_roll_back() {
         Refused::Forbidden(Capability::EnvironmentDeploy)
     );
     assert_eq!(
-        deployments::roll_back(app.app_db(), MINE, OBSERVER, WEB_ENV, REV_1, None)
-            .await
-            .unwrap()
-            .unwrap_err(),
+        deployments::roll_back(
+            app.app_db(),
+            MINE,
+            OBSERVER,
+            WEB_ENV,
+            REV_1,
+            Variables::Current,
+            None
+        )
+        .await
+        .unwrap()
+        .unwrap_err(),
         Refused::Forbidden(Capability::EnvironmentDeploy)
     );
     assert_eq!(status_of(&app, QUEUED).await, "queued");
@@ -166,10 +174,18 @@ async fn an_observer_can_neither_deploy_nor_roll_back() {
 #[serial_test::file_serial]
 async fn a_rollback_moves_the_pointer_without_a_build() {
     let app = boot().await;
-    let released = deployments::roll_back(app.app_db(), MINE, OWNER, WEB_ENV, REV_1, None)
-        .await
-        .unwrap()
-        .expect("an earlier revision may be put back");
+    let released = deployments::roll_back(
+        app.app_db(),
+        MINE,
+        OWNER,
+        WEB_ENV,
+        REV_1,
+        Variables::Current,
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("an earlier revision may be put back");
     assert_eq!(released.superseded, 3);
     // Built but not released: left alone, it would be released over the rollback.
     for cancelled in [QUEUED, BUILDING, RELEASING] {
@@ -207,10 +223,18 @@ async fn a_rollback_leaves_a_deployment_that_was_already_released() {
         .await
         .unwrap();
 
-    let released = deployments::roll_back(app.app_db(), MINE, OWNER, WEB_ENV, REV_1, None)
-        .await
-        .unwrap()
-        .expect("an earlier revision may be put back");
+    let released = deployments::roll_back(
+        app.app_db(),
+        MINE,
+        OWNER,
+        WEB_ENV,
+        REV_1,
+        Variables::Current,
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("an earlier revision may be put back");
 
     // The release step sees that the environment has moved on, and closes it.
     assert_eq!(released.superseded, 2);
@@ -219,10 +243,18 @@ async fn a_rollback_leaves_a_deployment_that_was_already_released() {
 
 /// Rolls back to revision 1, which does not start, as the release step leaves it.
 async fn failed_rollback(app: &TestApp) {
-    let rollback = deployments::roll_back(app.app_db(), MINE, OWNER, WEB_ENV, REV_1, None)
-        .await
-        .unwrap()
-        .expect("an earlier revision may be put back");
+    let rollback = deployments::roll_back(
+        app.app_db(),
+        MINE,
+        OWNER,
+        WEB_ENV,
+        REV_1,
+        Variables::Current,
+        None,
+    )
+    .await
+    .unwrap()
+    .expect("an earlier revision may be put back");
     app.owner()
         .execute_unprepared(&format!(
             "UPDATE deployments SET status = 'failed', failure_reason = 'It did not start'
@@ -256,9 +288,230 @@ async fn states(app: &TestApp) -> Vec<(i32, bool, RevisionState)> {
 }
 
 async fn retry(app: &TestApp) -> Result<deployments::Queued, Refused> {
-    deployments::roll_back(app.app_db(), MINE, OWNER, WEB_ENV, REV_1, None)
+    deployments::roll_back(
+        app.app_db(),
+        MINE,
+        OWNER,
+        WEB_ENV,
+        REV_1,
+        Variables::Current,
+        None,
+    )
+    .await
+    .unwrap()
+}
+
+const OLD: Uuid = Uuid::from_u128(0x501);
+const NEW: Uuid = Uuid::from_u128(0x502);
+
+/// Both revisions shipped with the `OLD` variables, and the customer has since saved
+/// `NEW` ones. Revision 1 is a static site.
+async fn changed_variables(app: &TestApp) {
+    app.owner()
+        .execute_unprepared(&format!(
+            "INSERT INTO secret_bundles (id, workspace_id, environment_id, version, encrypted_values, key_count)
+                 VALUES ('{OLD}', '{MINE}', '{WEB_ENV}', 1, decode(repeat('00', 28), 'hex'), 1),
+                        ('{NEW}', '{MINE}', '{WEB_ENV}', 2, decode(repeat('11', 28), 'hex'), 1);
+             UPDATE revisions SET secret_bundle_id = '{OLD}' WHERE environment_id = '{WEB_ENV}';
+             INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, framework, artifact_id, revision_id, started_at, finished_at, queued_at)
+                 SELECT workspace_id, environment_id, 'push', 'live', 'main', 'static', artifact_id, id, now(), now(), now() - interval '1 day'
+                 FROM revisions WHERE id = '{REV_1}'"
+        ))
         .await
-        .unwrap()
+        .unwrap();
+}
+
+/// What the environment is set to: the revision's number and its variables' version.
+const SET_TO: &str = "SELECT r.version || ' with variables ' || coalesce(b.version::text, 'none')
+    FROM environments e
+    JOIN revisions r ON r.id = e.active_revision_id
+    LEFT JOIN secret_bundles b ON b.id = r.secret_bundle_id
+    WHERE e.name = 'production'";
+
+async fn roll_back_with(
+    app: &TestApp,
+    revision: Uuid,
+    variables: Variables,
+) -> Result<deployments::Queued, Refused> {
+    deployments::roll_back(
+        app.app_db(),
+        MINE,
+        OWNER,
+        WEB_ENV,
+        revision,
+        variables,
+        None,
+    )
+    .await
+    .unwrap()
+}
+
+async fn fail(app: &TestApp, deployment: Uuid) {
+    app.owner()
+        .execute_unprepared(&format!(
+            "UPDATE deployments SET status = 'failed', failure_reason = 'It did not start'
+             WHERE id = '{deployment}'"
+        ))
+        .await
+        .unwrap();
+}
+
+const REVISIONS: &str = "SELECT count(*)::text FROM revisions r JOIN environments e ON e.id = r.environment_id WHERE e.name = 'production'";
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_rollback_does_not_bring_back_replaced_variables() {
+    let app = boot().await;
+    changed_variables(&app).await;
+
+    let rolled = roll_back_with(&app, REV_1, Variables::default())
+        .await
+        .unwrap();
+    assert_eq!(rolled.revision, Some(3));
+    assert_eq!(text(&app, SET_TO).await, "3 with variables 2");
+    // The same code and shape, and revision 1 itself is as it was.
+    assert_eq!(
+        text(
+            &app,
+            &format!(
+                "SELECT count(*)::text FROM revisions old, revisions new
+             WHERE old.id = '{REV_1}' AND old.secret_bundle_id = '{OLD}' AND new.version = 3
+               AND new.artifact_id = old.artifact_id
+               AND new.runtime_profile_id = old.runtime_profile_id"
+            )
+        )
+        .await,
+        "1"
+    );
+    assert_eq!(
+        text(&app, "SELECT concat_ws(' ', after->>'version', after->>'variables', after->>'askedForRevisionId') FROM audit_log_entries WHERE action = 'environment.rolled_back'").await,
+        format!("3 current {REV_1}")
+    );
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_static_site_stays_free_after_a_rollback() {
+    let app = boot().await;
+    changed_variables(&app).await;
+    roll_back_with(&app, REV_1, Variables::Current)
+        .await
+        .unwrap();
+
+    // The meter's own condition, for the revision now in use.
+    assert_eq!(
+        text(&app, "SELECT count(*)::text FROM deployments built JOIN environments e ON e.active_revision_id = built.revision_id WHERE built.framework = 'static' AND e.name = 'production'").await,
+        "1"
+    );
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_revisions_old_variables_come_back_only_when_asked_for() {
+    let app = boot().await;
+    changed_variables(&app).await;
+
+    let rolled = roll_back_with(&app, REV_1, Variables::Original)
+        .await
+        .unwrap();
+    assert_eq!(rolled.revision, Some(1));
+    assert_eq!(text(&app, SET_TO).await, "1 with variables 1");
+    assert_eq!(text(&app, REVISIONS).await, "2");
+
+    // They were the problem. Trying again with the current ones is a new revision, so
+    // its pods are replaced without asking for a restart.
+    fail(&app, rolled.deployment_id).await;
+    let retried = roll_back_with(&app, REV_1, Variables::Current)
+        .await
+        .unwrap();
+    assert_eq!(retried.revision, Some(3));
+    assert_eq!(text(&app, SET_TO).await, "3 with variables 2");
+    assert_eq!(text(&app, RESTART).await, "");
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn asking_again_does_not_make_another_revision() {
+    let app = boot().await;
+    changed_variables(&app).await;
+    let first = roll_back_with(&app, REV_1, Variables::Current)
+        .await
+        .unwrap();
+
+    // Asked for as either, it is the one already starting.
+    let third =
+        Uuid::parse_str(&text(&app, "SELECT id::text FROM revisions WHERE version = 3").await)
+            .unwrap();
+    for revision in [REV_1, third] {
+        assert_eq!(
+            roll_back_with(&app, revision, Variables::Current)
+                .await
+                .unwrap_err(),
+            Refused::StillStarting
+        );
+    }
+
+    // And a retry is of that one, so it needs the restart.
+    fail(&app, first.deployment_id).await;
+    let again = roll_back_with(&app, REV_1, Variables::Current)
+        .await
+        .unwrap();
+    assert_eq!(again.revision, Some(3));
+    assert_ne!(text(&app, RESTART).await, "");
+    assert_eq!(text(&app, REVISIONS).await, "3");
+
+    // Unless the variables have changed again, which may be the fix.
+    fail(&app, again.deployment_id).await;
+    app.owner()
+        .execute_unprepared(&format!(
+            "INSERT INTO secret_bundles (workspace_id, environment_id, version, encrypted_values, key_count)
+             VALUES ('{MINE}', '{WEB_ENV}', 3, decode(repeat('22', 28), 'hex'), 1)"
+        ))
+        .await
+        .unwrap();
+    roll_back_with(&app, third, Variables::Current)
+        .await
+        .unwrap();
+    assert_eq!(text(&app, SET_TO).await, "4 with variables 3");
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn the_serving_revision_is_refused_even_if_its_variables_changed() {
+    let app = boot().await;
+    changed_variables(&app).await;
+    for variables in [Variables::Current, Variables::Original] {
+        assert_eq!(
+            roll_back_with(&app, REV_2, variables).await.unwrap_err(),
+            Refused::AlreadyServing
+        );
+    }
+    assert_eq!(text(&app, REVISIONS).await, "2");
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn the_list_says_which_revisions_have_old_variables() {
+    let app = boot().await;
+    let changed = || async {
+        deployments::revisions(app.app_db(), MINE, OWNER, WEB_ENV)
+            .await
+            .unwrap()
+            .unwrap()
+            .iter()
+            .map(|revision| revision.variables_changed)
+            .collect::<Vec<_>>()
+    };
+    // Never any variables: nothing to choose between.
+    assert_eq!(changed().await, [false, false]);
+
+    changed_variables(&app).await;
+    assert_eq!(changed().await, [true, true]);
+
+    roll_back_with(&app, REV_1, Variables::Current)
+        .await
+        .unwrap();
+    assert_eq!(changed().await, [false, true, true]);
 }
 
 const RESTART: &str = "SELECT coalesce(max(restart_requested_at)::text, '') FROM environments";
@@ -401,17 +654,33 @@ async fn a_rollback_does_not_lift_a_suspension() {
 async fn the_serving_revision_and_another_environments_revision_are_refused() {
     let app = boot().await;
     assert_eq!(
-        deployments::roll_back(app.app_db(), MINE, OWNER, WEB_ENV, REV_2, None)
-            .await
-            .unwrap()
-            .unwrap_err(),
+        deployments::roll_back(
+            app.app_db(),
+            MINE,
+            OWNER,
+            WEB_ENV,
+            REV_2,
+            Variables::Current,
+            None
+        )
+        .await
+        .unwrap()
+        .unwrap_err(),
         Refused::AlreadyServing
     );
     assert_eq!(
-        deployments::roll_back(app.app_db(), MINE, OWNER, WEB_ENV, OTHER_REV, None)
-            .await
-            .unwrap()
-            .unwrap_err(),
+        deployments::roll_back(
+            app.app_db(),
+            MINE,
+            OWNER,
+            WEB_ENV,
+            OTHER_REV,
+            Variables::Current,
+            None
+        )
+        .await
+        .unwrap()
+        .unwrap_err(),
         Refused::NotFound
     );
     assert_eq!(

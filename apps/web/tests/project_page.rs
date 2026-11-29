@@ -335,6 +335,43 @@ async fn deploy_roll_back_and_retake_answer_in_words() {
     assert!(html.contains(">not started<") && html.contains("Try again"));
     assert!(retry().await.notice.unwrap().starts_with("Rolling back"));
 
+    // Once the variables change there are two ways to do it, and a warning.
+    assert!(!page().await.contains("with current variables"));
+    app.owner()
+        .execute_unprepared(&format!(
+            "INSERT INTO secret_bundles (workspace_id, environment_id, version, encrypted_values, key_count)
+             SELECT workspace_id, id, 1, decode(repeat('00', 28), 'hex'), 1
+             FROM environments WHERE id = '{WEB_ENV}'"
+        ))
+        .await
+        .unwrap();
+    let html = page().await;
+    for expected in [
+        "Roll back with current variables",
+        "Roll back with its old variables",
+        "replaced because they leaked",
+    ] {
+        assert!(html.contains(expected), "missing {expected:?}");
+    }
+
+    // A choice it does not know is refused, not guessed, and changes nothing.
+    let rollback = |variables: &'static str| {
+        submit(
+            "roll-back",
+            vec![
+                ("workspace", "ama-studio".into()),
+                ("environment_id", env.clone()),
+                ("revision_id", REV_2.to_string()),
+                ("variables", variables.into()),
+            ],
+        )
+    };
+    assert!(rollback("oldest").await.notice.is_none());
+    assert_eq!(
+        rollback("original").await.notice.as_deref(),
+        Some("Rolling back. Revision 2 is starting.")
+    );
+
     let first = submit(
         "retake-picture",
         vec![

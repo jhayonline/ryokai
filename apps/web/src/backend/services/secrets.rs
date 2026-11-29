@@ -2,8 +2,9 @@
 //!
 //! An environment's variables are one encrypted set per version in `secret_bundles`.
 //! `releaser` attaches the newest version to each new revision and `conductor`
-//! decrypts it into the running site's Kubernetes Secret, so a rollback brings back
-//! the variables a revision shipped with. Versions are never edited (m0042).
+//! decrypts it into the running site's Kubernetes Secret. A rollback uses the newest
+//! version too, unless the customer asks for the one the revision shipped with, which
+//! can hold values replaced since. Versions are never edited (m0042).
 //!
 //! The byte layout is `nonce(12) || ciphertext || tag(16)`, AES-256-GCM over a JSON
 //! object of strings: exactly what `workers/conductor/src/secrets.rs` opens.

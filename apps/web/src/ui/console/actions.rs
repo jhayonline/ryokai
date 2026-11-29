@@ -688,6 +688,8 @@ pub struct RevisionLine {
     /// What the button does, `Roll back` or `Try again`; empty for no button, as it is
     /// for anyone who may not deploy.
     pub action: String,
+    /// Whether the variables have changed since, so there are two ways to do it.
+    pub variables_changed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -813,6 +815,7 @@ pub async fn load_project(
                         .map_or("—", |commit| &commit[..commit.len().min(7)]),
                     &revision.image_digest[..revision.image_digest.len().min(19)]
                 ),
+                variables_changed: revision.variables_changed,
                 state: match revision.state {
                     RevisionState::Serving => "serving",
                     RevisionState::Starting => "starting",
@@ -876,14 +879,16 @@ pub async fn deploy_environment(
     )
 }
 
-/// Puts an earlier revision back into service, without a build.
+/// Puts an earlier revision back into service, without a build. `variables` is
+/// `original` for the ones it was released with; left out, it is the current ones.
 #[server(prefix = "/_fn", endpoint = "roll-back")]
 pub async fn roll_back_to(
     workspace: String,
     environment_id: String,
     revision_id: String,
+    #[server(default)] variables: String,
 ) -> Result<FormState, ServerFnError> {
-    use crate::backend::flows;
+    use crate::backend::{flows, services::deployments::Variables};
 
     let (ctx, request) = crate::ui::auth::actions::server::context()?;
     let Some((user, access)) = server::viewer_in(&workspace).await? else {
@@ -894,6 +899,12 @@ pub async fn roll_back_to(
     else {
         return Ok(server::gone());
     };
+    let variables = match variables.as_str() {
+        "" | "current" => Variables::Current,
+        "original" => Variables::Original,
+        // Never guessed: the wrong one could bring back a leaked key.
+        _ => return Ok(server::gone()),
+    };
     Ok(
         match flows::roll_back(
             &ctx,
@@ -901,13 +912,15 @@ pub async fn roll_back_to(
             &user,
             environment,
             revision,
+            variables,
             request,
         )
         .await?
         {
-            Ok(_) => FormState::notice(
-                "Rolling back. The earlier revision is being put back in service.",
-            ),
+            Ok(queued) => FormState::notice(match queued.revision {
+                Some(version) => format!("Rolling back. Revision {version} is starting."),
+                None => "Rolling back.".to_owned(),
+            }),
             Err(refusal) => server::refused(refusal),
         },
     )

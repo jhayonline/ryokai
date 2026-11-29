@@ -320,12 +320,14 @@ pub async fn deploy(
 /// # Errors
 ///
 /// Returns an error for infrastructure failures only.
+#[allow(clippy::too_many_arguments)]
 pub async fn roll_back(
     ctx: &AppContext,
     workspace_id: Uuid,
     actor: &CurrentUser,
     environment_id: Uuid,
     revision_id: Uuid,
+    variables: deployments::Variables,
     request: RequestContext,
 ) -> loco_rs::Result<Result<deployments::Queued, WorkspaceRefusal>> {
     if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
@@ -338,6 +340,7 @@ pub async fn roll_back(
             actor.user_id,
             environment_id,
             revision_id,
+            variables,
             Some(request),
         )
         .await?,

@@ -61,6 +61,9 @@ struct LogQuery {
 #[serde(rename_all = "camelCase")]
 struct RollbackRequest {
     revision_id: Uuid,
+    /// `current` (the default) or `original`.
+    #[serde(default)]
+    variables: deployments::Variables,
 }
 
 fn timestamp(value: &DateTimeWithTimeZone) -> String {
@@ -184,6 +187,7 @@ async fn revisions(
                 "imageDigest": revision.image_digest,
                 "createdAt": timestamp(&revision.created_at),
                 "current": revision.current,
+                "variablesChanged": revision.variables_changed,
                 "state": revision.state.as_str(),
                 "serving": revision.state == deployments::RevisionState::Serving,
             })
@@ -230,13 +234,18 @@ async fn roll_back(
         &user,
         environment,
         body.revision_id,
+        body.variables,
         request_context(&headers),
     )
     .await??;
     Ok((
         StatusCode::CREATED,
         Json(json!({
-            "deployment": { "id": queued.deployment_id, "superseded": queued.superseded }
+            "deployment": {
+                "id": queued.deployment_id,
+                "superseded": queued.superseded,
+                "revision": queued.revision,
+            }
         })),
     )
         .into_response())

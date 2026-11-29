@@ -9,6 +9,7 @@ use sea_orm::{
     prelude::{DateTimeWithTimeZone, Uuid},
 };
 
+use serde::Deserialize;
 use serde_json::json;
 
 use super::{
@@ -83,7 +84,27 @@ pub struct RevisionRow {
     /// what was serving before keeps doing so until this one is ready.
     pub current: bool,
     pub state: RevisionState,
+    /// Whether the environment's variables have changed since this was released, so
+    /// that a rollback to it has to choose between them. See [`Variables`].
+    pub variables_changed: bool,
 }
+
+/// Which variables a rollback runs an earlier revision's code with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Variables {
+    /// The environment's current ones. The default, because the revision's own can hold
+    /// a password that has since been replaced, or a key that was replaced because it
+    /// leaked and may still work.
+    #[default]
+    Current,
+    /// The ones it was released with, for when a change to them is what went wrong.
+    Original,
+}
+
+/// The id of environment `e`'s newest variables, or null if it has never had any.
+const NEWEST_VARIABLES: &str = "(SELECT b.id FROM secret_bundles b
+       WHERE b.environment_id = e.id ORDER BY b.version DESC LIMIT 1)";
 
 /// What a revision is doing, whatever the environment is set to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,6 +384,8 @@ pub async fn revisions(
             format!(
                 "SELECT r.id, r.version, a.source_commit, a.image_digest, r.created_at,
                         (e.active_revision_id = r.id) IS TRUE AS current,
+                        r.secret_bundle_id IS DISTINCT FROM {NEWEST_VARIABLES}
+                            AS variables_changed,
                         {REVISION_STATE}
                  FROM revisions r
                  JOIN artifacts a ON a.id = r.artifact_id
@@ -386,6 +409,7 @@ pub async fn revisions(
                 created_at: revision.try_get("", "created_at")?,
                 current: revision.try_get("", "current")?,
                 state: RevisionState::read(revision)?,
+                variables_changed: revision.try_get("", "variables_changed")?,
             })
         })
         .collect::<loco_rs::Result<_>>()?;
@@ -398,6 +422,9 @@ pub struct Queued {
     pub deployment_id: Uuid,
     /// Deployments still in flight for the environment that this one cancelled.
     pub superseded: u64,
+    /// For a rollback, the number of the revision the environment is now set to. Not
+    /// the one asked for when that one's code is run with newer variables.
+    pub revision: Option<i32>,
 }
 
 /// What a new deploy cancels. A deployment already `releasing` is left to finish: it
@@ -523,13 +550,131 @@ pub async fn deploy(
     Ok(Ok(Queued {
         deployment_id,
         superseded,
+        revision: None,
     }))
+}
+
+/// A revision that may be released again.
+struct Release {
+    id: Uuid,
+    version: i32,
+    artifact_id: Uuid,
+    runtime_profile_id: Uuid,
+    /// The variables it was released with, and the environment's newest.
+    variables: Option<Uuid>,
+    newest: Option<Uuid>,
+    state: RevisionState,
+}
+
+/// Reads a revision of this environment. Call with the environment's row locked:
+/// saving variables takes the same lock, so the newest cannot change underneath.
+async fn release(
+    tx: &ScopedTx,
+    environment_id: Uuid,
+    revision_id: Uuid,
+) -> loco_rs::Result<Option<Release>> {
+    let Some(row) = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!(
+                "SELECT r.id, r.version, r.artifact_id, r.runtime_profile_id,
+                        r.secret_bundle_id AS variables, {NEWEST_VARIABLES} AS newest,
+                        {REVISION_STATE}
+                 FROM revisions r
+                 JOIN environments e ON e.id = r.environment_id
+                 WHERE r.id = $1 AND r.environment_id = $2"
+            ),
+            [revision_id.into(), environment_id.into()],
+        ))
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Release {
+        id: row.try_get("", "id")?,
+        version: row.try_get("", "version")?,
+        artifact_id: row.try_get("", "artifact_id")?,
+        runtime_profile_id: row.try_get("", "runtime_profile_id")?,
+        variables: row.try_get("", "variables")?,
+        newest: row.try_get("", "newest")?,
+        state: RevisionState::read(&row)?,
+    }))
+}
+
+/// Why a revision may not be released again, if it may not. The one the environment is
+/// set to may be only if it did not start.
+fn not_again(current: Option<Uuid>, revision: &Release) -> Option<Refused> {
+    if current != Some(revision.id) {
+        return None;
+    }
+    match revision.state {
+        RevisionState::NotStarted => None,
+        RevisionState::Starting => Some(Refused::StillStarting),
+        RevisionState::Serving | RevisionState::Idle => Some(Refused::AlreadyServing),
+    }
+}
+
+/// The revision with this one's code and shape and the environment's newest variables.
+///
+/// An existing one if there is one, so that asking twice does not make two. Otherwise
+/// the next number, which is safe to take while the environment is locked: the release
+/// step takes the same lock before it numbers one.
+async fn with_newest_variables(
+    tx: &ScopedTx,
+    workspace_id: Uuid,
+    environment_id: Uuid,
+    revision: &Release,
+) -> loco_rs::Result<Uuid> {
+    let existing = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT id FROM revisions
+             WHERE environment_id = $1 AND artifact_id = $2 AND runtime_profile_id = $3
+               AND secret_bundle_id IS NOT DISTINCT FROM $4
+             ORDER BY version DESC
+             LIMIT 1",
+            [
+                environment_id.into(),
+                revision.artifact_id.into(),
+                revision.runtime_profile_id.into(),
+                revision.newest.into(),
+            ],
+        ))
+        .await?;
+    if let Some(existing) = existing {
+        return Ok(existing.try_get("", "id")?);
+    }
+
+    Ok(tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO revisions
+                 (workspace_id, environment_id, artifact_id, runtime_profile_id,
+                  secret_bundle_id, version)
+             SELECT $1, $2, $3, $4, $5, coalesce(max(version), 0) + 1
+             FROM revisions WHERE environment_id = $2
+             RETURNING id",
+            [
+                workspace_id.into(),
+                environment_id.into(),
+                revision.artifact_id.into(),
+                revision.runtime_profile_id.into(),
+                revision.newest.into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| loco_rs::Error::string("revision insert returned no row"))?
+        .try_get("", "id")?)
 }
 
 /// Puts an earlier revision back into service, without a build.
 ///
-/// A revision already names an image, a configuration and a shape, so going back to
-/// it is a pointer move. That is why revisions are immutable and kept: a rollback in
+/// A revision already names an image, variables and a shape, so going back to it is a
+/// pointer move, or, with the current variables, a new revision of the same image and
+/// shape (see [`Variables`]). That is why revisions are immutable and kept: a rollback in
 /// an incident must not depend on a builder being available, or on the repository
 /// still containing the commit. A `rollback` deployment records it beside the deploys,
 /// and the release step confirms it as it confirms any other.
@@ -547,6 +692,7 @@ pub async fn roll_back(
     actor: Uuid,
     environment_id: Uuid,
     revision_id: Uuid,
+    variables: Variables,
     request: Option<RequestContext>,
 ) -> loco_rs::Result<Result<Queued, Refused>> {
     let (tx, environment) = match deployer(db, workspace_id, actor, environment_id).await? {
@@ -555,52 +701,53 @@ pub async fn roll_back(
     };
     // Scoped to this environment, so a revision of another one cannot be promoted
     // into it by someone who knows its id.
-    let Some(revision) = tx
-        .conn()
-        .query_one_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            format!(
-                "SELECT r.version, r.artifact_id, r.runtime_profile_id, {REVISION_STATE}
-                 FROM revisions r
-                 JOIN environments e ON e.id = r.environment_id
-                 WHERE r.id = $1 AND r.environment_id = $2"
-            ),
-            [revision_id.into(), environment_id.into()],
-        ))
-        .await?
-    else {
+    let Some(asked) = release(&tx, environment_id, revision_id).await? else {
         return Ok(Err(Refused::NotFound));
     };
     let current: Option<Uuid> = environment.try_get("", "active_revision_id")?;
-    let retry = current == Some(revision_id);
-    if retry {
-        match RevisionState::read(&revision)? {
-            RevisionState::NotStarted => {}
-            RevisionState::Starting => return Ok(Err(Refused::StillStarting)),
-            RevisionState::Serving | RevisionState::Idle => {
-                return Ok(Err(Refused::AlreadyServing));
-            }
-        }
+    if let Some(refused) = not_again(current, &asked) {
+        return Ok(Err(refused));
     }
+
+    // Revisions never change, so its code with other variables is another revision.
+    let revision = if variables == Variables::Current && asked.variables != asked.newest {
+        let id = with_newest_variables(&tx, workspace_id, environment_id, &asked).await?;
+        let Some(revision) = release(&tx, environment_id, id).await? else {
+            return Err(loco_rs::Error::string("the revision to release is missing"));
+        };
+        if let Some(refused) = not_again(current, &revision) {
+            return Ok(Err(refused));
+        }
+        revision
+    } else {
+        asked
+    };
+    let retry = current == Some(revision.id);
     let branch: String = environment.try_get("", "branch")?;
-    let version: i32 = revision.try_get("", "version")?;
     let superseded = cancel(&tx, environment_id, UNRELEASED).await?;
     let deployment_id: Uuid = tx
         .conn()
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
+            // The framework is the build's. The meter reads it to know that a revision
+            // is a static site, which is free, and this may be a new revision's only
+            // deployment.
             "INSERT INTO deployments
                  (workspace_id, environment_id, trigger, status, source_branch, artifact_id,
-                  runtime_profile_id, revision_id, started_at)
-             VALUES ($1, $2, 'rollback', 'releasing', $3, $4, $5, $6, now())
+                  runtime_profile_id, revision_id, started_at, framework)
+             VALUES ($1, $2, 'rollback', 'releasing', $3, $4, $5, $6, now(),
+                     coalesce((SELECT built.framework FROM deployments built
+                                WHERE built.artifact_id = $4 AND built.framework <> 'unknown'
+                                ORDER BY built.queued_at LIMIT 1),
+                              'unknown'))
              RETURNING id",
             [
                 workspace_id.into(),
                 environment_id.into(),
                 branch.into(),
-                revision.try_get::<Uuid>("", "artifact_id")?.into(),
-                revision.try_get::<Uuid>("", "runtime_profile_id")?.into(),
-                revision_id.into(),
+                revision.artifact_id.into(),
+                revision.runtime_profile_id.into(),
+                revision.id.into(),
             ],
         ))
         .await?
@@ -615,7 +762,7 @@ pub async fn roll_back(
                  status = CASE WHEN status = 'suspended' THEN status ELSE 'deploying' END,
                  restart_requested_at = CASE WHEN $3 THEN now() ELSE restart_requested_at END
              WHERE id = $1",
-            [environment_id.into(), revision_id.into(), retry.into()],
+            [environment_id.into(), revision.id.into(), retry.into()],
         ))
         .await?;
     audit::record(
@@ -627,7 +774,16 @@ pub async fn roll_back(
             subject_type: "Environment",
             subject_id: Some(environment_id),
             before: Some(json!({ "revisionId": current })),
-            after: Some(json!({ "revisionId": revision_id, "version": version, "retry": retry })),
+            after: Some(json!({
+                "revisionId": revision.id,
+                "version": revision.version,
+                "retry": retry,
+                "askedForRevisionId": revision_id,
+                "variables": match variables {
+                    Variables::Current => "current",
+                    Variables::Original => "original",
+                },
+            })),
             request,
         },
     )
@@ -636,6 +792,7 @@ pub async fn roll_back(
     Ok(Ok(Queued {
         deployment_id,
         superseded,
+        revision: Some(revision.version),
     }))
 }
 

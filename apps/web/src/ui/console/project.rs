@@ -509,7 +509,16 @@ fn Revisions(
         }
         .into_any();
     }
+    let choose_variables = can_deploy
+        && revisions
+            .iter()
+            .any(|revision| revision.variables_changed && !revision.action.is_empty());
     view! {
+        {choose_variables.then(|| view! {
+            <p class="mt-4 max-w-prose text-sm text-ink-soft">
+                "Your variables have changed since some of these were released. Old variables can include passwords and keys you have replaced, even ones replaced because they leaked. Use them only if a change to your variables is what went wrong."
+            </p>
+        })}
         <ul class="mt-4 divide-y divide-rule border-t border-rule">
             {revisions.into_iter().map(|revision| {
                 let workspace = workspace.clone();
@@ -524,15 +533,26 @@ fn Revisions(
                             })}
                         </span>
                         <span class="min-w-[14rem] flex-1 font-mono text-sm text-ink-faint">{revision.source}</span>
-                        {(can_deploy && !revision.action.is_empty()).then(|| view! {
-                            <ActionForm action=roll_back attr:class="inline">
-                                <input type="hidden" name="workspace" value=workspace/>
-                                <input type="hidden" name="environment_id" value=environment_id/>
-                                <input type="hidden" name="revision_id" value=revision.id/>
-                                <button type="submit" class="text-base text-ink-soft underline decoration-rule hover:text-ink">
-                                    {revision.action}
-                                </button>
-                            </ActionForm>
+                        {(can_deploy && !revision.action.is_empty()).then(|| {
+                            let action = revision.action;
+                            let choices = if revision.variables_changed {
+                                vec![
+                                    ("current", format!("{action} with current variables")),
+                                    ("original", format!("{action} with its old variables")),
+                                ]
+                            } else {
+                                vec![("current", action)]
+                            };
+                            choices.into_iter().map(|(variables, label)| view! {
+                                <RollBackButton
+                                    workspace=workspace.clone()
+                                    environment_id=environment_id.clone()
+                                    revision_id=revision.id.clone()
+                                    variables
+                                    label
+                                    roll_back
+                                />
+                            }).collect_view()
                         })}
                     </li>
                 }
@@ -540,6 +560,29 @@ fn Revisions(
         </ul>
     }
     .into_any()
+}
+
+/// Rolls back to a revision with one choice of variables, `current` or `original`.
+#[component]
+fn RollBackButton(
+    workspace: String,
+    environment_id: String,
+    revision_id: String,
+    variables: &'static str,
+    label: String,
+    roll_back: ServerAction<RollBackTo>,
+) -> impl IntoView {
+    view! {
+        <ActionForm action=roll_back attr:class="inline">
+            <input type="hidden" name="workspace" value=workspace/>
+            <input type="hidden" name="environment_id" value=environment_id/>
+            <input type="hidden" name="revision_id" value=revision_id/>
+            <input type="hidden" name="variables" value=variables/>
+            <button type="submit" class="text-base text-ink-soft underline decoration-rule hover:text-ink">
+                {label}
+            </button>
+        </ActionForm>
+    }
 }
 
 #[component]
