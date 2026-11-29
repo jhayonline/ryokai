@@ -57,7 +57,14 @@ impl World {
             owner,
             address,
         };
-        for role in ["conductor", "forge", "meter", "releaser", "treasury"] {
+        for role in [
+            "conductor",
+            "forge",
+            "meter",
+            "releaser",
+            "treasury",
+            "warden",
+        ] {
             world
                 .run(&format!("ALTER ROLE ryokai_{role} PASSWORD 'test'"))
                 .await;

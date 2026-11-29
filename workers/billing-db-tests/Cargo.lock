@@ -3525,6 +3525,7 @@ dependencies = [
  "ryokai-migration",
  "ryokai-releaser",
  "ryokai-treasury",
+ "ryokai-warden",
  "sea-orm-migration",
  "testcontainers",
  "testcontainers-modules",
@@ -3639,6 +3640,20 @@ dependencies = [
  "chrono",
  "ryokai-shared",
  "serde_json",
+ "tokio",
+ "tokio-postgres",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "ryokai-warden"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "ryokai-shared",
  "tokio",
  "tokio-postgres",
  "tracing",

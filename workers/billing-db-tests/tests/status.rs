@@ -1,4 +1,5 @@
-//! What the controller may say about an environment, and when it must not.
+//! What the controller and the warden may say about an environment, when they must
+//! not, and when one has to be kept awake.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -121,4 +122,200 @@ async fn a_retry_reaches_the_pods_as_a_stamp_that_only_a_retry_changes() {
         .run("UPDATE environments SET restart_requested_at = now()")
         .await;
     assert_ne!(stamp().await, first);
+}
+
+async fn kept_awake(world: &World) -> bool {
+    let found = conductor(world)
+        .await
+        .desired_environments("accra-1", &[0; 32])
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    found[0].keep_awake
+}
+
+/// A deployment of `CHOSEN`, started `ago`.
+async fn deployed(world: &World, status: &str, ago: &str) {
+    let reason = if status == "failed" {
+        "'It did not start'"
+    } else {
+        "NULL"
+    };
+    world
+        .run(&format!(
+            "INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, revision_id, failure_reason, started_at)
+             VALUES ('{WORKSPACE}', '{ENVIRONMENT}', 'rollback', '{status}', 'main', '{CHOSEN}', {reason}, now() - interval '{ago}')"
+        ))
+        .await;
+}
+
+/// A pod of `revision`. `ready` and `stopped` are how long ago each was, or never.
+async fn pod(
+    world: &World,
+    revision: &str,
+    (process, phase): (&str, &str),
+    ready: Option<&str>,
+    stopped: Option<&str>,
+) {
+    let ago = |when: Option<&str>| {
+        when.map_or_else(
+            || "NULL".to_owned(),
+            |when| format!("now() - interval '{when}'"),
+        )
+    };
+    world
+        .run(&format!(
+            "INSERT INTO replicas (workspace_id, environment_id, revision_id, pod_uid, namespace, pod_name, process_type, phase, started_at, last_seen_at, ready_at, stopped_at)
+             VALUES ('{WORKSPACE}', '{ENVIRONMENT}', '{revision}', gen_random_uuid()::text, 'ns', 'pod', '{process}', '{phase}', now() - interval '1 day', now(), {}, {})",
+            ago(ready),
+            ago(stopped)
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn a_release_is_kept_awake_until_it_is_decided() {
+    let world = world().await;
+    assert!(!kept_awake(&world).await);
+
+    // With no pods at all, as when it was asleep.
+    deployed(&world, "releasing", "1 minute").await;
+    assert!(kept_awake(&world).await);
+
+    for decided in ["live", "cancelled"] {
+        world
+            .run(&format!("UPDATE deployments SET status = '{decided}'"))
+            .await;
+        assert!(!kept_awake(&world).await, "{decided}");
+    }
+}
+
+#[tokio::test]
+async fn the_last_working_version_is_kept_awake_after_a_failed_release() {
+    let world = world().await;
+    deployed(&world, "failed", "1 hour").await;
+    pod(&world, CHOSEN, ("web", "unhealthy"), None, None).await;
+    // Nothing that works, so nothing to keep.
+    assert!(!kept_awake(&world).await);
+
+    pod(&world, BEFORE, ("web", "ready"), Some("1 day"), None).await;
+    assert!(kept_awake(&world).await);
+
+    // It restarts, and is then lost and not yet replaced.
+    world
+        .run("UPDATE replicas SET phase = 'unhealthy' WHERE phase = 'ready'")
+        .await;
+    assert!(kept_awake(&world).await);
+    world
+        .run("UPDATE replicas SET phase = 'stopped', stopped_at = now() - interval '5 minutes' WHERE ready_at IS NOT NULL")
+        .await;
+    assert!(kept_awake(&world).await);
+
+    // Not replaced at all. There is nothing left to keep, so nothing to pay for.
+    world
+        .run("UPDATE replicas SET stopped_at = now() - interval '11 minutes' WHERE ready_at IS NOT NULL")
+        .await;
+    assert!(!kept_awake(&world).await);
+}
+
+#[tokio::test]
+async fn an_environment_whose_version_has_served_may_sleep() {
+    // Serving now, or asleep having served, with the earlier version's pod only just
+    // gone. Keeping that awake would wake it for nobody.
+    for (phase, stopped) in [("ready", None), ("stopped", Some("1 minute"))] {
+        let world = world().await;
+        deployed(&world, "live", "1 hour").await;
+        pod(
+            &world,
+            BEFORE,
+            ("web", "stopped"),
+            Some("1 day"),
+            Some("2 minutes"),
+        )
+        .await;
+        pod(&world, CHOSEN, ("web", phase), Some("30 minutes"), stopped).await;
+        assert!(!kept_awake(&world).await, "{phase}");
+    }
+}
+
+#[tokio::test]
+async fn having_served_before_it_was_chosen_again_does_not_count() {
+    let world = world().await;
+    pod(
+        &world,
+        CHOSEN,
+        ("web", "stopped"),
+        Some("2 days"),
+        Some("1 day"),
+    )
+    .await;
+    pod(&world, BEFORE, ("web", "ready"), Some("1 day"), None).await;
+    deployed(&world, "failed", "1 hour").await;
+    assert!(kept_awake(&world).await);
+}
+
+#[tokio::test]
+async fn only_web_pods_that_worked_are_worth_keeping_awake() {
+    let world = world().await;
+    deployed(&world, "failed", "1 hour").await;
+    pod(&world, BEFORE, ("worker", "ready"), Some("1 day"), None).await;
+    pod(&world, BEFORE, ("web", "unhealthy"), None, None).await;
+    assert!(!kept_awake(&world).await);
+
+    // And a worker of the chosen version does not mean its site is up.
+    pod(&world, BEFORE, ("web", "ready"), Some("1 day"), None).await;
+    pod(&world, CHOSEN, ("worker", "ready"), Some("1 minute"), None).await;
+    assert!(kept_awake(&world).await);
+}
+
+/// The warden, and what it read about the one environment while it was running.
+async fn warden(world: &World) -> (ryokai_warden::store::Store, ryokai_warden::store::Watched) {
+    world
+        .run("INSERT INTO process_specs (workspace_id, runtime_profile_id, process_type, command, size, replica_floor, replica_ceiling) SELECT workspace_id, id, 'web', '', 'nano', 0, 1 FROM runtime_profiles")
+        .await;
+    let store = ryokai_warden::store::Store::connect(&world.url("warden"))
+        .await
+        .unwrap();
+    let mut watched = store.watched("accra-1").await.unwrap();
+    assert_eq!(watched.len(), 1);
+    (store, watched.remove(0))
+}
+
+#[tokio::test]
+async fn going_to_sleep_does_not_undo_a_suspension() {
+    let world = world().await;
+    let (mut store, watched) = warden(&world).await;
+
+    // Suspended after the warden read it, and before it wrote.
+    for kept in ["suspended", "archived"] {
+        world
+            .run(&format!("UPDATE environments SET status = '{kept}'"))
+            .await;
+        store.record_sleep(&watched).await.unwrap();
+        assert_eq!(with_status(&world, kept).await, 1, "{kept}");
+    }
+
+    world
+        .run("UPDATE environments SET status = 'running'")
+        .await;
+    store.record_sleep(&watched).await.unwrap();
+    assert_eq!(with_status(&world, "sleeping").await, 1);
+}
+
+#[tokio::test]
+async fn a_wake_that_is_given_up_on_is_not_called_running() {
+    for (ready, status) in [(0, "deploying"), (1, "running")] {
+        let world = world().await;
+        let (mut store, mut watched) = warden(&world).await;
+        store.record_sleep(&watched).await.unwrap();
+        watched = store.watched("accra-1").await.unwrap().remove(0);
+        watched.ready_replicas = ready;
+
+        let window = watched.open_window.unwrap();
+        store
+            .record_wake(&watched, window, "request")
+            .await
+            .unwrap();
+        assert_eq!(with_status(&world, status).await, 1, "{ready} ready");
+    }
 }
