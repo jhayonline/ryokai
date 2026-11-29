@@ -33,6 +33,12 @@ pub struct Awaiting {
     pub promoted_at: DateTime<Utc>,
     pub environment_status: String,
     pub active_revision_id: Option<Uuid>,
+    /// Whether the environment was switched to it. Until then it is being checked.
+    pub switched: bool,
+    /// The deployment the environment is checking, if any.
+    pub checking_deployment_id: Option<Uuid>,
+    /// Whether its own check has a pod ready.
+    pub passed: bool,
 }
 
 /// A revision's variables, beside those of the environment's other revisions.
@@ -46,6 +52,15 @@ pub enum Variables {
     NeverChanged,
 }
 
+/// A revision made from a finished build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Promoted {
+    pub revision_id: Uuid,
+    pub version: i32,
+    /// Whether it is being checked, rather than already switched to.
+    pub checking: bool,
+}
+
 /// Where an environment went when a deploy did not start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Returned {
@@ -53,8 +68,9 @@ pub enum Returned {
     Stopped,
     /// To this revision, as it was.
     To(i32),
-    /// To revision `version`: the code of revision `code`, with newer variables.
-    WithNewestVariables { code: i32, version: i32 },
+    /// Nowhere yet: revision `version`, the code of revision `code` with newer
+    /// variables, is being checked first.
+    CheckingNewestVariables { code: i32, version: i32 },
 }
 
 impl std::fmt::Display for Returned {
@@ -64,10 +80,10 @@ impl std::fmt::Display for Returned {
                 "There was no earlier revision to fall back to, so the environment is stopped.",
             ),
             Self::To(version) => write!(f, "Rolled back to revision {version}."),
-            Self::WithNewestVariables { code, version } => write!(
+            Self::CheckingNewestVariables { code, version } => write!(
                 f,
-                "Rolling back to revision {code}'s code with your current variables, as \
-                 revision {version}."
+                "Now checking revision {code}'s code with your current variables, as \
+                 revision {version}, before switching to it."
             ),
         }
     }
@@ -127,7 +143,9 @@ impl Store {
     }
 
     /// Binds the artifact, the shape and the environment's current secrets into a
-    /// revision, and points the environment at it.
+    /// revision, and has it checked before the environment is switched to it.
+    ///
+    /// The first release is switched to at once: there is nothing running to protect.
     ///
     /// One transaction: an environment pointed at a revision that does not exist, or a
     /// revision nothing points at, are both states somebody would have to be talked
@@ -137,7 +155,7 @@ impl Store {
     /// rollback cancels it. The environment is locked first, then the deployment, as
     /// the web tier does. So either the rollback is seen here, or it waits for this
     /// release and then replaces it, and the two cannot deadlock.
-    pub async fn promote(&mut self, work: &Promotable) -> Result<Option<(Uuid, i32)>> {
+    pub async fn promote(&mut self, work: &Promotable) -> Result<Option<Promoted>> {
         let transaction = self
             .client
             .transaction()
@@ -146,7 +164,7 @@ impl Store {
 
         let environment = transaction
             .query_opt(
-                "SELECT 1 FROM environments
+                "SELECT active_revision_id FROM environments
                  WHERE id = $1 AND deleted_at IS NULL
                  FOR UPDATE",
                 &[&work.environment_id],
@@ -166,9 +184,12 @@ impl Store {
             .await
             .context("checking the deployment is still to be released")?;
 
-        if environment.is_none() || deployment.is_none() {
+        let (Some(environment), Some(_)) = (environment, deployment) else {
             return Ok(None);
-        }
+        };
+        let first = environment
+            .get::<_, Option<Uuid>>("active_revision_id")
+            .is_none();
 
         // Per environment, so a developer can say "revision 7" and mean something.
         let version: i32 = transaction
@@ -223,31 +244,35 @@ impl Store {
             .await
             .context("attaching the revision to the deployment")?;
 
-        // The line that makes it production. Everything up to here was preparation.
-        transaction
-            .execute(
-                "UPDATE environments
-                 SET active_revision_id = $2,
-                     -- Only the treasury lifts a suspension.
-                     status = CASE WHEN status = 'suspended' THEN status ELSE 'deploying' END,
-                     updated_at = now()
-                 WHERE id = $1",
-                &[&work.environment_id, &revision_id],
+        if first {
+            switch_to(
+                &transaction,
+                work.environment_id,
+                work.deployment_id,
+                revision_id,
             )
-            .await
-            .context("pointing the environment at the revision")?;
+            .await?;
+        } else {
+            check_next(&transaction, work.environment_id, Some(work.deployment_id)).await?;
+        }
 
         transaction
             .commit()
             .await
             .context("committing the release")?;
 
-        Ok(Some((revision_id, version)))
+        Ok(Some(Promoted {
+            revision_id,
+            version,
+            checking: !first,
+        }))
     }
 
-    /// Deployments that have been promoted and are waiting to serve.
+    /// Deployments with a revision that are being checked, or have been switched to and
+    /// are waiting to serve.
     ///
-    /// Timed from whichever came last, the revision or the deployment. A build's
+    /// Each of the two gets its full time. A check is timed from whichever came last,
+    /// the revision or the deployment. A build's
     /// revision is made once it is ready to start. A rollback's was made long before,
     /// and timed from that it would be out of time before it began, and be taken back
     /// to a revision older still.
@@ -258,9 +283,20 @@ impl Store {
                 "SELECT d.id, d.workspace_id, d.environment_id, d.revision_id,
                         r.version,
                         d.trigger = 'rollback' AS is_rollback,
-                        greatest(r.created_at, d.started_at) AS promoted_at,
+                        coalesce(d.switched_at, greatest(r.created_at, d.started_at))
+                            AS promoted_at,
                         e.status::text AS environment_status,
-                        e.active_revision_id
+                        e.active_revision_id,
+                        d.switched_at IS NOT NULL AS switched,
+                        e.checking_deployment_id,
+                        -- Its own pod, not one that an earlier check of the same
+                        -- revision left, nor one of that revision still serving.
+                        EXISTS (
+                            SELECT 1 FROM replicas p
+                             WHERE p.checking_deployment_id = d.id
+                               AND p.phase = 'ready'
+                               AND p.stopped_at IS NULL
+                        ) AS passed
                  FROM deployments d
                  JOIN environments e ON e.id = d.environment_id
                  JOIN revisions    r ON r.id = d.revision_id
@@ -287,6 +323,9 @@ impl Store {
                 promoted_at: row.get("promoted_at"),
                 environment_status: row.get("environment_status"),
                 active_revision_id: row.get("active_revision_id"),
+                switched: row.get("switched"),
+                checking_deployment_id: row.get("checking_deployment_id"),
+                passed: row.get("passed"),
             })
             .collect())
     }
@@ -337,6 +376,7 @@ impl Store {
                  WHERE p.environment_id = $1
                    AND p.revision_id <> $2
                    AND p.process_type = 'web'
+                   AND p.checking_deployment_id IS NULL
                    AND p.phase = 'ready'
                    AND p.stopped_at IS NULL",
                 &[&work.environment_id, &work.revision_id],
@@ -395,19 +435,123 @@ impl Store {
         Ok(())
     }
 
-    /// Takes the environment back from a deploy that did not start, and fails it.
+    /// Switches the environment to a release that passed its check.
     ///
-    /// Back to the code last in use (see [`last_in_use`]), but never to variables the
+    /// Returns false, having changed nothing, if it is no longer this one being
+    /// checked, or the environment has been suspended: `work` was read earlier.
+    pub async fn switch(&mut self, work: &Awaiting) -> Result<bool> {
+        let transaction = self
+            .client
+            .transaction()
+            .await
+            .context("opening the switch transaction")?;
+
+        let Some(environment) = lock_check(&transaction, work).await? else {
+            return Ok(false);
+        };
+        if environment.suspended {
+            return Ok(false);
+        }
+
+        // The line that makes it production. Everything up to here was preparation.
+        switch_to(
+            &transaction,
+            work.environment_id,
+            work.deployment_id,
+            work.revision_id,
+        )
+        .await?;
+
+        transaction
+            .commit()
+            .await
+            .context("committing the switch")?;
+        Ok(true)
+    }
+
+    /// Fails a release that did not pass its check. The environment was never switched
+    /// to it, so what was running still is.
+    ///
+    /// If that has variables the customer has replaced since, its code is then checked
+    /// with the newest, so that they do not stay in use only because this deploy
+    /// failed. Once: not if this was a rollback, which is also what such a return is,
+    /// and not if those have already failed together. Nor while suspended, when nothing
+    /// can be checked.
+    ///
+    /// Returns the reason recorded, or nothing, having changed nothing, if it is no
+    /// longer this one being checked.
+    pub async fn fail_check(
+        &mut self,
+        work: &Awaiting,
+        advice: &str,
+        cause: &str,
+    ) -> Result<Option<String>> {
+        let transaction = self
+            .client
+            .transaction()
+            .await
+            .context("opening the check transaction")?;
+
+        let Some(environment) = lock_check(&transaction, work).await? else {
+            return Ok(None);
+        };
+
+        let mut next = None;
+        let mut then = String::new();
+        if !work.is_rollback
+            && !environment.suspended
+            && let Some(running) =
+                last_in_use(&transaction, work, environment.active_revision_id).await?
+            && running.variables_replaced
+        {
+            let (id, version) = with_newest_variables(&transaction, work, &running).await?;
+            if !already_failed(&transaction, id).await? {
+                next = Some(
+                    record_return(&transaction, work, id, &environment.branch, &running).await?,
+                );
+                then = format!(
+                    " Now checking revision {}'s code with your current variables, as revision {version}.",
+                    running.version
+                );
+            }
+        }
+        check_next(&transaction, work.environment_id, next).await?;
+
+        let still = environment
+            .active_version
+            .map_or_else(String::new, |version| {
+                format!(" It is still set to revision {version}.")
+            });
+        // The cause last, because a long one is cut short.
+        let reason = truncate(
+            &format!(
+                "Revision {} did not start, so the environment was not switched to it.{still}{then}{advice} Cause: {cause}",
+                work.revision_version
+            ),
+            400,
+        );
+        fail(&transaction, work.deployment_id, &reason).await?;
+
+        transaction
+            .commit()
+            .await
+            .context("committing a failed check")?;
+        Ok(Some(reason))
+    }
+
+    /// Takes the environment back from a deploy that passed its check, was switched to,
+    /// and then did not start, and fails it.
+    ///
+    /// Back to what was last in use (see [`last_in_use`]), but never to variables the
     /// customer has replaced since: they can hold a password that no longer works, or a
-    /// leaked key that still does. If they have been replaced, it is the same code with
-    /// the newest ones. That is a new revision, so it gets a deployment, for the next
-    /// passes to watch. The deployment is a rollback: if it does not start either, it
-    /// stays there, and the customer decides what to try.
+    /// leaked key that still does. If they have been replaced, its code with the newest
+    /// is checked like any release, and the environment stays where it is until that
+    /// passes. The old pods keep serving meanwhile.
     ///
     /// One transaction, with the environment locked throughout. Saving variables takes
     /// the same lock, so the newest cannot change while this chooses. Returns nothing,
     /// having changed nothing, if the environment no longer points at this deployment's
-    /// revision: `work` was read earlier, and a customer may have moved it since.
+    /// revision, or is already checking another: `work` was read earlier.
     pub async fn take_back(
         &mut self,
         work: &Awaiting,
@@ -419,56 +563,49 @@ impl Store {
             .await
             .context("opening the rollback transaction")?;
 
-        let environment = transaction
-            .query_one(
-                "SELECT active_revision_id, branch FROM environments
-                 WHERE id = $1 FOR UPDATE",
-                &[&work.environment_id],
-            )
-            .await
-            .context("locking the environment")?;
-        if environment.get::<_, Option<Uuid>>("active_revision_id") != Some(work.revision_id) {
+        let environment = lock(&transaction, work.environment_id).await?;
+        if environment.active_revision_id != Some(work.revision_id)
+            || environment.checking_deployment_id.is_some()
+        {
             return Ok(None);
         }
 
-        let (target, returned) = match last_in_use(&transaction, work).await? {
-            None => (None, Returned::Stopped),
-            Some(last) if !last.variables_replaced => (Some(last.id), Returned::To(last.version)),
-            Some(last) => {
+        let returned = match last_in_use(&transaction, work, None).await? {
+            Some(last) if last.variables_replaced => {
                 let (id, version) = with_newest_variables(&transaction, work, &last).await?;
-                let message = format!(
-                    "Revision {}'s code with the current variables, after revision {} did not start",
-                    last.version, work.revision_version
-                );
-                record_return(&transaction, work, id, environment.get("branch"), &message).await?;
-                let returned = Returned::WithNewestVariables {
+                let next =
+                    record_return(&transaction, work, id, &environment.branch, &last).await?;
+                check_next(&transaction, work.environment_id, Some(next)).await?;
+                Returned::CheckingNewestVariables {
                     code: last.version,
                     version,
-                };
-                (Some(id), returned)
+                }
+            }
+            last => {
+                // Null when there is nothing to go back to — a first deploy that never
+                // served. The controller stops the workload rather than leaving it to
+                // crash-loop, and nothing is deleted.
+                let target = last.as_ref().map(|last| last.id);
+                transaction
+                    .execute(
+                        // The CASE is cast explicitly: its branches are text literals,
+                        // and assigning text to an enum column is an error rather than
+                        // an implicit conversion.
+                        "UPDATE environments
+                         SET active_revision_id = $2,
+                             status = (CASE WHEN status = 'suspended' THEN 'suspended'
+                                            WHEN $2::uuid IS NULL THEN 'failed'
+                                            ELSE 'deploying' END)
+                                      ::environment_status,
+                             updated_at = now()
+                         WHERE id = $1",
+                        &[&work.environment_id, &target],
+                    )
+                    .await
+                    .context("returning the environment to an earlier revision")?;
+                last.map_or(Returned::Stopped, |last| Returned::To(last.version))
             }
         };
-
-        // Null when there is nothing to go back to — a first deploy that never
-        // served. The controller stops the workload rather than leaving it to
-        // crash-loop, and nothing is deleted.
-        transaction
-            .execute(
-                // The CASE is cast explicitly: its branches are text literals, and
-                // assigning text to an enum column is an error rather than an
-                // implicit conversion.
-                "UPDATE environments
-                 SET active_revision_id = $2,
-                     status = (CASE WHEN status = 'suspended' THEN 'suspended'
-                                    WHEN $2::uuid IS NULL THEN 'failed'
-                                    ELSE 'deploying' END)
-                              ::environment_status,
-                     updated_at = now()
-                 WHERE id = $1",
-                &[&work.environment_id, &target],
-            )
-            .await
-            .context("returning the environment to an earlier revision")?;
 
         // Where it went before the cause. Kubernetes' pull errors repeat the whole
         // image reference three times and run past nine hundred characters, so the
@@ -480,17 +617,7 @@ impl Store {
             ),
             400,
         );
-
-        transaction
-            .execute(
-                "UPDATE deployments
-                 SET status = 'failed', failure_reason = $2,
-                     finished_at = coalesce(finished_at, now()), updated_at = now()
-                 WHERE id = $1",
-                &[&work.deployment_id, &reason],
-            )
-            .await
-            .context("failing the deployment")?;
+        fail(&transaction, work.deployment_id, &reason).await?;
 
         transaction
             .commit()
@@ -545,14 +672,20 @@ struct LastInUse {
 /// A rollback's variables may be old because the customer asked for them over newer
 /// ones. So they count as replaced only by any saved after it; a build's, which were
 /// the newest when it was released, by any at all.
-async fn last_in_use(transaction: &Transaction<'_>, work: &Awaiting) -> Result<Option<LastInUse>> {
+///
+/// Only what the environment was actually switched to. With `running`, only that one.
+async fn last_in_use(
+    transaction: &Transaction<'_>,
+    work: &Awaiting,
+    running: Option<Uuid>,
+) -> Result<Option<LastInUse>> {
     let row = transaction
         .query_opt(
             "SELECT r.id, r.version,
                     newest.id IS NOT NULL
                     AND newest.id IS DISTINCT FROM r.secret_bundle_id
                     AND (d.trigger <> 'rollback'
-                         OR newest.created_at > greatest(r.created_at, d.started_at))
+                         OR newest.created_at > d.switched_at)
                         AS variables_replaced
              FROM deployments d
              JOIN revisions r ON r.id = d.revision_id
@@ -563,10 +696,12 @@ async fn last_in_use(transaction: &Transaction<'_>, work: &Awaiting) -> Result<O
              ) AS newest ON true
              WHERE d.environment_id = $1
                AND d.revision_id <> $2
-               AND (d.status = 'live' OR d.trigger = 'rollback')
-             ORDER BY greatest(r.created_at, d.started_at) DESC
+               AND d.switched_at IS NOT NULL
+               AND ($3::uuid IS NULL OR d.revision_id = $3)
+               AND (d.status = 'live' OR d.trigger = 'rollback' OR $3 IS NOT NULL)
+             ORDER BY d.switched_at DESC
              LIMIT 1",
-            &[&work.environment_id, &work.revision_id],
+            &[&work.environment_id, &work.revision_id, &running],
         )
         .await
         .context("finding the revision to return to")?;
@@ -625,16 +760,21 @@ async fn with_newest_variables(
     Ok((row.get("id"), row.get("version")))
 }
 
-/// Records the deployment that a return to `revision_id` is watched by.
+/// Records the deployment that a return to earlier code is checked and watched by, and
+/// returns its id. It is a rollback, so if it fails there is no other.
 async fn record_return(
     transaction: &Transaction<'_>,
     work: &Awaiting,
     revision_id: Uuid,
     branch: &str,
-    message: &str,
-) -> Result<()> {
-    transaction
-        .execute(
+    code: &LastInUse,
+) -> Result<Uuid> {
+    let message = format!(
+        "Revision {}'s code with the current variables, after revision {} did not start",
+        code.version, work.revision_version
+    );
+    let row = transaction
+        .query_one(
             // The framework is the build's. The meter reads it to know that a revision
             // is a static site, which is free, and this may be its only deployment.
             "INSERT INTO deployments
@@ -648,16 +788,143 @@ async fn record_return(
                                ORDER BY built.queued_at LIMIT 1),
                              'unknown'),
                     r.artifact_id, r.runtime_profile_id, r.id, now()
-             FROM revisions r WHERE r.id = $1",
+             FROM revisions r WHERE r.id = $1
+             RETURNING id",
             &[&revision_id, &branch, &message],
         )
         .await
-        .with_context(|| {
-            format!(
-                "recording the return from revision {}",
-                work.revision_version
-            )
-        })?;
+        .context("recording a return to earlier code")?;
+    Ok(row.get("id"))
+}
+
+/// Whether the latest attempt to release a revision failed.
+async fn already_failed(transaction: &Transaction<'_>, revision_id: Uuid) -> Result<bool> {
+    let row = transaction
+        .query_opt(
+            "SELECT status = 'failed' AS failed FROM deployments
+             WHERE revision_id = $1
+             ORDER BY queued_at DESC, id DESC LIMIT 1",
+            &[&revision_id],
+        )
+        .await
+        .context("reading how a revision's last release went")?;
+    Ok(row.is_some_and(|row| row.get("failed")))
+}
+
+/// An environment, read with its row locked.
+struct Locked {
+    active_revision_id: Option<Uuid>,
+    active_version: Option<i32>,
+    checking_deployment_id: Option<Uuid>,
+    branch: String,
+    suspended: bool,
+}
+
+async fn lock(transaction: &Transaction<'_>, environment_id: Uuid) -> Result<Locked> {
+    let row = transaction
+        .query_one(
+            "SELECT e.active_revision_id, e.checking_deployment_id, e.branch,
+                    e.status = 'suspended' AS suspended,
+                    (SELECT r.version FROM revisions r WHERE r.id = e.active_revision_id)
+                        AS active_version
+             FROM environments e WHERE e.id = $1
+             FOR UPDATE OF e",
+            &[&environment_id],
+        )
+        .await
+        .context("locking the environment")?;
+
+    Ok(Locked {
+        active_revision_id: row.get("active_revision_id"),
+        active_version: row.get("active_version"),
+        checking_deployment_id: row.get("checking_deployment_id"),
+        branch: row.get("branch"),
+        suspended: row.get("suspended"),
+    })
+}
+
+/// Locks the environment, then the deployment, if it is still the one being checked.
+async fn lock_check(transaction: &Transaction<'_>, work: &Awaiting) -> Result<Option<Locked>> {
+    let environment = lock(transaction, work.environment_id).await?;
+
+    // A statement of its own, after the lock, so it sees what was committed while this
+    // waited.
+    let releasing = transaction
+        .query_opt(
+            "SELECT 1 FROM deployments
+             WHERE id = $1 AND status = 'releasing' AND switched_at IS NULL
+             FOR UPDATE",
+            &[&work.deployment_id],
+        )
+        .await
+        .context("checking the deployment is still being checked")?
+        .is_some();
+
+    Ok(
+        (releasing && environment.checking_deployment_id == Some(work.deployment_id))
+            .then_some(environment),
+    )
+}
+
+/// Has the environment check this deployment next, or nothing.
+async fn check_next(
+    transaction: &Transaction<'_>,
+    environment_id: Uuid,
+    deployment_id: Option<Uuid>,
+) -> Result<()> {
+    transaction
+        .execute(
+            "UPDATE environments
+             SET checking_deployment_id = $2, updated_at = now()
+             WHERE id = $1",
+            &[&environment_id, &deployment_id],
+        )
+        .await
+        .context("choosing what the environment checks")?;
+    Ok(())
+}
+
+/// Switches a locked environment to a deployment's revision, and ends its check.
+async fn switch_to(
+    transaction: &Transaction<'_>,
+    environment_id: Uuid,
+    deployment_id: Uuid,
+    revision_id: Uuid,
+) -> Result<()> {
+    transaction
+        .execute(
+            "UPDATE deployments SET switched_at = now(), updated_at = now() WHERE id = $1",
+            &[&deployment_id],
+        )
+        .await
+        .context("recording when the environment was switched")?;
+    transaction
+        .execute(
+            "UPDATE environments
+             SET active_revision_id = $2,
+                 checking_deployment_id = NULL,
+                 -- Only the treasury lifts a suspension.
+                 status = CASE WHEN status = 'suspended' THEN status ELSE 'deploying' END,
+                 updated_at = now()
+             WHERE id = $1",
+            &[&environment_id, &revision_id],
+        )
+        .await
+        .context("pointing the environment at the revision")?;
+    Ok(())
+}
+
+async fn fail(transaction: &Transaction<'_>, deployment_id: Uuid, reason: &str) -> Result<()> {
+    transaction
+        .execute(
+            "UPDATE deployments
+             SET status = 'failed', failure_reason = $2,
+                 finished_at = coalesce(finished_at, now()), updated_at = now()
+             WHERE id = $1",
+            &[&deployment_id, &reason],
+        )
+        .await
+        .context("failing the deployment")?;
     Ok(())
 }
 

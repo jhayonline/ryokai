@@ -7,7 +7,7 @@ pub mod store;
 
 use anyhow::Result;
 use chrono::Utc;
-use store::{Awaiting, Store, Variables};
+use store::{Awaiting, Promoted, Store, Variables};
 
 /// Releases every deployment whose image is ready.
 pub async fn promote_ready(
@@ -17,20 +17,29 @@ pub async fn promote_ready(
 ) -> Result<()> {
     for work in store.promotable(region).await? {
         match store.promote(&work).await {
-            Ok(Some((revision_id, version))) => {
+            Ok(Some(promoted)) => {
+                let Promoted {
+                    revision_id,
+                    version,
+                    checking,
+                } = promoted;
                 tracing::info!(
                     deployment = %work.deployment_id,
                     revision = %revision_id,
                     version,
+                    checking,
                     "promoted"
                 );
                 gauges.promotions.increment();
-                store
-                    .log(
-                        work.workspace_id,
-                        work.deployment_id,
-                        &format!("Released as revision {version}. Starting it up."),
+                let message = if checking {
+                    format!(
+                        "Built as revision {version}. Checking that it starts before switching to it."
                     )
+                } else {
+                    format!("Released as revision {version}. Starting it up.")
+                };
+                store
+                    .log(work.workspace_id, work.deployment_id, &message)
                     .await?;
             }
             Ok(None) => {
@@ -59,6 +68,11 @@ pub async fn confirm_or_roll_back(
     gauges.awaiting_readiness.set(waiting.len() as u64);
 
     for work in waiting {
+        if !work.switched {
+            check(store, &work, deadline).await?;
+            continue;
+        }
+
         if is_serving(&work) {
             store.mark_live(work.deployment_id).await?;
             store
@@ -103,7 +117,8 @@ pub async fn confirm_or_roll_back(
 
         // Never moved again. The customer chose this revision, often to get away from
         // another, and any we picked could be worse. Or the release step did, to take
-        // back a deploy, and its only other choice is variables that were replaced. Nothing needs to move to keep the
+        // back a deploy, and its only other choice is variables that were replaced. It
+        // passed its check, so it can start. Nothing needs to move to keep the
         // site up: Kubernetes keeps what was serving until the new pods are ready, and
         // keeps trying to start them.
         if work.is_rollback {
@@ -115,19 +130,7 @@ pub async fn confirm_or_roll_back(
                 .map_or_else(String::new, |version| {
                     format!(" Revision {version} is still serving.")
                 });
-            let advice = match store.variables(&work).await? {
-                Variables::Old => {
-                    "It has old variables, so a password may be out of date: try again with \
-                     the current ones, deploy, or roll back to another revision."
-                }
-                Variables::Changed => {
-                    "If your current variables are the problem, change them and try again, \
-                     or roll back with the old ones. You can also deploy."
-                }
-                Variables::NeverChanged => {
-                    "You can try again, deploy, or roll back to another revision."
-                }
-            };
+            let advice = advice(store, &work).await?;
             // The advice before the cause: a long cause is cut short, and the advice
             // must not be.
             let reason = format!(
@@ -156,6 +159,74 @@ pub async fn confirm_or_roll_back(
     }
 
     Ok(())
+}
+
+/// Switches to a release that has passed its check, or fails one that cannot.
+async fn check(store: &mut Store, work: &Awaiting, deadline: chrono::Duration) -> Result<()> {
+    // Another release, or a rollback by hand, is being checked instead.
+    if work.checking_deployment_id != Some(work.deployment_id) {
+        let reason = "Superseded by a newer release.";
+        store
+            .log(work.workspace_id, work.deployment_id, reason)
+            .await?;
+        return store.fail_in_place(work.deployment_id, reason).await;
+    }
+
+    let cause = if work.environment_status == "suspended" {
+        // Its pods are stopped, so it can neither pass nor be given longer.
+        "the environment was suspended before this could be checked".to_owned()
+    } else if work.passed {
+        // Not if that has changed since it was listed. The next pass sees what to.
+        if store.switch(work).await? {
+            store
+                .log(
+                    work.workspace_id,
+                    work.deployment_id,
+                    &format!(
+                        "Revision {} started. Switching to it.",
+                        work.revision_version
+                    ),
+                )
+                .await?;
+            tracing::info!(deployment = %work.deployment_id, "passed its check");
+        }
+        return Ok(());
+    } else if Utc::now() - work.promoted_at < deadline {
+        return Ok(());
+    } else {
+        store
+            .failure_detail(work.revision_id)
+            .await?
+            .unwrap_or_else(|| format!("not ready within {} seconds", deadline.num_seconds()))
+    };
+
+    let advice = if work.is_rollback {
+        format!(" {}", advice(store, work).await?)
+    } else {
+        String::new()
+    };
+    if let Some(reason) = store.fail_check(work, &advice, &cause).await? {
+        store
+            .log(work.workspace_id, work.deployment_id, &reason)
+            .await?;
+        tracing::warn!(deployment = %work.deployment_id, "did not pass its check");
+    }
+    Ok(())
+}
+
+/// What a customer can do about a rollback that did not start.
+async fn advice(store: &Store, work: &Awaiting) -> Result<&'static str> {
+    Ok(match store.variables(work).await? {
+        Variables::Old => {
+            "It has old variables, so a password may be out of date: try again with \
+             the current ones, deploy, or roll back to another revision."
+        }
+        Variables::Changed => {
+            "If your current variables are the problem, change them and try again, \
+             or roll back with the old ones. You can also deploy."
+        }
+        Variables::NeverChanged => "You can try again, deploy, or roll back to another revision.",
+    })
 }
 
 /// Whether this deployment's revision is the one serving.
