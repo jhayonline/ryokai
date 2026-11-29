@@ -172,7 +172,7 @@ async fn an_observer_can_neither_deploy_nor_roll_back() {
 
 #[tokio::test]
 #[serial_test::file_serial]
-async fn a_rollback_moves_the_pointer_without_a_build() {
+async fn a_rollback_is_checked_without_a_build_before_anything_moves() {
     let app = boot().await;
     let released = deployments::roll_back(
         app.app_db(),
@@ -203,8 +203,13 @@ async fn a_rollback_moves_the_pointer_without_a_build() {
     .await;
     assert_eq!(row, "releasing rollback true");
     assert_eq!(
+        text(&app, &format!("SELECT (e.checking_deployment_id = d.id AND d.switched_at IS NULL)::text FROM environments e, deployments d WHERE e.id = '{WEB_ENV}' AND d.id = '{}'", released.deployment_id)).await,
+        "true"
+    );
+    assert_eq!(
         text(&app, &format!("SELECT active_revision_id::text || ' ' || status FROM environments WHERE id = '{WEB_ENV}'")).await,
-        format!("{REV_1} deploying")
+        format!("{REV_2} running"),
+        "not until it has passed its check"
     );
     assert_eq!(
         text(&app, "SELECT after->>'version' FROM audit_log_entries WHERE action = 'environment.rolled_back'").await,
@@ -218,7 +223,7 @@ async fn a_rollback_leaves_a_deployment_that_was_already_released() {
     let app = boot().await;
     app.owner()
         .execute_unprepared(&format!(
-            "UPDATE deployments SET revision_id = '{REV_2}' WHERE id = '{RELEASING}'"
+            "UPDATE deployments SET revision_id = '{REV_2}', switched_at = now() WHERE id = '{RELEASING}'"
         ))
         .await
         .unwrap();
@@ -241,28 +246,32 @@ async fn a_rollback_leaves_a_deployment_that_was_already_released() {
     assert_eq!(status_of(&app, RELEASING).await, "releasing");
 }
 
-/// Rolls back to revision 1, which does not start, as the release step leaves it.
+/// Rolls back to revision 1, which does not pass its check.
 async fn failed_rollback(app: &TestApp) {
-    let rollback = deployments::roll_back(
-        app.app_db(),
-        MINE,
-        OWNER,
-        WEB_ENV,
-        REV_1,
-        Variables::Current,
-        None,
-    )
-    .await
-    .unwrap()
-    .expect("an earlier revision may be put back");
+    let rollback = retry(app).await.expect("it may be rolled back to");
+    fail(app, rollback.deployment_id).await;
+}
+
+/// Switches the environment to what it is checking, as the release step does.
+async fn switch(app: &TestApp) {
     app.owner()
-        .execute_unprepared(&format!(
-            "UPDATE deployments SET status = 'failed', failure_reason = 'It did not start'
-             WHERE id = '{}'",
-            rollback.deployment_id
-        ))
+        .execute_unprepared(
+            "UPDATE deployments SET switched_at = now()
+                 WHERE id IN (SELECT checking_deployment_id FROM environments);
+             UPDATE environments e
+                 SET active_revision_id = d.revision_id, checking_deployment_id = NULL,
+                     status = CASE WHEN e.status = 'suspended' THEN e.status ELSE 'deploying' END
+                 FROM deployments d WHERE d.id = e.checking_deployment_id",
+        )
         .await
         .unwrap();
+}
+
+/// Rolls back to revision 1, which passes its check and then does not start.
+async fn failed_after_switching(app: &TestApp) {
+    let rollback = retry(app).await.expect("it may be rolled back to");
+    switch(app).await;
+    fail(app, rollback.deployment_id).await;
 }
 
 /// A pod of `revision`, as the controller records it.
@@ -321,10 +330,12 @@ async fn changed_variables(app: &TestApp) {
         .unwrap();
 }
 
-/// What the environment is set to: the revision's number and its variables' version.
+/// What was asked for, whether being checked or already switched to: the revision's
+/// number and its variables' version.
 const SET_TO: &str = "SELECT r.version || ' with variables ' || coalesce(b.version::text, 'none')
     FROM environments e
-    JOIN revisions r ON r.id = e.active_revision_id
+    LEFT JOIN deployments c ON c.id = e.checking_deployment_id
+    JOIN revisions r ON r.id = coalesce(c.revision_id, e.active_revision_id)
     LEFT JOIN secret_bundles b ON b.id = r.secret_bundle_id
     WHERE e.name = 'production'";
 
@@ -346,11 +357,14 @@ async fn roll_back_with(
     .unwrap()
 }
 
+/// Fails a deployment, and ends its check, as the release step does.
 async fn fail(app: &TestApp, deployment: Uuid) {
     app.owner()
         .execute_unprepared(&format!(
-            "UPDATE deployments SET status = 'failed', failure_reason = 'It did not start'
-             WHERE id = '{deployment}'"
+            "UPDATE environments SET checking_deployment_id = NULL
+                 WHERE checking_deployment_id = '{deployment}';
+             UPDATE deployments SET status = 'failed', failure_reason = 'It did not start'
+                 WHERE id = '{deployment}'"
         ))
         .await
         .unwrap();
@@ -397,6 +411,8 @@ async fn a_static_site_stays_free_after_a_rollback() {
     roll_back_with(&app, REV_1, Variables::Current)
         .await
         .unwrap();
+
+    switch(&app).await;
 
     // The meter's own condition, for the revision now in use.
     assert_eq!(
@@ -451,13 +467,13 @@ async fn asking_again_does_not_make_another_revision() {
         );
     }
 
-    // And a retry is of that one, so it needs the restart.
+    // And a retry is of that one, in a new check.
     fail(&app, first.deployment_id).await;
     let again = roll_back_with(&app, REV_1, Variables::Current)
         .await
         .unwrap();
     assert_eq!(again.revision, Some(3));
-    assert_ne!(text(&app, RESTART).await, "");
+    assert_eq!(text(&app, RESTART).await, "");
     assert_eq!(text(&app, REVISIONS).await, "3");
 
     // Unless the variables have changed again, which may be the fix.
@@ -518,11 +534,112 @@ const RESTART: &str = "SELECT coalesce(max(restart_requested_at)::text, '') FROM
 
 #[tokio::test]
 #[serial_test::file_serial]
-async fn a_rollback_that_did_not_start_can_be_tried_again() {
+async fn a_rollback_that_does_not_pass_leaves_the_site_and_can_be_tried_again() {
+    let app = boot().await;
+    pod(&app, REV_2, "web", "ready").await;
+    for _ in 0..2 {
+        let rollback = retry(&app).await.expect("it may be tried");
+        assert_eq!(
+            states(&app).await,
+            [
+                (2, true, RevisionState::Serving),
+                (1, false, RevisionState::Starting)
+            ]
+        );
+        // Not twice at once.
+        assert_eq!(retry(&app).await.unwrap_err(), Refused::StillStarting);
+
+        fail(&app, rollback.deployment_id).await;
+        assert_eq!(
+            states(&app).await,
+            [
+                (2, true, RevisionState::Serving),
+                (1, false, RevisionState::NotStarted)
+            ]
+        );
+    }
+    // Each check has pods of its own, so the site's need no restart.
+    assert_eq!(text(&app, RESTART).await, "");
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_checks_pod_is_not_serving() {
+    let app = boot().await;
+    let rollback = retry(&app).await.unwrap();
+    pod(&app, REV_1, "web", "ready").await;
+    app.owner()
+        .execute_unprepared(&format!(
+            "UPDATE replicas SET checking_deployment_id = '{}'",
+            rollback.deployment_id
+        ))
+        .await
+        .unwrap();
+    assert_eq!(states(&app).await[1], (1, false, RevisionState::Starting));
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_revision_being_checked_is_not_started_twice_even_if_it_is_also_serving() {
+    // A pod left from when it was last current.
+    let app = boot().await;
+    pod(&app, REV_1, "web", "ready").await;
+    retry(&app).await.unwrap();
+    assert_eq!(states(&app).await[1], (1, false, RevisionState::Serving));
+    assert_eq!(retry(&app).await.unwrap_err(), Refused::StillStarting);
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_rollback_replaces_what_is_being_checked() {
+    let app = boot().await;
+    app.owner()
+        .execute_unprepared(&format!(
+            "UPDATE deployments SET revision_id = '{REV_2}' WHERE id = '{RELEASING}';
+             UPDATE environments SET checking_deployment_id = '{RELEASING}' WHERE id = '{WEB_ENV}'"
+        ))
+        .await
+        .unwrap();
+
+    let rollback = retry(&app).await.unwrap();
+    assert_eq!(rollback.superseded, 3);
+    assert_eq!(status_of(&app, RELEASING).await, "cancelled");
+    assert_eq!(
+        text(
+            &app,
+            &format!(
+                "SELECT checking_deployment_id::text FROM environments WHERE id = '{WEB_ENV}'"
+            )
+        )
+        .await,
+        rollback.deployment_id.to_string()
+    );
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn with_nothing_running_a_rollback_is_switched_to_at_once() {
+    let app = boot().await;
+    app.owner()
+        .execute_unprepared(&format!(
+            "UPDATE environments SET active_revision_id = NULL, status = 'failed' WHERE id = '{WEB_ENV}'"
+        ))
+        .await
+        .unwrap();
+    retry(&app).await.unwrap();
+    assert_eq!(
+        text(&app, &format!("SELECT concat_ws(' ', active_revision_id, status, checking_deployment_id) FROM environments WHERE id = '{WEB_ENV}'")).await,
+        format!("{REV_1} deploying")
+    );
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn one_that_failed_after_the_switch_is_tried_again_with_new_pods() {
     let app = boot().await;
     // The revision rolled back from, still answering requests.
     pod(&app, REV_2, "web", "ready").await;
-    failed_rollback(&app).await;
+    failed_after_switching(&app).await;
     pod(&app, REV_1, "web", "unhealthy").await;
     assert_eq!(
         states(&app).await,
@@ -572,7 +689,7 @@ async fn a_rollback_that_started_late_is_serving_and_not_restarted() {
     // Seen either way: by its pods, or by the status the controller gave.
     for by_pod in [true, false] {
         let app = boot().await;
-        failed_rollback(&app).await;
+        failed_after_switching(&app).await;
         if by_pod {
             pod(&app, REV_1, "web", "ready").await;
         } else {
@@ -596,7 +713,7 @@ async fn a_rollback_that_started_late_is_serving_and_not_restarted() {
 #[serial_test::file_serial]
 async fn only_ready_web_pods_that_have_not_stopped_are_serving() {
     let app = boot().await;
-    failed_rollback(&app).await;
+    failed_after_switching(&app).await;
     pod(&app, REV_2, "worker", "ready").await;
     pod(&app, REV_2, "web", "starting").await;
     pod(&app, REV_2, "web", "ready").await;
@@ -641,6 +758,7 @@ async fn a_rollback_does_not_lift_a_suspension() {
         .await
         .unwrap();
     failed_rollback(&app).await;
+    failed_after_switching(&app).await;
     retry(&app).await.unwrap();
 
     assert_eq!(

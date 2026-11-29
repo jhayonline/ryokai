@@ -825,9 +825,9 @@ pub async fn load_project(
                 .to_owned(),
                 action: match (revision.current, revision.state) {
                     _ if !access.can(Capability::EnvironmentDeploy) => "",
+                    (_, RevisionState::NotStarted) => "Try again",
+                    (false, RevisionState::Starting) | (true, _) => "",
                     (false, _) => "Roll back",
-                    (true, RevisionState::NotStarted) => "Try again",
-                    (true, _) => "",
                 }
                 .to_owned(),
             })
@@ -918,7 +918,9 @@ pub async fn roll_back_to(
         .await?
         {
             Ok(queued) => FormState::notice(match queued.revision {
-                Some(version) => format!("Rolling back. Revision {version} is starting."),
+                Some(version) => format!(
+                    "Rolling back. Revision {version} is being checked, and your site switches to it once it starts."
+                ),
                 None => "Rolling back.".to_owned(),
             }),
             Err(refusal) => server::refused(refusal),

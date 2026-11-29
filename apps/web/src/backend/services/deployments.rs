@@ -111,9 +111,9 @@ const NEWEST_VARIABLES: &str = "(SELECT b.id FROM secret_bundles b
 pub enum RevisionState {
     /// Answering requests, or asleep and the one that would.
     Serving,
-    /// Chosen, and being started.
+    /// Being checked, or switched to and being started.
     Starting,
-    /// Chosen, and did not start in time. It may be tried again.
+    /// The last thing asked for, and it did not start. It may be tried again.
     NotStarted,
     /// None of these.
     Idle,
@@ -143,17 +143,29 @@ impl RevisionState {
 
 /// A [`RevisionState`], for revision `r` of environment `e`.
 ///
-/// From the pods the controller last saw ready, because the environment is set to a
-/// revision before it has started, and two can be serving at once. Without any, the
-/// latest attempt to release the current one says how that went; one that went live is
-/// asleep.
+/// From the pods the controller last saw ready, because two can be serving at once
+/// while the environment switches. Not a check's, which get no traffic. Without any,
+/// the latest attempt to release the current one says how that went; one that went live
+/// is asleep. Any other is starting if it is being checked, and did not start if it was
+/// the environment's latest release, a rollback, and failed.
 const REVISION_STATE: &str = "CASE
        WHEN (e.active_revision_id = r.id AND e.status = 'running')
          OR EXISTS (SELECT 1 FROM replicas p
                      WHERE p.environment_id = e.id AND p.revision_id = r.id
                        AND p.process_type = 'web' AND p.phase = 'ready'
+                       AND p.checking_deployment_id IS NULL
                        AND p.stopped_at IS NULL) THEN 'serving'
-       WHEN e.active_revision_id IS DISTINCT FROM r.id THEN 'idle'
+       WHEN EXISTS (SELECT 1 FROM deployments c
+                     WHERE c.id = e.checking_deployment_id AND c.revision_id = r.id
+                       AND c.status = 'releasing') THEN 'starting'
+       WHEN e.active_revision_id IS DISTINCT FROM r.id THEN
+            CASE WHEN r.id = (SELECT CASE WHEN d.status = 'failed' AND d.trigger = 'rollback'
+                                          THEN d.revision_id END
+                                FROM deployments d
+                               WHERE d.environment_id = e.id AND d.revision_id IS NOT NULL
+                               ORDER BY d.queued_at DESC, d.id DESC
+                               LIMIT 1)
+                 THEN 'not_started' ELSE 'idle' END
        ELSE CASE (SELECT d.status::text FROM deployments d
                    WHERE d.environment_id = e.id AND d.revision_id = r.id
                    ORDER BY d.queued_at DESC, d.id DESC
@@ -422,8 +434,8 @@ pub struct Queued {
     pub deployment_id: Uuid,
     /// Deployments still in flight for the environment that this one cancelled.
     pub superseded: u64,
-    /// For a rollback, the number of the revision the environment is now set to. Not
-    /// the one asked for when that one's code is run with newer variables.
+    /// For a rollback, the number of the revision being started. Not the one asked for
+    /// when that one's code is run with newer variables.
     pub revision: Option<i32>,
 }
 
@@ -431,11 +443,11 @@ pub struct Queued {
 /// is moments from serving, and the new one will replace it.
 const IN_FLIGHT: &str = "status IN ('queued', 'detecting', 'building', 'publishing')";
 
-/// What a rollback cancels: also a deployment built but not yet released, which would
-/// otherwise be released over the rollback. One that has its revision has already
-/// moved the environment, and the rollback moves it back.
+/// What a rollback cancels: also a deployment built but not yet switched to, being
+/// checked or not, which would otherwise be released over the rollback. One that has
+/// been switched to has already moved the environment, and the rollback moves it back.
 const UNRELEASED: &str = "(status IN ('queued', 'detecting', 'building', 'publishing')
-      OR (status = 'releasing' AND revision_id IS NULL))";
+      OR (status = 'releasing' AND switched_at IS NULL))";
 
 /// Opens a workspace-scoped transaction for someone allowed to deploy, with the
 /// environment's row locked so two deploys of it serialize.
@@ -564,6 +576,8 @@ struct Release {
     variables: Option<Uuid>,
     newest: Option<Uuid>,
     state: RevisionState,
+    /// Whether it is the one being checked, even if pods of it are also serving.
+    checking: bool,
 }
 
 /// Reads a revision of this environment. Call with the environment's row locked:
@@ -580,6 +594,10 @@ async fn release(
             format!(
                 "SELECT r.id, r.version, r.artifact_id, r.runtime_profile_id,
                         r.secret_bundle_id AS variables, {NEWEST_VARIABLES} AS newest,
+                        EXISTS (SELECT 1 FROM deployments c
+                                 WHERE c.id = e.checking_deployment_id
+                                   AND c.revision_id = r.id
+                                   AND c.status = 'releasing') AS checking,
                         {REVISION_STATE}
                  FROM revisions r
                  JOIN environments e ON e.id = r.environment_id
@@ -599,12 +617,16 @@ async fn release(
         variables: row.try_get("", "variables")?,
         newest: row.try_get("", "newest")?,
         state: RevisionState::read(&row)?,
+        checking: row.try_get("", "checking")?,
     }))
 }
 
-/// Why a revision may not be released again, if it may not. The one the environment is
-/// set to may be only if it did not start.
+/// Why a revision may not be released again, if it may not. One being checked may not
+/// be, and the one the environment is set to may be only if it did not start.
 fn not_again(current: Option<Uuid>, revision: &Release) -> Option<Refused> {
+    if revision.checking {
+        return Some(Refused::StillStarting);
+    }
     if current != Some(revision.id) {
         return None;
     }
@@ -679,9 +701,11 @@ async fn with_newest_variables(
 /// still containing the commit. A `rollback` deployment records it beside the deploys,
 /// and the release step confirms it as it confirms any other.
 ///
-/// One that did not start may be tried again. The environment is already set to it, so
-/// that also asks for its pods to be replaced: Kubernetes waits longer and longer
-/// between attempts to start the old ones. Whatever is serving keeps doing so.
+/// It is checked before the environment is switched to it (see `Environment`'s
+/// `checking_deployment_id`), so one that does not start leaves the site as it was, and
+/// may be tried again. If the environment is already set to it, that asks for its pods
+/// to be replaced: Kubernetes waits longer and longer between attempts to start the old
+/// ones. Whatever is serving keeps doing so.
 ///
 /// # Errors
 ///
@@ -722,7 +746,13 @@ pub async fn roll_back(
     } else {
         asked
     };
+    // The environment may already be set to it, if it passed its check and then did not
+    // start, or predates checks. Then there is nothing to switch to, only pods to
+    // replace.
     let retry = current == Some(revision.id);
+    // Otherwise it is checked first, and what is running stays until it passes. Unless
+    // nothing is.
+    let at_once = retry || current.is_none();
     let branch: String = environment.try_get("", "branch")?;
     let superseded = cancel(&tx, environment_id, UNRELEASED).await?;
     let deployment_id: Uuid = tx
@@ -734,8 +764,9 @@ pub async fn roll_back(
             // deployment.
             "INSERT INTO deployments
                  (workspace_id, environment_id, trigger, status, source_branch, artifact_id,
-                  runtime_profile_id, revision_id, started_at, framework)
+                  runtime_profile_id, revision_id, started_at, switched_at, framework)
              VALUES ($1, $2, 'rollback', 'releasing', $3, $4, $5, $6, now(),
+                     CASE WHEN $7 THEN now() END,
                      coalesce((SELECT built.framework FROM deployments built
                                 WHERE built.artifact_id = $4 AND built.framework <> 'unknown'
                                 ORDER BY built.queued_at LIMIT 1),
@@ -748,6 +779,7 @@ pub async fn roll_back(
                 revision.artifact_id.into(),
                 revision.runtime_profile_id.into(),
                 revision.id.into(),
+                at_once.into(),
             ],
         ))
         .await?
@@ -758,11 +790,19 @@ pub async fn roll_back(
             DbBackend::Postgres,
             // Only the treasury lifts a suspension.
             "UPDATE environments
-             SET active_revision_id = $2,
-                 status = CASE WHEN status = 'suspended' THEN status ELSE 'deploying' END,
+             SET active_revision_id = CASE WHEN $4 THEN $2 ELSE active_revision_id END,
+                 checking_deployment_id = CASE WHEN $4 THEN NULL ELSE $5::uuid END,
+                 status = CASE WHEN $4 AND status <> 'suspended' THEN 'deploying'
+                               ELSE status END,
                  restart_requested_at = CASE WHEN $3 THEN now() ELSE restart_requested_at END
              WHERE id = $1",
-            [environment_id.into(), revision.id.into(), retry.into()],
+            [
+                environment_id.into(),
+                revision.id.into(),
+                retry.into(),
+                at_once.into(),
+                deployment_id.into(),
+            ],
         ))
         .await?;
     audit::record(

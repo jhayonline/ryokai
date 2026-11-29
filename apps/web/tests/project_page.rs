@@ -326,14 +326,27 @@ async fn deploy_roll_back_and_retake_answer_in_words() {
     );
     app.owner()
         .execute_unprepared(
-            "UPDATE deployments SET status = 'failed', failure_reason = 'It did not start'
-             WHERE trigger = 'rollback'",
+            "UPDATE environments SET checking_deployment_id = NULL;
+             UPDATE deployments SET status = 'failed', failure_reason = 'It did not start'
+                 WHERE trigger = 'rollback'",
         )
         .await
         .unwrap();
     let html = page().await;
     assert!(html.contains(">not started<") && html.contains("Try again"));
     assert!(retry().await.notice.unwrap().starts_with("Rolling back"));
+
+    // It passes, and the release step switches to it.
+    app.owner()
+        .execute_unprepared(
+            "UPDATE deployments SET switched_at = now()
+                 WHERE id IN (SELECT checking_deployment_id FROM environments);
+             UPDATE environments e
+                 SET active_revision_id = d.revision_id, checking_deployment_id = NULL
+                 FROM deployments d WHERE d.id = e.checking_deployment_id",
+        )
+        .await
+        .unwrap();
 
     // Once the variables change there are two ways to do it, and a warning.
     assert!(!page().await.contains("with current variables"));
@@ -369,7 +382,9 @@ async fn deploy_roll_back_and_retake_answer_in_words() {
     assert!(rollback("oldest").await.notice.is_none());
     assert_eq!(
         rollback("original").await.notice.as_deref(),
-        Some("Rolling back. Revision 2 is starting.")
+        Some(
+            "Rolling back. Revision 2 is being checked, and your site switches to it once it starts."
+        )
     );
 
     let first = submit(
