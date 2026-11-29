@@ -708,6 +708,7 @@ One attempt to make an environment run new code, and the thing a developer watch
 | `finished_at` | `timestamptz` | yes | When the attempt reached live or failed, which is after the release step has waited for a readiness probe. |
 | `build_started_at` | `timestamptz` | yes | When the build Job was created. |
 | `build_finished_at` | `timestamptz` | yes | When the build Job stopped, successfully or not. Build minutes are metered on this window rather than on started_at to finished_at, so a customer is not charged build rates for the release step waiting. Never past the Job's deadline. |
+| `takeovers` | `integer` | no | How many times a builder has picked this up after another stopped partway. Limited, so a build that stops every builder cannot hold up the queue. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
 
