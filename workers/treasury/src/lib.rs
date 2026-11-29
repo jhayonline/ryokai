@@ -45,22 +45,18 @@ pub async fn pass(store: &mut Store, gauges: &metrics::Metrics) -> Result<()> {
 
     let mut suspended_now = 0_u64;
 
-    for wallet in store.wallets().await? {
-        if let Some(pesewas) = store.settle_usage(&wallet, through).await? {
+    for wallet_id in store.wallet_ids().await? {
+        if let Some(pesewas) = store.settle_usage(wallet_id, through).await? {
             worked.debited += 1;
             gauges.debits.add(1);
-            tracing::debug!(workspace = %wallet.workspace_id, pesewas, "usage settled");
+            tracing::debug!(wallet = %wallet_id, pesewas, "usage settled");
         }
 
-        // Re-read after settling: the decision below is about the balance as it is
-        // now, not as it was at the top of the pass.
-        let current = store
-            .wallets()
-            .await?
-            .into_iter()
-            .find(|candidate| candidate.id == wallet.id);
-
-        let Some(current) = current else { continue };
+        // Read after settling: the decision below is about the balance as it is now,
+        // not as it was at the top of the pass.
+        let Some(current) = store.wallet(wallet_id).await? else {
+            continue;
+        };
 
         let spent = store.spent_this_month(current.workspace_id).await?;
         let rule = store.budget_rule(current.workspace_id).await?;

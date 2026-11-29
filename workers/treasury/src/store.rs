@@ -54,17 +54,15 @@ impl Store {
         Ok(Self { client })
     }
 
-    /// Every wallet, with what it owes and whether it is stopped.
-    pub async fn wallets(&self) -> Result<Vec<Wallet>> {
+    /// Every wallet whose workspace still exists.
+    ///
+    /// Only ids. A balance read here would be stale by the time the wallet's turn
+    /// came, so [`Self::wallet`] reads each one after it has been settled.
+    pub async fn wallet_ids(&self) -> Result<Vec<Uuid>> {
         let rows = self
             .client
             .query(
-                // The sub-pesewa carry is deliberately not read here. It is only
-                // ever correct under the row lock a settlement takes, and carrying a
-                // stale copy around would be an invitation to use one.
-                "SELECT w.id, w.workspace_id, w.balance_pesewas,
-                        w.low_balance_threshold_pesewas, w.suspended_at,
-                        w.low_balance_notified_at
+                "SELECT w.id
                  FROM wallets w
                  JOIN workspaces s ON s.id = w.workspace_id
                  WHERE s.deleted_at IS NULL",
@@ -73,17 +71,36 @@ impl Store {
             .await
             .context("listing wallets")?;
 
-        Ok(rows
-            .iter()
-            .map(|row| Wallet {
-                id: row.get("id"),
-                workspace_id: row.get("workspace_id"),
-                balance_pesewas: row.get("balance_pesewas"),
-                low_balance_threshold_pesewas: row.get("low_balance_threshold_pesewas"),
-                suspended_at: row.get("suspended_at"),
-                low_balance_notified_at: row.get("low_balance_notified_at"),
-            })
-            .collect())
+        Ok(rows.iter().map(|row| row.get("id")).collect())
+    }
+
+    /// One wallet, or nothing if its workspace has been deleted.
+    pub async fn wallet(&self, wallet_id: Uuid) -> Result<Option<Wallet>> {
+        let row = self
+            .client
+            .query_opt(
+                // The sub-pesewa carry is deliberately not read here. It is only
+                // ever correct under the row lock a settlement takes, and carrying a
+                // stale copy around would be an invitation to use one.
+                "SELECT w.id, w.workspace_id, w.balance_pesewas,
+                        w.low_balance_threshold_pesewas, w.low_balance_notified_at,
+                        w.suspended_at
+                 FROM wallets w
+                 JOIN workspaces s ON s.id = w.workspace_id
+                 WHERE w.id = $1 AND s.deleted_at IS NULL",
+                &[&wallet_id],
+            )
+            .await
+            .context("reading a wallet")?;
+
+        Ok(row.map(|row| Wallet {
+            id: row.get("id"),
+            workspace_id: row.get("workspace_id"),
+            balance_pesewas: row.get("balance_pesewas"),
+            low_balance_threshold_pesewas: row.get("low_balance_threshold_pesewas"),
+            suspended_at: row.get("suspended_at"),
+            low_balance_notified_at: row.get("low_balance_notified_at"),
+        }))
     }
 
     /// Turns a window of accrued usage into one debit.
@@ -94,7 +111,7 @@ impl Store {
     /// rather than a crash.
     pub async fn settle_usage(
         &mut self,
-        wallet: &Wallet,
+        wallet_id: Uuid,
         through: DateTime<Utc>,
     ) -> Result<Option<i64>> {
         let tx = self
@@ -107,13 +124,14 @@ impl Store {
         // a credit arriving together are serialised rather than racing.
         let wallet_row = tx
             .query_one(
-                "SELECT balance_pesewas, unsettled_micropesewas, usage_settled_through
+                "SELECT workspace_id, balance_pesewas, unsettled_micropesewas, usage_settled_through
                  FROM wallets WHERE id = $1 FOR UPDATE",
-                &[&wallet.id],
+                &[&wallet_id],
             )
             .await
             .context("locking the wallet")?;
 
+        let workspace_id: Uuid = wallet_row.get("workspace_id");
         let balance: i64 = wallet_row.get("balance_pesewas");
         let carry: i64 = wallet_row.get("unsettled_micropesewas");
         let settled_through: Option<DateTime<Utc>> = wallet_row.get("usage_settled_through");
@@ -126,7 +144,7 @@ impl Store {
                  WHERE t.workspace_id = $1
                    AND ($2::timestamptz IS NULL OR t.minute_start > $2)
                    AND t.minute_start <= $3",
-                &[&wallet.workspace_id, &settled_through, &through],
+                &[&workspace_id, &settled_through, &through],
             )
             .await
             .context("summing accrued usage")?;
@@ -160,8 +178,8 @@ impl Store {
                  )
                  VALUES ($1, $2, 'usage_debit', $3, $4, $5, $6)",
                 &[
-                    &wallet.workspace_id,
-                    &wallet.id,
+                    &workspace_id,
+                    &wallet_id,
                     &(-pesewas),
                     &after,
                     &period_start,
@@ -179,7 +197,7 @@ impl Store {
                  usage_settled_through = $4,
                  updated_at = now()
              WHERE id = $1",
-            &[&wallet.id, &pesewas, &carry, &through],
+            &[&wallet_id, &pesewas, &carry, &through],
         )
         .await
         .context("applying a settlement to the balance")?;
