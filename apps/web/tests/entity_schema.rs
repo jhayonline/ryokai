@@ -28,6 +28,7 @@ fn coarse(column_type: &ColumnType) -> String {
         ColumnType::String(_) | ColumnType::Text => "text",
         ColumnType::Integer => "int4",
         ColumnType::BigInteger => "int8",
+        ColumnType::Boolean => "bool",
         ColumnType::TimestampWithTimeZone => "timestamptz",
         ColumnType::Binary(_) | ColumnType::VarBinary(_) | ColumnType::Blob => "bytea",
         ColumnType::Json | ColumnType::JsonBinary => "json",
