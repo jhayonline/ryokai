@@ -6,7 +6,8 @@ mod support;
 
 use std::time::Duration;
 
-use ryokai_forge::store::Store;
+use ryokai_forge::store::{OpenBuild, Store, Work};
+use sea_orm_migration::sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use support::{DEPLOYMENT, ENVIRONMENT, PROJECT, WORKSPACE, World, id};
 use uuid::Uuid;
 
@@ -215,4 +216,202 @@ async fn a_pull_request_updated_during_its_build_is_built_again() {
             building.claim(REGION).await.unwrap().unwrap();
         }
     }
+}
+
+/// What the web tier does to a build that a new deploy or a rollback replaces.
+const CANCEL: &str = "UPDATE deployments
+    SET status = 'cancelled', failure_reason = NULL, finished_at = coalesce(finished_at, now())
+    WHERE status IN ('queued', 'detecting', 'building', 'publishing')";
+
+async fn claimed(world: &World, store: &Store) -> Work {
+    connect_repository(world).await;
+    queue(world).await;
+    store.claim(REGION).await.unwrap().unwrap()
+}
+
+async fn detected(store: &Store) -> bool {
+    store
+        .record_detection(
+            id(DEPLOYMENT),
+            "static",
+            "buildpack",
+            &"a".repeat(40),
+            "A change",
+            "build-job",
+        )
+        .await
+        .unwrap()
+}
+
+async fn built(store: &Store, work: &Work) -> Option<Uuid> {
+    let digest = format!("sha256:{}", "c".repeat(64));
+    store
+        .record_artifact(
+            work,
+            &format!("registry:5000/mine/web@{digest}"),
+            &digest,
+            &"a".repeat(40),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_build_nobody_cancels_reaches_release() {
+    let world = World::new().await;
+    let store = forge(&world).await;
+    let work = claimed(&world, &store).await;
+
+    assert!(detected(&store).await);
+    assert!(
+        store
+            .set_status(id(DEPLOYMENT), "publishing")
+            .await
+            .unwrap()
+    );
+    let artifact = built(&store, &work).await.unwrap();
+    assert_eq!(
+        count(
+            &world,
+            "deployments",
+            &format!("status = 'releasing' AND artifact_id = '{artifact}'")
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_build_stays_cancelled_whatever_it_was_doing() {
+    let world = World::new().await;
+    let store = forge(&world).await;
+    let work = claimed(&world, &store).await;
+
+    for stage in ["detecting", "building", "publishing"] {
+        world
+            .run(&format!("UPDATE deployments SET status = '{stage}'"))
+            .await;
+        assert!(store.is_unfinished(id(DEPLOYMENT)).await.unwrap());
+        world.run(CANCEL).await;
+
+        assert!(!store.is_unfinished(id(DEPLOYMENT)).await.unwrap());
+        assert!(!detected(&store).await);
+        assert!(
+            !store
+                .set_status(id(DEPLOYMENT), "publishing")
+                .await
+                .unwrap()
+        );
+        assert!(!store.fail(id(DEPLOYMENT), "It broke").await.unwrap());
+        assert_eq!(built(&store, &work).await, None);
+        assert_eq!(
+            count(
+                &world,
+                "deployments",
+                "status = 'cancelled' AND artifact_id IS NULL AND failure_reason IS NULL"
+            )
+            .await,
+            1,
+            "{stage}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cancellation_not_yet_committed_still_prevents_the_release() {
+    let world = World::new().await;
+    let store = forge(&world).await;
+    let work = claimed(&world, &store).await;
+    store
+        .set_status(id(DEPLOYMENT), "publishing")
+        .await
+        .unwrap();
+
+    let cancelling = world.owner.begin().await.unwrap();
+    cancelling
+        .execute_raw(Statement::from_string(
+            DbBackend::Postgres,
+            CANCEL.to_owned(),
+        ))
+        .await
+        .unwrap();
+
+    // A check made now would still say the build is wanted.
+    assert!(store.is_unfinished(id(DEPLOYMENT)).await.unwrap());
+
+    let (released, ()) = tokio::join!(built(&store, &work), async {
+        // Until the release is waiting for the cancellation's row lock.
+        let mut waiting = 0;
+        for _ in 0..100 {
+            waiting = count(
+                &world,
+                "pg_stat_activity",
+                "usename = 'ryokai_forge' AND wait_event_type = 'Lock'",
+            )
+            .await;
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(waiting, 1);
+        cancelling.commit().await.unwrap();
+    });
+
+    assert_eq!(released, None);
+    assert_eq!(
+        count(&world, "deployments", "status = 'cancelled'").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_builder_notices_a_cancellation_while_it_follows_the_build() {
+    let world = World::new().await;
+    let store = forge(&world).await;
+    claimed(&world, &store).await;
+    let interval = Duration::from_millis(50);
+
+    // Not while the build is wanted, including as it moves on.
+    detected(&store).await;
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            store.until_cancelled(id(DEPLOYMENT), interval)
+        )
+        .await
+        .is_err()
+    );
+
+    let noticed = tokio::time::timeout(
+        Duration::from_secs(10),
+        store.until_cancelled(id(DEPLOYMENT), interval),
+    );
+    let (noticed, ()) = tokio::join!(noticed, world.run(CANCEL));
+    assert!(noticed.is_ok());
+}
+
+#[tokio::test]
+async fn a_cancelled_build_left_running_by_a_crash_is_found() {
+    let world = World::new().await;
+    let store = forge(&world).await;
+    claimed(&world, &store).await;
+    store.mark_build_started(id(DEPLOYMENT)).await.unwrap();
+    world.run(CANCEL).await;
+
+    // Not as an abandoned build, which would be failed, but as one to stop.
+    assert!(store.take_abandoned(REGION).await.unwrap().is_empty());
+    assert_eq!(
+        store.open_build_windows(REGION).await.unwrap(),
+        vec![OpenBuild {
+            deployment_id: id(DEPLOYMENT),
+            cancelled: true
+        }]
+    );
+
+    store
+        .close_build_window(id(DEPLOYMENT), None)
+        .await
+        .unwrap();
+    assert!(store.open_build_windows(REGION).await.unwrap().is_empty());
 }

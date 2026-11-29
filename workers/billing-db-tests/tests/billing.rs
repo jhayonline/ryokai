@@ -6,6 +6,7 @@
 mod support;
 
 use chrono::Duration;
+use ryokai_forge::store::OpenBuild;
 use ryokai_treasury::{metrics::Metrics, pass};
 use support::{DEPLOYMENT, PESEWA, WALLET, World, id, minute};
 
@@ -203,7 +204,10 @@ async fn an_interrupted_build_is_closed_when_its_job_ended() {
     );
     assert_eq!(
         forge.open_build_windows("accra-1").await.unwrap(),
-        vec![deployment]
+        vec![OpenBuild {
+            deployment_id: deployment,
+            cancelled: false
+        }]
     );
 
     forge
