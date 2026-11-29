@@ -240,7 +240,13 @@ async fn revisions_are_newest_first_with_the_serving_one_marked() {
         .unwrap();
     let shape: Vec<(i32, bool, Option<&str>)> = revisions
         .iter()
-        .map(|r| (r.version, r.serving, r.commit.as_deref()))
+        .map(|r| {
+            (
+                r.version,
+                r.state == deployments::RevisionState::Serving,
+                r.commit.as_deref(),
+            )
+        })
         .collect();
     assert_eq!(
         shape,

@@ -683,7 +683,11 @@ pub struct RevisionLine {
     pub version: i32,
     /// Short commit and digest, `4b1df28 · sha256:918ce8733c9a`.
     pub source: String,
-    pub serving: bool,
+    /// `serving`, `starting`, `not started`, or empty.
+    pub state: String,
+    /// What the button does, `Roll back` or `Try again`; empty for no button, as it is
+    /// for anyone who may not deploy.
+    pub action: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -702,6 +706,7 @@ pub async fn load_project(
     workspace: String,
     project: String,
 ) -> Result<Option<ProjectPage>, ServerFnError> {
+    use crate::backend::services::deployments::RevisionState;
     use crate::backend::{
         auth::rbac::Capability,
         integrations::storage::Storage,
@@ -808,7 +813,20 @@ pub async fn load_project(
                         .map_or("—", |commit| &commit[..commit.len().min(7)]),
                     &revision.image_digest[..revision.image_digest.len().min(19)]
                 ),
-                serving: revision.serving,
+                state: match revision.state {
+                    RevisionState::Serving => "serving",
+                    RevisionState::Starting => "starting",
+                    RevisionState::NotStarted => "not started",
+                    RevisionState::Idle => "",
+                }
+                .to_owned(),
+                action: match (revision.current, revision.state) {
+                    _ if !access.can(Capability::EnvironmentDeploy) => "",
+                    (false, _) => "Roll back",
+                    (true, RevisionState::NotStarted) => "Try again",
+                    (true, _) => "",
+                }
+                .to_owned(),
             })
             .collect(),
         builds: builds
@@ -2836,6 +2854,9 @@ mod server {
             ),
             Refused::NotFound => gone(),
             Refused::AlreadyServing => FormState::form_problem("That revision is already serving."),
+            Refused::StillStarting => FormState::form_problem(
+                "That revision is still starting. You can try again if it does not start.",
+            ),
             Refused::Github(problem) => FormState::form_problem(github_message(problem)),
         }
     }

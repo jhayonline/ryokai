@@ -79,9 +79,68 @@ pub struct RevisionRow {
     pub commit: Option<String>,
     pub image_digest: String,
     pub created_at: DateTimeWithTimeZone,
-    /// This revision is what the environment is meant to be serving.
-    pub serving: bool,
+    /// Whether the environment is set to this revision. Not whether it is serving:
+    /// what was serving before keeps doing so until this one is ready.
+    pub current: bool,
+    pub state: RevisionState,
 }
+
+/// What a revision is doing, whatever the environment is set to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevisionState {
+    /// Answering requests, or asleep and the one that would.
+    Serving,
+    /// Chosen, and being started.
+    Starting,
+    /// Chosen, and did not start in time. It may be tried again.
+    NotStarted,
+    /// None of these.
+    Idle,
+}
+
+impl RevisionState {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Serving => "serving",
+            Self::Starting => "starting",
+            Self::NotStarted => "not_started",
+            Self::Idle => "idle",
+        }
+    }
+
+    fn read(row: &sea_orm::QueryResult) -> Result<Self, sea_orm::DbErr> {
+        let state: String = row.try_get("", "state")?;
+        Ok(match state.as_str() {
+            "serving" => Self::Serving,
+            "starting" => Self::Starting,
+            "not_started" => Self::NotStarted,
+            _ => Self::Idle,
+        })
+    }
+}
+
+/// A [`RevisionState`], for revision `r` of environment `e`.
+///
+/// From the pods the controller last saw ready, because the environment is set to a
+/// revision before it has started, and two can be serving at once. Without any, the
+/// latest attempt to release the current one says how that went; one that went live is
+/// asleep.
+const REVISION_STATE: &str = "CASE
+       WHEN (e.active_revision_id = r.id AND e.status = 'running')
+         OR EXISTS (SELECT 1 FROM replicas p
+                     WHERE p.environment_id = e.id AND p.revision_id = r.id
+                       AND p.process_type = 'web' AND p.phase = 'ready'
+                       AND p.stopped_at IS NULL) THEN 'serving'
+       WHEN e.active_revision_id IS DISTINCT FROM r.id THEN 'idle'
+       ELSE CASE (SELECT d.status::text FROM deployments d
+                   WHERE d.environment_id = e.id AND d.revision_id = r.id
+                   ORDER BY d.queued_at DESC, d.id DESC
+                   LIMIT 1)
+            WHEN 'releasing' THEN 'starting'
+            WHEN 'failed' THEN 'not_started'
+            ELSE 'serving' END
+     END AS state";
 
 /// `status` is the deployment's own, except that a live deployment with a newer live
 /// one in the same environment (a later deploy, or a rollback) reads `superseded`.
@@ -282,7 +341,7 @@ pub async fn log(
     Ok(Ok(lines))
 }
 
-/// An environment's revisions, newest first, with the one meant to be serving marked.
+/// An environment's revisions, newest first, with what each is doing.
 ///
 /// # Errors
 ///
@@ -301,14 +360,17 @@ pub async fn revisions(
         .conn()
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "SELECT r.id, r.version, a.source_commit, a.image_digest, r.created_at,
-                    (e.active_revision_id = r.id) IS TRUE AS serving
-             FROM revisions r
-             JOIN artifacts a ON a.id = r.artifact_id
-             JOIN environments e ON e.id = r.environment_id
-             WHERE r.environment_id = $1 AND r.workspace_id = $2
-             ORDER BY r.version DESC
-             LIMIT 50",
+            format!(
+                "SELECT r.id, r.version, a.source_commit, a.image_digest, r.created_at,
+                        (e.active_revision_id = r.id) IS TRUE AS current,
+                        {REVISION_STATE}
+                 FROM revisions r
+                 JOIN artifacts a ON a.id = r.artifact_id
+                 JOIN environments e ON e.id = r.environment_id
+                 WHERE r.environment_id = $1 AND r.workspace_id = $2
+                 ORDER BY r.version DESC
+                 LIMIT 50"
+            ),
             [environment_id.into(), workspace_id.into()],
         ))
         .await?;
@@ -322,7 +384,8 @@ pub async fn revisions(
                 commit: revision.try_get("", "source_commit")?,
                 image_digest: revision.try_get("", "image_digest")?,
                 created_at: revision.try_get("", "created_at")?,
-                serving: revision.try_get("", "serving")?,
+                current: revision.try_get("", "current")?,
+                state: RevisionState::read(revision)?,
             })
         })
         .collect::<loco_rs::Result<_>>()?;
@@ -471,6 +534,10 @@ pub async fn deploy(
 /// still containing the commit. A `rollback` deployment records it beside the deploys,
 /// and the release step confirms it as it confirms any other.
 ///
+/// One that did not start may be tried again. The environment is already set to it, so
+/// that also asks for its pods to be replaced: Kubernetes waits longer and longer
+/// between attempts to start the old ones. Whatever is serving keeps doing so.
+///
 /// # Errors
 ///
 /// Returns the database error if a query fails.
@@ -492,17 +559,28 @@ pub async fn roll_back(
         .conn()
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "SELECT version, artifact_id, runtime_profile_id FROM revisions
-             WHERE id = $1 AND environment_id = $2",
+            format!(
+                "SELECT r.version, r.artifact_id, r.runtime_profile_id, {REVISION_STATE}
+                 FROM revisions r
+                 JOIN environments e ON e.id = r.environment_id
+                 WHERE r.id = $1 AND r.environment_id = $2"
+            ),
             [revision_id.into(), environment_id.into()],
         ))
         .await?
     else {
         return Ok(Err(Refused::NotFound));
     };
-    let serving: Option<Uuid> = environment.try_get("", "active_revision_id")?;
-    if serving == Some(revision_id) {
-        return Ok(Err(Refused::AlreadyServing));
+    let current: Option<Uuid> = environment.try_get("", "active_revision_id")?;
+    let retry = current == Some(revision_id);
+    if retry {
+        match RevisionState::read(&revision)? {
+            RevisionState::NotStarted => {}
+            RevisionState::Starting => return Ok(Err(Refused::StillStarting)),
+            RevisionState::Serving | RevisionState::Idle => {
+                return Ok(Err(Refused::AlreadyServing));
+            }
+        }
     }
     let branch: String = environment.try_get("", "branch")?;
     let version: i32 = revision.try_get("", "version")?;
@@ -534,9 +612,10 @@ pub async fn roll_back(
             // Only the treasury lifts a suspension.
             "UPDATE environments
              SET active_revision_id = $2,
-                 status = CASE WHEN status = 'suspended' THEN status ELSE 'deploying' END
+                 status = CASE WHEN status = 'suspended' THEN status ELSE 'deploying' END,
+                 restart_requested_at = CASE WHEN $3 THEN now() ELSE restart_requested_at END
              WHERE id = $1",
-            [environment_id.into(), revision_id.into()],
+            [environment_id.into(), revision_id.into(), retry.into()],
         ))
         .await?;
     audit::record(
@@ -547,8 +626,8 @@ pub async fn roll_back(
             action: AuditAction::EnvironmentRolledBack,
             subject_type: "Environment",
             subject_id: Some(environment_id),
-            before: Some(json!({ "revisionId": serving })),
-            after: Some(json!({ "revisionId": revision_id, "version": version })),
+            before: Some(json!({ "revisionId": current })),
+            after: Some(json!({ "revisionId": revision_id, "version": version, "retry": retry })),
             request,
         },
     )

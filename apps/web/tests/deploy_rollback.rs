@@ -4,7 +4,10 @@ mod support;
 
 use ryokai_web_ui::backend::{
     auth::rbac::Capability,
-    services::{Refused, deployments},
+    services::{
+        Refused,
+        deployments::{self, RevisionState},
+    },
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, prelude::Uuid};
 use serde_json::json;
@@ -212,6 +215,185 @@ async fn a_rollback_leaves_a_deployment_that_was_already_released() {
     // The release step sees that the environment has moved on, and closes it.
     assert_eq!(released.superseded, 2);
     assert_eq!(status_of(&app, RELEASING).await, "releasing");
+}
+
+/// Rolls back to revision 1, which does not start, as the release step leaves it.
+async fn failed_rollback(app: &TestApp) {
+    let rollback = deployments::roll_back(app.app_db(), MINE, OWNER, WEB_ENV, REV_1, None)
+        .await
+        .unwrap()
+        .expect("an earlier revision may be put back");
+    app.owner()
+        .execute_unprepared(&format!(
+            "UPDATE deployments SET status = 'failed', failure_reason = 'It did not start'
+             WHERE id = '{}'",
+            rollback.deployment_id
+        ))
+        .await
+        .unwrap();
+}
+
+/// A pod of `revision`, as the controller records it.
+async fn pod(app: &TestApp, revision: Uuid, process: &str, phase: &str) {
+    app.owner()
+        .execute_unprepared(&format!(
+            "INSERT INTO replicas (workspace_id, environment_id, revision_id, pod_uid, namespace, pod_name, process_type, phase, started_at, last_seen_at)
+             VALUES ('{MINE}', '{WEB_ENV}', '{revision}', gen_random_uuid()::text, 'ns', 'pod', '{process}', '{phase}', now(), now())"
+        ))
+        .await
+        .unwrap();
+}
+
+/// Each revision's number, whether the environment is set to it, and its state.
+async fn states(app: &TestApp) -> Vec<(i32, bool, RevisionState)> {
+    deployments::revisions(app.app_db(), MINE, OWNER, WEB_ENV)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|revision| (revision.version, revision.current, revision.state))
+        .collect()
+}
+
+async fn retry(app: &TestApp) -> Result<deployments::Queued, Refused> {
+    deployments::roll_back(app.app_db(), MINE, OWNER, WEB_ENV, REV_1, None)
+        .await
+        .unwrap()
+}
+
+const RESTART: &str = "SELECT coalesce(max(restart_requested_at)::text, '') FROM environments";
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_rollback_that_did_not_start_can_be_tried_again() {
+    let app = boot().await;
+    // The revision rolled back from, still answering requests.
+    pod(&app, REV_2, "web", "ready").await;
+    failed_rollback(&app).await;
+    pod(&app, REV_1, "web", "unhealthy").await;
+    assert_eq!(
+        states(&app).await,
+        [
+            (2, false, RevisionState::Serving),
+            (1, true, RevisionState::NotStarted)
+        ]
+    );
+    // A first rollback changes the revision, which is enough to replace the pods.
+    assert_eq!(text(&app, RESTART).await, "");
+
+    let retried = retry(&app).await.expect("it may be tried again");
+    assert_eq!(status_of(&app, retried.deployment_id).await, "releasing");
+    assert_eq!(
+        states(&app).await,
+        [
+            (2, false, RevisionState::Serving),
+            (1, true, RevisionState::Starting)
+        ]
+    );
+    let first = text(&app, RESTART).await;
+    assert_ne!(first, "");
+    assert_eq!(
+        text(&app, "SELECT after->>'retry' FROM audit_log_entries WHERE action = 'environment.rolled_back' ORDER BY created_at DESC LIMIT 1").await,
+        "true"
+    );
+
+    // Not twice at once: that would restart pods still being given their time.
+    assert_eq!(retry(&app).await.unwrap_err(), Refused::StillStarting);
+    assert_eq!(text(&app, RESTART).await, first);
+
+    // But again once that one has failed too.
+    app.owner()
+        .execute_unprepared(&format!(
+            "UPDATE deployments SET status = 'failed', failure_reason = 'Again' WHERE id = '{}'",
+            retried.deployment_id
+        ))
+        .await
+        .unwrap();
+    retry(&app).await.expect("it may be tried a third time");
+    assert_ne!(text(&app, RESTART).await, first);
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_rollback_that_started_late_is_serving_and_not_restarted() {
+    // Seen either way: by its pods, or by the status the controller gave.
+    for by_pod in [true, false] {
+        let app = boot().await;
+        failed_rollback(&app).await;
+        if by_pod {
+            pod(&app, REV_1, "web", "ready").await;
+        } else {
+            app.owner()
+                .execute_unprepared("UPDATE environments SET status = 'running'")
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(
+            states(&app).await[1],
+            (1, true, RevisionState::Serving),
+            "by pod: {by_pod}"
+        );
+        assert_eq!(retry(&app).await.unwrap_err(), Refused::AlreadyServing);
+        assert_eq!(text(&app, RESTART).await, "");
+    }
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn only_ready_web_pods_that_have_not_stopped_are_serving() {
+    let app = boot().await;
+    failed_rollback(&app).await;
+    pod(&app, REV_2, "worker", "ready").await;
+    pod(&app, REV_2, "web", "starting").await;
+    pod(&app, REV_2, "web", "ready").await;
+    app.owner()
+        .execute_unprepared(
+            "UPDATE replicas SET stopped_at = now() WHERE process_type = 'web' AND phase = 'ready'",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        states(&app).await,
+        [
+            (2, false, RevisionState::Idle),
+            (1, true, RevisionState::NotStarted)
+        ]
+    );
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn an_app_that_went_live_and_fell_asleep_is_still_serving() {
+    let app = boot().await;
+    app.owner()
+        .execute_unprepared(&format!(
+            "UPDATE environments SET status = 'sleeping' WHERE id = '{WEB_ENV}';
+             INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, revision_id, started_at, finished_at)
+                 VALUES ('{MINE}', '{WEB_ENV}', 'push', 'live', 'main', '{REV_2}', now(), now())"
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(states(&app).await[0], (2, true, RevisionState::Serving));
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_rollback_does_not_lift_a_suspension() {
+    let app = boot().await;
+    app.owner()
+        .execute_unprepared("UPDATE environments SET status = 'suspended'")
+        .await
+        .unwrap();
+    failed_rollback(&app).await;
+    retry(&app).await.unwrap();
+
+    assert_eq!(
+        text(&app, &format!("SELECT active_revision_id::text || ' ' || status FROM environments WHERE id = '{WEB_ENV}'")).await,
+        format!("{REV_1} suspended")
+    );
 }
 
 #[tokio::test]

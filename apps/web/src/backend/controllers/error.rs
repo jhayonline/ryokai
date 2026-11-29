@@ -132,6 +132,7 @@ impl From<Refused> for ApiError {
             Refused::LastOwner => Self::new(StatusCode::CONFLICT, "last_owner"),
             Refused::AlreadyMember => Self::new(StatusCode::CONFLICT, "already_member"),
             Refused::AlreadyServing => Self::new(StatusCode::CONFLICT, "already_serving"),
+            Refused::StillStarting => Self::new(StatusCode::CONFLICT, "still_starting"),
             Refused::NotFound => Self::new(StatusCode::NOT_FOUND, "not_found"),
             Refused::Invalid(fields) => Self::invalid(fields),
             Refused::Github(problem) => {

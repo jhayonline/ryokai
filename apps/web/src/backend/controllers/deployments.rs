@@ -183,7 +183,9 @@ async fn revisions(
                 "commit": revision.commit,
                 "imageDigest": revision.image_digest,
                 "createdAt": timestamp(&revision.created_at),
-                "serving": revision.serving,
+                "current": revision.current,
+                "state": revision.state.as_str(),
+                "serving": revision.state == deployments::RevisionState::Serving,
             })
         })
         .collect();

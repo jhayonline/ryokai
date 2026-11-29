@@ -518,16 +518,19 @@ fn Revisions(
                     <li class="flex flex-wrap items-baseline gap-x-6 gap-y-1 py-3">
                         <span class="min-w-[7rem] text-base tabular-nums">
                             {format!("revision {}", revision.version)}
-                            {revision.serving.then(|| view! { <span class="ml-2 text-sm text-cedi">"serving"</span> })}
+                            {(!revision.state.is_empty()).then(|| {
+                                let tone = if revision.state == "serving" { "text-cedi" } else { "text-ink-soft" };
+                                view! { <span class=format!("ml-2 text-sm {tone}")>{revision.state.clone()}</span> }
+                            })}
                         </span>
                         <span class="min-w-[14rem] flex-1 font-mono text-sm text-ink-faint">{revision.source}</span>
-                        {(can_deploy && !revision.serving).then(|| view! {
+                        {(can_deploy && !revision.action.is_empty()).then(|| view! {
                             <ActionForm action=roll_back attr:class="inline">
                                 <input type="hidden" name="workspace" value=workspace/>
                                 <input type="hidden" name="environment_id" value=environment_id/>
                                 <input type="hidden" name="revision_id" value=revision.id/>
                                 <button type="submit" class="text-base text-ink-soft underline decoration-rule hover:text-ink">
-                                    "Roll back"
+                                    {revision.action}
                                 </button>
                             </ActionForm>
                         })}

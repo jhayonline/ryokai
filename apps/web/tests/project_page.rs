@@ -298,6 +298,43 @@ async fn deploy_roll_back_and_retake_answer_in_words() {
     .await;
     assert!(rolled.notice.unwrap().starts_with("Rolling back"));
 
+    // While it starts there is no button; once it has failed, there is.
+    let page = || async {
+        app.get_as("/ama-studio/projects/web", &ama.req())
+            .await
+            .text()
+            .to_owned()
+    };
+    let retry = || {
+        submit(
+            "roll-back",
+            vec![
+                ("workspace", "ama-studio".into()),
+                ("environment_id", env.clone()),
+                ("revision_id", REV_1.to_string()),
+            ],
+        )
+    };
+    let html = page().await;
+    assert!(html.contains(">starting<") && !html.contains("Try again"));
+    assert!(
+        retry()
+            .await
+            .problem("")
+            .unwrap()
+            .starts_with("That revision is still starting.")
+    );
+    app.owner()
+        .execute_unprepared(
+            "UPDATE deployments SET status = 'failed', failure_reason = 'It did not start'
+             WHERE trigger = 'rollback'",
+        )
+        .await
+        .unwrap();
+    let html = page().await;
+    assert!(html.contains(">not started<") && html.contains("Try again"));
+    assert!(retry().await.notice.unwrap().starts_with("Rolling back"));
+
     let first = submit(
         "retake-picture",
         vec![

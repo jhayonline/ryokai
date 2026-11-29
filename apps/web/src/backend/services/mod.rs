@@ -49,6 +49,8 @@ pub enum Refused {
     AlreadyMember,
     /// That revision is already the one serving.
     AlreadyServing,
+    /// That revision has been chosen and is being started.
+    StillStarting,
     /// Something about GitHub stood in the way.
     Github(GithubProblem),
     /// The workspace, or the thing in it, does not exist or is not visible to the
