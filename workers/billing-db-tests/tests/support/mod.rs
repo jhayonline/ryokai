@@ -62,6 +62,7 @@ impl World {
             "forge",
             "meter",
             "releaser",
+            "steward",
             "treasury",
             "warden",
         ] {
