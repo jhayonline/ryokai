@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
+use ryokai_shared::CONNECTED_DATASTORE;
 use tokio_postgres::{Client, NoTls, Transaction};
 use uuid::Uuid;
 
@@ -41,6 +42,46 @@ pub struct Awaiting {
     pub passed: bool,
     /// The page its check has to answer, or empty.
     pub release_check_path: String,
+    /// Where the check's own data has got to.
+    pub data: CheckData,
+    /// What is live, if it has to be tried on the data this changed before switching.
+    pub previous: Previous,
+}
+
+/// Whether what is live still works on the data a release changed. A rollback brings
+/// back its code but not its data, and it goes on serving while the new one starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Previous {
+    NotNeeded,
+    /// To be tried once the release itself has passed.
+    Needed,
+    Trying {
+        revision_id: Uuid,
+        version: i32,
+        works: bool,
+    },
+}
+
+/// Where a check's own data has got to. It cannot start without it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckData {
+    /// There is nothing to wait for.
+    Ready,
+    /// The steward is still making it, or has yet to start.
+    Waiting,
+    /// It cannot be made. Why, for the customer.
+    Failed(String),
+}
+
+/// Why a check failed, which decides what is said and done about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckFailure {
+    /// The release did not start, or did not answer its page.
+    DidNotStart,
+    /// Its data could not be made, so it was never started. Nor could any other be.
+    NeverRan,
+    /// It passed, but what is live, this version, did not work on the data it changed.
+    BreaksPrevious(i32),
 }
 
 /// A revision's variables, beside those of the environment's other revisions.
@@ -274,44 +315,92 @@ impl Store {
     /// Deployments with a revision that are being checked, or have been switched to and
     /// are waiting to serve.
     ///
-    /// Each of the two gets its full time. A check is timed from whichever came last,
-    /// the revision or the deployment. A build's
+    /// Each of the two gets its full time. A check is timed from whichever came last:
+    /// the revision, the deployment, or its data being ready. A build's
     /// revision is made once it is ready to start. A rollback's was made long before,
     /// and timed from that it would be out of time before it began, and be taken back
     /// to a revision older still.
     pub async fn awaiting(&self, region: &str) -> Result<Vec<Awaiting>> {
+        // The shared condition calls a datastore `d`, so the deployment is `p`.
+        let sql = format!(
+            "SELECT p.id, p.workspace_id, p.environment_id, p.revision_id,
+                    r.version,
+                    r.release_check_path,
+                    p.trigger = 'rollback' AS is_rollback,
+                    coalesce(p.switched_at,
+                             greatest(r.created_at, p.started_at, made.ready_at,
+                                      p.previous_tested_at))
+                        AS promoted_at,
+                    e.status::text AS environment_status,
+                    e.active_revision_id,
+                    p.switched_at IS NOT NULL AS switched,
+                    e.checking_deployment_id,
+                    -- Its own pod, not one that an earlier check of the same
+                    -- revision left, nor one of that revision still serving.
+                    EXISTS (
+                        SELECT 1 FROM replicas c
+                         WHERE c.checking_deployment_id = p.id
+                           AND c.revision_id = p.revision_id
+                           AND c.phase = 'ready'
+                           AND c.stopped_at IS NULL
+                    ) AS passed,
+                    p.previous_revision_id,
+                    previous.version AS previous_version,
+                    EXISTS (
+                        SELECT 1 FROM replicas c
+                         WHERE c.checking_deployment_id = p.id
+                           AND c.revision_id = p.previous_revision_id
+                           AND c.phase = 'ready'
+                           AND c.stopped_at IS NULL
+                    ) AS previous_works,
+                    -- Only if it ever worked; if somebody has not already accepted
+                    -- that it will not; and if the check has data of its own to have
+                    -- changed. Not for code this environment has been switched to
+                    -- before. Going back to that must not depend on what it is being
+                    -- left for. Being a rollback is not enough: any build can be
+                    -- chosen for one, even one that was stopped by this.
+                    (p.released_anyway_by_user_id IS NULL
+                     AND EXISTS (
+                         SELECT 1 FROM deployments worked
+                          WHERE worked.environment_id = e.id
+                            AND worked.revision_id = e.active_revision_id
+                            AND worked.status = 'live')
+                     AND NOT EXISTS (
+                         SELECT 1 FROM deployments before
+                         JOIN revisions code ON code.id = before.revision_id
+                          WHERE before.environment_id = e.id
+                            AND code.artifact_id = r.artifact_id
+                            AND before.switched_at IS NOT NULL)
+                     AND (EXISTS (
+                             SELECT 1 FROM datastores d
+                              WHERE d.environment_id = e.id AND d.engine = 'postgres'
+                                AND {CONNECTED_DATASTORE})
+                          OR EXISTS (
+                             SELECT 1 FROM release_check_variables v
+                              WHERE v.environment_id = e.id))
+                    ) AS previous_needed,
+                    made.failure_reason AS data_failure,
+                    made.ready_at IS NULL AND EXISTS (
+                        SELECT 1 FROM datastores d
+                         WHERE d.environment_id = e.id AND {CONNECTED_DATASTORE}
+                    ) AS data_waiting
+             FROM deployments p
+             JOIN environments e ON e.id = p.environment_id
+             JOIN revisions    r ON r.id = p.revision_id
+             LEFT JOIN revisions previous ON previous.id = p.previous_revision_id
+             LEFT JOIN release_check_data made ON made.deployment_id = p.id
+             WHERE p.status = 'releasing'
+               AND p.revision_id IS NOT NULL
+               AND e.region = $1
+               AND e.deleted_at IS NULL
+             ORDER BY promoted_at
+             -- Enough that those waiting for their data, which can be a long time, do
+             -- not keep everyone else's from being looked at.
+             LIMIT 500"
+        );
         let rows = self
             .client
-            .query(
-                "SELECT d.id, d.workspace_id, d.environment_id, d.revision_id,
-                        r.version,
-                        r.release_check_path,
-                        d.trigger = 'rollback' AS is_rollback,
-                        coalesce(d.switched_at, greatest(r.created_at, d.started_at))
-                            AS promoted_at,
-                        e.status::text AS environment_status,
-                        e.active_revision_id,
-                        d.switched_at IS NOT NULL AS switched,
-                        e.checking_deployment_id,
-                        -- Its own pod, not one that an earlier check of the same
-                        -- revision left, nor one of that revision still serving.
-                        EXISTS (
-                            SELECT 1 FROM replicas p
-                             WHERE p.checking_deployment_id = d.id
-                               AND p.phase = 'ready'
-                               AND p.stopped_at IS NULL
-                        ) AS passed
-                 FROM deployments d
-                 JOIN environments e ON e.id = d.environment_id
-                 JOIN revisions    r ON r.id = d.revision_id
-                 WHERE d.status = 'releasing'
-                   AND d.revision_id IS NOT NULL
-                   AND e.region = $1
-                   AND e.deleted_at IS NULL
-                 ORDER BY promoted_at
-                 LIMIT 20",
-                &[&region],
-            )
+            .query(sql.as_str(), &[&region])
             .await
             .context("loading deployments awaiting readiness")?;
 
@@ -331,6 +420,24 @@ impl Store {
                 checking_deployment_id: row.get("checking_deployment_id"),
                 passed: row.get("passed"),
                 release_check_path: row.get("release_check_path"),
+                previous: if let Some(revision_id) = row.get("previous_revision_id") {
+                    Previous::Trying {
+                        revision_id,
+                        version: row.get("previous_version"),
+                        works: row.get("previous_works"),
+                    }
+                } else if row.get("previous_needed") {
+                    Previous::Needed
+                } else {
+                    Previous::NotNeeded
+                },
+                data: if let Some(reason) = row.get("data_failure") {
+                    CheckData::Failed(reason)
+                } else if row.get("data_waiting") {
+                    CheckData::Waiting
+                } else {
+                    CheckData::Ready
+                },
             })
             .collect())
     }
@@ -365,6 +472,29 @@ impl Store {
             )
             .await
             .context("reading why the pods were not ready")?;
+
+        Ok(row.and_then(|row| row.get("detail")))
+    }
+
+    /// What Kubernetes said about the pod trying what is live. Only that one's: its
+    /// other pods are serving, and have nothing to do with this.
+    pub async fn previous_failure_detail(
+        &self,
+        work: &Awaiting,
+        previous: Uuid,
+    ) -> Result<Option<String>> {
+        let row = self
+            .client
+            .query_opt(
+                "SELECT detail FROM replicas
+                 WHERE checking_deployment_id = $1 AND revision_id = $2
+                   AND detail IS NOT NULL
+                 ORDER BY last_seen_at DESC
+                 LIMIT 1",
+                &[&work.deployment_id, &previous],
+            )
+            .await
+            .context("reading why what is live did not work")?;
 
         Ok(row.and_then(|row| row.get("detail")))
     }
@@ -474,6 +604,41 @@ impl Store {
         Ok(true)
     }
 
+    /// Has what is live tried on the data a release changed, now that the release has
+    /// passed. Returns false, having changed nothing, as [`Self::switch`] does.
+    pub async fn try_previous(&mut self, work: &Awaiting) -> Result<bool> {
+        let transaction = self
+            .client
+            .transaction()
+            .await
+            .context("opening the previous version transaction")?;
+
+        let Some(environment) = lock_check(&transaction, work).await? else {
+            return Ok(false);
+        };
+        let Some(previous) = environment.active_revision_id else {
+            return Ok(false);
+        };
+        if environment.suspended || work.active_revision_id != Some(previous) {
+            return Ok(false);
+        }
+        transaction
+            .execute(
+                "UPDATE deployments
+                 SET previous_revision_id = $2, previous_tested_at = now(), updated_at = now()
+                 WHERE id = $1",
+                &[&work.deployment_id, &previous],
+            )
+            .await
+            .context("having the previous version tried")?;
+
+        transaction
+            .commit()
+            .await
+            .context("committing the previous version's turn")?;
+        Ok(true)
+    }
+
     /// Fails a release that did not pass its check. The environment was never switched
     /// to it, so what was running still is.
     ///
@@ -481,13 +646,14 @@ impl Store {
     /// with the newest, so that they do not stay in use only because this deploy
     /// failed. Once: not if this was a rollback, which is also what such a return is,
     /// and not if those have already failed together. Nor while suspended, when nothing
-    /// can be checked.
+    /// can be checked. Nor if this one could not be checked either: neither could that.
     ///
     /// Returns the reason recorded, or nothing, having changed nothing, if it is no
     /// longer this one being checked.
     pub async fn fail_check(
         &mut self,
         work: &Awaiting,
+        failure: CheckFailure,
         advice: &str,
         cause: &str,
     ) -> Result<Option<String>> {
@@ -503,7 +669,8 @@ impl Store {
 
         let mut next = None;
         let mut then = String::new();
-        if !work.is_rollback
+        if failure != CheckFailure::NeverRan
+            && !work.is_rollback
             && !environment.suspended
             && let Some(running) =
                 last_in_use(&transaction, work, environment.active_revision_id).await?
@@ -528,13 +695,29 @@ impl Store {
                 format!(" It is still set to revision {version}.")
             });
         // The cause last, because a long one is cut short.
+        let what = match failure {
+            CheckFailure::DidNotStart => "did not start".to_owned(),
+            CheckFailure::NeverRan => "could not be checked".to_owned(),
+            CheckFailure::BreaksPrevious(live) => {
+                format!("started, but revision {live} did not work on the data it changed")
+            }
+        };
         let reason = truncate(
             &format!(
-                "Revision {} did not start, so the environment was not switched to it.{still}{then}{advice} Cause: {cause}",
-                work.revision_version
+                "Revision {} {what}, so the environment was not switched to it.{still}{then}{advice} Cause: {cause}",
+                work.revision_version,
             ),
             400,
         );
+        if matches!(failure, CheckFailure::BreaksPrevious(_)) {
+            transaction
+                .execute(
+                    "UPDATE deployments SET breaks_previous = true WHERE id = $1",
+                    &[&work.deployment_id],
+                )
+                .await
+                .context("recording that a release breaks what is live")?;
+        }
         fail(&transaction, work.deployment_id, &reason).await?;
 
         transaction

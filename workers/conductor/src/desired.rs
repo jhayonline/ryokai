@@ -45,9 +45,8 @@ pub struct Environment {
     pub sleep_eligible: bool,
     pub idle_threshold_seconds: i32,
 
-    /// The release being checked: its deployment, and this environment as it would be
-    /// with that release's revision. Nothing is switched to it yet.
-    pub check: Option<(Uuid, Box<Environment>)>,
+    /// The release being checked. Nothing is switched to it yet.
+    pub check: Option<Check>,
 
     /// Whether it must not sleep for now, although it may otherwise. See
     /// [`crate::store::Store::desired_environments`].
@@ -79,6 +78,32 @@ pub struct Environment {
     /// stamp; empty if never. On the pod template for the same reason: the revision is
     /// unchanged, so nothing else would give them fresh pods.
     pub restart: String,
+}
+
+/// A release being checked, and what its private copy uses in place of the real thing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Check {
+    pub deployment_id: Uuid,
+    /// The environment as it would be with the revision the copy runs: the release's,
+    /// then, once that has passed, [`Self::previous_revision_id`].
+    pub release: Box<Environment>,
+    /// The managed datastores its application would use. The copy never gets these.
+    pub datastores: Vec<Datastore>,
+    /// Whether the copy's own are ready for it to use.
+    pub data_ready: bool,
+    /// The live revision, once it is to be tried on the data the release changed.
+    pub previous_revision_id: Option<Uuid>,
+    /// The customer's values for checks only.
+    pub values: BTreeMap<String, String>,
+}
+
+/// A managed datastore, as its application knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Datastore {
+    /// The variable its connection string arrives as.
+    pub variable: String,
+    pub database_name: String,
+    pub role_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

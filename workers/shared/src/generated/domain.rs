@@ -1412,6 +1412,30 @@ impl Revision {
     pub const TABLE: &'static str = "revisions";
 }
 
+/// The temporary databases and caches a release is checked with, in place of the real ones. Written before anything is created, so a copy of a customer's data is never forgotten.
+///
+/// Table: `release_check_data`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseCheckData {
+    pub deployment_id: Uuid,
+    pub workspace_id: Uuid,
+    pub environment_id: Uuid,
+    pub region: String,
+    pub started_at: DateTime<Utc>,
+    /// When the check could start. Its time is counted from here.
+    pub ready_at: Option<DateTime<Utc>>,
+    /// Why the copies could not be made, in words a customer can act on.
+    pub failure_reason: Option<String>,
+    /// When everything made for it had been deleted.
+    pub removed_at: Option<DateTime<Utc>>,
+}
+
+impl ReleaseCheckData {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "release_check_data";
+}
+
 /// A pod that exists, as the controller observed it. Observed state, not desired: the controller writes Deployments and reads pods back, so nothing here is an instruction. Keyed on the pod UID, which is a better idempotency key than a name because a replacement pod reusing a name is a different pod.
 ///
 /// Table: `replicas`
@@ -1541,6 +1565,14 @@ pub struct Deployment {
     pub takeovers: i32,
     /// When the environment was switched to it. Null until it has passed its check.
     pub switched_at: Option<DateTime<Utc>>,
+    /// The revision that was live when this passed its check, and is tried on the data this changed. Null if that was not needed.
+    pub previous_revision_id: Option<Uuid>,
+    /// When trying `previous_revision_id` began. Its time is counted from here.
+    pub previous_tested_at: Option<DateTime<Utc>>,
+    /// Failed because `previous_revision_id` did not work on the data this changed, so a rollback might not either. It may be released anyway.
+    pub breaks_previous: bool,
+    /// Who chose to release this although it had broken the previous revision. That is then not tried.
+    pub released_anyway_by_user_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

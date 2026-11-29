@@ -9,27 +9,18 @@
 //! customer's data. Merging them would put a bug in revision reconciliation behind
 //! the credential that can read every tenant database.
 //!
-//! What it writes into Kubernetes is two objects per datastore and nothing else: the
-//! connection Secret in the environment's namespace, and the policy in the data
-//! namespace that admits that environment. Ownership is split by object rather than
+//! What it writes into Kubernetes is two objects per datastore: the connection Secret
+//! in the environment's namespace, and the policy in the data namespace that admits
+//! that environment. And, for as long as they are needed, what restores and release
+//! checks run on. Ownership is split by object rather than
 //! by namespace, which is the only split that keeps two writers from overwriting one
 //! another.
-
-mod cluster;
-mod metrics;
-mod naming;
-mod provision;
-mod restore;
-mod secrets;
-mod store;
 
 use anyhow::{Context, Result};
 use std::time::Duration as StdDuration;
 
-/// The Service the shared cache answers on, and what a cache datastore records as the
-/// cluster it lives on.
-const CACHE_SERVICE: &str = "tenant-cache";
-
+use naming::CACHE_SERVICE;
+use ryokai_steward::{checks, cluster, metrics, naming, provision, restore, secrets, store};
 use store::{Pending, PendingRestore, Store};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -97,6 +88,10 @@ async fn main() -> Result<()> {
         cache_admin_url,
         recovery_storage: std::env::var("RYOKAI_RECOVERY_STORAGE")
             .unwrap_or_else(|_| "4Gi".to_owned()),
+        check_limits: checks::Limits {
+            bytes: whole_number("RYOKAI_CHECK_COPY_MEGABYTES", 512)? * 1024 * 1024,
+            at_once: whole_number("RYOKAI_CHECK_COPIES_AT_ONCE", 2)?,
+        },
     };
 
     let mut terminate = signal(SignalKind::terminate())?;
@@ -148,6 +143,18 @@ struct Settings {
     /// It holds every customer's data as of the recovery target, so it needs what the
     /// shared cluster needs rather than what one customer's database needs.
     recovery_storage: String,
+    /// How much may be copied for releases being checked.
+    check_limits: checks::Limits,
+}
+
+fn whole_number(name: &str, default: i64) -> Result<i64> {
+    std::env::var(name).map_or(Ok(default), |value| {
+        value
+            .parse()
+            .ok()
+            .filter(|number| *number > 0)
+            .with_context(|| format!("{name} must be a whole number above zero"))
+    })
 }
 
 async fn pass(
@@ -186,6 +193,27 @@ async fn pass(
                 .mark_failed(datastore.id, &format!("{error:#}"))
                 .await?;
         }
+    }
+
+    // Its errors stop here: they say nothing about the databases and backups below.
+    let cluster = checks::Cluster {
+        kube,
+        admin_url: &settings.admin_url,
+        cache_admin_url: &settings.cache_admin_url,
+        data_namespace: &settings.data_namespace,
+        shared_cluster: &settings.shared_cluster,
+    };
+    if let Err(error) = checks::pass(
+        store,
+        &cluster,
+        &settings.region,
+        settings.check_limits,
+        gauges,
+    )
+    .await
+    {
+        gauges.check_errors.add(1);
+        tracing::error!("could not look after release checks: {error:#}");
     }
 
     // The path into the data namespace, re-asserted for every datastore that should
@@ -399,7 +427,7 @@ async fn create(
     // The public schema is closed from inside the database rather than from the
     // cluster, because schema privileges live there. A second connection, to the
     // database just created.
-    let inside_url = swap_database(&settings.admin_url, &database)?;
+    let inside_url = provision::swap_database(&settings.admin_url, &database)?;
 
     let (inside, connection) = tokio_postgres::connect(&inside_url, tokio_postgres::NoTls)
         .await
@@ -583,52 +611,4 @@ async fn remove(
     );
 
     Ok(())
-}
-
-/// Points an administrative connection string at a different database.
-///
-/// The administrator's own URL names the cluster's maintenance database; closing the
-/// public schema has to happen inside the one just created. Rewriting the path is
-/// enough and avoids a second credential in the environment for the same account.
-fn swap_database(url: &str, database: &str) -> Result<String> {
-    let (base, rest) = url
-        .rsplit_once('/')
-        .context("the administrative URL has no database path")?;
-
-    // Query parameters live after the database name and have to survive the swap.
-    let query = rest.split_once('?').map(|(_, query)| query);
-
-    Ok(match query {
-        Some(query) => format!("{base}/{database}?{query}"),
-        None => format!("{base}/{database}"),
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
-
-    use super::swap_database;
-
-    #[test]
-    fn an_admin_url_can_be_pointed_at_another_database() {
-        let url = "postgresql://postgres:pw@tenant-shared-rw.ryokai-data:5432/postgres";
-
-        assert_eq!(
-            swap_database(url, "db_x").expect("a url"),
-            "postgresql://postgres:pw@tenant-shared-rw.ryokai-data:5432/db_x"
-        );
-    }
-
-    #[test]
-    fn the_parameters_survive_the_swap() {
-        // Losing `sslmode` here would mean the hardening step connecting in the clear
-        // while every other connection to the same cluster is encrypted.
-        let url = "postgresql://postgres:pw@host:5432/postgres?sslmode=require";
-
-        assert_eq!(
-            swap_database(url, "db_x").expect("a url"),
-            "postgresql://postgres:pw@host:5432/db_x?sslmode=require"
-        );
-    }
 }

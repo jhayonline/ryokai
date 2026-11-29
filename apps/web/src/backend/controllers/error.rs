@@ -133,6 +133,7 @@ impl From<Refused> for ApiError {
             Refused::AlreadyMember => Self::new(StatusCode::CONFLICT, "already_member"),
             Refused::AlreadyServing => Self::new(StatusCode::CONFLICT, "already_serving"),
             Refused::StillStarting => Self::new(StatusCode::CONFLICT, "still_starting"),
+            Refused::OutOfDate => Self::new(StatusCode::CONFLICT, "out_of_date"),
             Refused::NotFound => Self::new(StatusCode::NOT_FOUND, "not_found"),
             Refused::Invalid(fields) => Self::invalid(fields),
             Refused::Github(problem) => {

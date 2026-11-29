@@ -13,6 +13,10 @@
 
 use uuid::Uuid;
 
+/// The Service the shared cache answers on, and what a cache datastore records as the
+/// cluster it lives on.
+pub const CACHE_SERVICE: &str = "tenant-cache";
+
 /// Postgres truncates identifiers at 63 bytes and does it silently, which would turn
 /// two distinct datastores into one name. Everything here is built well inside it.
 const MAX_IDENTIFIER: usize = 63;
@@ -50,20 +54,7 @@ pub fn policy_name(datastore_id: Uuid) -> String {
 /// reasons nothing reports.
 pub use ryokai_shared::naming::DATASTORE_SECRET as CONNECTION_SECRET;
 
-/// The environment variable a datastore's connection string arrives as.
-///
-/// `MAIN_DATABASE_URL` for a datastore called `main`. Uppercased with the engine's
-/// own suffix, because `DATABASE_URL` is what a framework looks for and a customer
-/// should be able to name one `main` and have it land somewhere recognisable.
-#[must_use]
-pub fn variable_name(datastore_name: &str, engine: &str) -> String {
-    let suffix = match engine {
-        "valkey" => "REDIS_URL",
-        _ => "DATABASE_URL",
-    };
-
-    format!("{}_{suffix}", datastore_name.to_uppercase())
-}
+pub use ryokai_shared::naming::datastore_variable as variable_name;
 
 /// The key prefix a cache datastore is confined to.
 ///
@@ -74,6 +65,44 @@ pub fn variable_name(datastore_name: &str, engine: &str) -> String {
 #[must_use]
 pub fn cache_prefix(datastore_id: Uuid) -> String {
     format!("c_{}", datastore_id.simple())
+}
+
+/// What everything made for one release's check starts with.
+///
+/// Nothing else does: a customer's own databases and roles are `db_` and `app_`. That
+/// is what makes it safe to delete by.
+#[must_use]
+pub fn check_prefix(deployment_id: Uuid) -> String {
+    format!("chk_{}_", deployment_id.simple())
+}
+
+/// A check's own copy of a datastore: its database, its role, and for a cache its user
+/// and key prefix.
+///
+/// Part of the datastore's id, because all of both would be longer than a name can be.
+/// It only has to tell one environment's datastores apart.
+#[must_use]
+pub fn check_copy(deployment_id: Uuid, datastore_id: Uuid) -> String {
+    let datastore = datastore_id.simple().to_string();
+    format!("{}{}", check_prefix(deployment_id), &datastore[..20])
+}
+
+/// The role that reads the real database while it is copied, and is then dropped.
+#[must_use]
+pub fn check_reader(copy: &str) -> String {
+    format!("{copy}_r")
+}
+
+/// The Job that makes a copy. Object names cannot have underscores.
+#[must_use]
+pub fn check_job(copy: &str) -> String {
+    copy.replace('_', "-")
+}
+
+/// The Secret, in the data namespace, with the passwords of a check's copies.
+#[must_use]
+pub fn check_passwords(deployment_id: Uuid) -> String {
+    format!("release-check-{deployment_id}")
 }
 
 /// Whether an identifier is safe to interpolate into DDL.

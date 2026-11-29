@@ -7,7 +7,11 @@ pub mod store;
 
 use anyhow::Result;
 use chrono::Utc;
-use store::{Awaiting, Promoted, Store, Variables};
+use store::{Awaiting, CheckData, CheckFailure, Previous, Promoted, Store, Variables};
+
+/// The longest a check waits for its data. Longer than one copy may take, because it may
+/// have to wait for others. Past this, the steward is not running or cannot finish.
+const DATA_DEADLINE: chrono::Duration = chrono::Duration::minutes(45);
 
 /// Releases every deployment whose image is ready.
 pub async fn promote_ready(
@@ -172,25 +176,58 @@ async fn check(store: &mut Store, work: &Awaiting, deadline: chrono::Duration) -
         return store.fail_in_place(work.deployment_id, reason).await;
     }
 
+    let mut failure = CheckFailure::DidNotStart;
     let cause = if work.environment_status == "suspended" {
         // Its pods are stopped, so it can neither pass nor be given longer.
         "the environment was suspended before this could be checked".to_owned()
-    } else if work.passed {
-        // Not if that has changed since it was listed. The next pass sees what to.
-        if store.switch(work).await? {
+    } else if let CheckData::Failed(reason) = &work.data {
+        failure = CheckFailure::NeverRan;
+        reason.clone()
+    } else if work.data == CheckData::Waiting {
+        // Even with a pod ready: that one is not using the data it should.
+        if Utc::now() - work.promoted_at < DATA_DEADLINE {
+            return Ok(());
+        }
+        failure = CheckFailure::NeverRan;
+        format!(
+            "Ryokai did not finish copying its databases within {} minutes",
+            DATA_DEADLINE.num_minutes()
+        )
+    } else if let Previous::Trying {
+        revision_id,
+        version,
+        works,
+    } = work.previous
+    {
+        if works {
+            return switch(store, work).await;
+        }
+        if Utc::now() - work.promoted_at < deadline {
+            return Ok(());
+        }
+        failure = CheckFailure::BreaksPrevious(version);
+        store
+            .previous_failure_detail(work, revision_id)
+            .await?
+            .unwrap_or_else(|| {
+                format!("it was not ready within {} seconds", deadline.num_seconds())
+            })
+    } else if work.passed && work.previous == Previous::Needed {
+        if store.try_previous(work).await? {
             store
                 .log(
                     work.workspace_id,
                     work.deployment_id,
                     &format!(
-                        "Revision {} started. Switching to it.",
+                        "Revision {} started. Checking that the version that is live still works on the data it changed.",
                         work.revision_version
                     ),
                 )
                 .await?;
-            tracing::info!(deployment = %work.deployment_id, "passed its check");
         }
         return Ok(());
+    } else if work.passed {
+        return switch(store, work).await;
     } else if Utc::now() - work.promoted_at < deadline {
         return Ok(());
     } else {
@@ -200,16 +237,41 @@ async fn check(store: &mut Store, work: &Awaiting, deadline: chrono::Duration) -
             .unwrap_or_else(|| not_ready(work, deadline))
     };
 
-    let advice = if work.is_rollback {
-        format!(" {}", advice(store, work).await?)
-    } else {
-        String::new()
+    let advice = match failure {
+        CheckFailure::DidNotStart if work.is_rollback => {
+            format!(" {}", advice(store, work).await?)
+        }
+        CheckFailure::BreaksPrevious(_) => {
+            " A rollback might not work either. Make the change in steps that both \
+             versions work with, or choose Release anyway."
+                .to_owned()
+        }
+        CheckFailure::DidNotStart | CheckFailure::NeverRan => String::new(),
     };
-    if let Some(reason) = store.fail_check(work, &advice, &cause).await? {
+    if let Some(reason) = store.fail_check(work, failure, &advice, &cause).await? {
         store
             .log(work.workspace_id, work.deployment_id, &reason)
             .await?;
         tracing::warn!(deployment = %work.deployment_id, "did not pass its check");
+    }
+    Ok(())
+}
+
+/// Switches to a release that passed its check.
+async fn switch(store: &mut Store, work: &Awaiting) -> Result<()> {
+    // Not if that has changed since it was listed. The next pass sees what to.
+    if store.switch(work).await? {
+        store
+            .log(
+                work.workspace_id,
+                work.deployment_id,
+                &format!(
+                    "Revision {} started. Switching to it.",
+                    work.revision_version
+                ),
+            )
+            .await?;
+        tracing::info!(deployment = %work.deployment_id, "passed its check");
     }
     Ok(())
 }

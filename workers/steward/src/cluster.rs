@@ -1,6 +1,7 @@
 //! What the steward writes into Kubernetes.
 //!
-//! Two objects per datastore, and no others. The connection Secret in the
+//! Two objects per datastore, besides those for restores and for release checks, which
+//! go when they are over. The connection Secret in the
 //! environment's own namespace, and the NetworkPolicy in the data namespace that
 //! admits that environment.
 //!
@@ -129,6 +130,94 @@ fn removal(variable: &str) -> serde_json::Value {
     let mut data = serde_json::Map::new();
     data.insert(variable.to_owned(), serde_json::Value::Null);
     serde_json::json!({ "data": data })
+}
+
+/// Writes a Secret that is the steward's alone, whole.
+pub async fn put_secret(
+    client: &Client,
+    namespace: &str,
+    name: &str,
+    values: &BTreeMap<String, String>,
+) -> Result<()> {
+    let secret = Secret {
+        metadata: kube::api::ObjectMeta {
+            name: Some(name.to_owned()),
+            namespace: Some(namespace.to_owned()),
+            labels: Some(BTreeMap::from([(
+                "app.kubernetes.io/managed-by".to_owned(),
+                "ryokai-steward".to_owned(),
+            )])),
+            ..kube::api::ObjectMeta::default()
+        },
+        string_data: Some(values.clone()),
+        ..Secret::default()
+    };
+
+    Api::<Secret>::namespaced(client.clone(), namespace)
+        .patch(name, &manager(), &Patch::Apply(&secret))
+        .await
+        .with_context(|| format!("writing the secret {name}"))?;
+    Ok(())
+}
+
+/// Reads a Secret, if there is one.
+pub async fn get_secret(
+    client: &Client,
+    namespace: &str,
+    name: &str,
+) -> Result<Option<BTreeMap<String, String>>> {
+    let secret = Api::<Secret>::namespaced(client.clone(), namespace)
+        .get_opt(name)
+        .await
+        .with_context(|| format!("reading the secret {name}"))?;
+
+    secret
+        .map(|secret| {
+            secret
+                .data
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(key, value)| Ok((key, String::from_utf8(value.0)?)))
+                .collect()
+        })
+        .transpose()
+}
+
+pub async fn delete_secret(client: &Client, namespace: &str, name: &str) -> Result<()> {
+    gone(
+        Api::<Secret>::namespaced(client.clone(), namespace)
+            .delete(name, &kube::api::DeleteParams::default())
+            .await,
+    )
+    .with_context(|| format!("deleting the secret {name}"))
+}
+
+/// Already gone is the outcome wanted.
+pub fn gone<T>(deleted: kube::Result<T>) -> kube::Result<()> {
+    match deleted {
+        Ok(_) => Ok(()),
+        Err(kube::Error::Api(response)) if response.code == 404 => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// How a Job ended, or why it failed. None while it has not.
+#[must_use]
+pub fn job_outcome(job: &k8s_openapi::api::batch::v1::Job) -> Option<Result<(), String>> {
+    let status = job.status.as_ref()?;
+    if status.succeeded.unwrap_or(0) > 0 {
+        return Some(Ok(()));
+    }
+    let failed = status
+        .conditions
+        .iter()
+        .flatten()
+        .find(|condition| condition.type_ == "Failed" && condition.status == "True")?;
+    Some(Err(failed
+        .message
+        .clone()
+        .or_else(|| failed.reason.clone())
+        .unwrap_or_else(|| "it did not finish".to_owned())))
 }
 
 /// Admits one environment's namespace to the data namespace.

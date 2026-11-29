@@ -34,6 +34,30 @@ pub fn environment_namespace(environment_id: Uuid) -> String {
 /// is currently using.
 pub const DATASTORE_SECRET: &str = "ryokai-datastores";
 
+/// The Secret a release's check gets its connection strings from, in place of
+/// [`DATASTORE_SECRET`].
+///
+/// One for each deployment, so that a check can never read what another was given.
+#[must_use]
+pub fn check_datastore_secret(deployment_id: Uuid) -> String {
+    format!("ryokai-check-datastores-{deployment_id}")
+}
+
+/// The environment variable a datastore's connection string arrives as.
+///
+/// `MAIN_DATABASE_URL` for a datastore called `main`. Uppercased with the engine's
+/// own suffix, because `DATABASE_URL` is what a framework looks for and a customer
+/// should be able to name one `main` and have it land somewhere recognisable.
+#[must_use]
+pub fn datastore_variable(datastore_name: &str, engine: &str) -> String {
+    let suffix = match engine {
+        "valkey" => "REDIS_URL",
+        _ => "DATABASE_URL",
+    };
+
+    format!("{}_{suffix}", datastore_name.to_uppercase())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

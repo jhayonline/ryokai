@@ -1,4 +1,4 @@
-# `conductor`, `forge`, `releaser`, `meter`, `treasury` and `warden` against real Postgres with every migration applied,
+# `conductor`, `forge`, `releaser`, `meter`, `steward`, `treasury` and `warden` against real Postgres with every migration applied,
 # each connected as its own database role.
 #
 # Outside the workers workspace for the reason `lens/db-tests` is: it depends on the
@@ -21,6 +21,7 @@ ryokai-conductor = { path = "../conductor" }
 ryokai-forge = { path = "../forge" }
 ryokai-meter = { path = "../meter" }
 ryokai-releaser = { path = "../releaser" }
+ryokai-steward = { path = "../steward" }
 ryokai-treasury = { path = "../treasury" }
 ryokai-warden = { path = "../warden" }
 ryokai-migration = { path = "../../db/migration" }
@@ -28,5 +29,6 @@ chrono = "0.4"
 sea-orm-migration = { version = "2.0", default-features = false, features = ["runtime-tokio-rustls", "sqlx-postgres", "with-uuid", "with-chrono", "with-json"] }
 testcontainers = "0.27.3"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
+tokio-postgres = "0.7"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 uuid = { version = "1", features = ["v4"] }

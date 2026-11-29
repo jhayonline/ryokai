@@ -56,6 +56,8 @@ pub struct DeploymentDetail {
     pub repository: Option<String>,
     /// The built image's digest, once the build has published one.
     pub image_digest: Option<String>,
+    /// Whether it was stopped for breaking what is live, and may be released anyway.
+    pub can_release_anyway: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,6 +194,24 @@ const ROW_FROM: &str = "FROM deployments d
      JOIN environments e ON e.id = d.environment_id
      JOIN projects p ON p.id = e.project_id";
 
+/// Whether deployment `d` of environment `e` may be released anyway.
+///
+/// It was stopped for breaking what was live, and that is still what it would replace:
+/// the same code is live, though perhaps with newer variables, nobody has deployed
+/// anything since, and nothing is being checked.
+const RELEASABLE_ANYWAY: &str = "(d.status = 'failed' AND d.breaks_previous
+     AND EXISTS (SELECT 1 FROM revisions live
+                   JOIN revisions broken ON broken.artifact_id = live.artifact_id
+                  WHERE live.id = e.active_revision_id
+                    AND broken.id = d.previous_revision_id)
+     AND NOT EXISTS (SELECT 1 FROM deployments newer
+                      WHERE newer.environment_id = d.environment_id
+                        AND newer.trigger <> 'rollback' AND newer.status <> 'cancelled'
+                        AND (newer.queued_at, newer.id) > (d.queued_at, d.id))
+     AND NOT EXISTS (SELECT 1 FROM deployments c
+                      WHERE c.environment_id = d.environment_id
+                        AND c.status = 'releasing'))";
+
 /// Opens a transaction scoped to the workspace, after checking the actor may view
 /// environments in it.
 async fn viewer(
@@ -300,7 +320,8 @@ pub async fn detail(
             DbBackend::Postgres,
             format!(
                 "SELECT {ROW_COLUMNS}, d.started_at, d.build_started_at, d.build_finished_at,
-                        r.version AS revision_version, g.repository_full_name, a.image_digest
+                        r.version AS revision_version, g.repository_full_name, a.image_digest,
+                        {RELEASABLE_ANYWAY} AS can_release_anyway
                  {ROW_FROM}
                  LEFT JOIN revisions r ON r.id = d.revision_id
                  LEFT JOIN git_sources g ON g.project_id = p.id
@@ -322,6 +343,7 @@ pub async fn detail(
         revision_version: found.try_get("", "revision_version")?,
         repository: found.try_get("", "repository_full_name")?,
         image_digest: found.try_get("", "image_digest")?,
+        can_release_anyway: found.try_get("", "can_release_anyway")?,
     }))
 }
 
@@ -840,6 +862,113 @@ pub async fn roll_back(
         deployment_id,
         superseded,
         revision: Some(revision.version),
+    }))
+}
+
+/// Releases a build that was stopped because what is live did not work on the data it
+/// changed. That is what the customer accepts, so it is not tried again, and this
+/// records who accepted it. It applies to this release only.
+///
+/// It is still checked, on a new copy of the data, before the environment is switched
+/// to it, and it gets the environment's newest variables, as a new deploy would.
+///
+/// # Errors
+///
+/// Returns the database error if a query fails.
+pub async fn release_anyway(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+    stopped: Uuid,
+    request: Option<RequestContext>,
+) -> loco_rs::Result<Result<Queued, Refused>> {
+    let environment_id = match detail(db, workspace_id, actor, stopped).await? {
+        Ok(found) => found.row.environment_id,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    let (tx, _) = match deployer(db, workspace_id, actor, environment_id).await? {
+        Ok(found) => found,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    // Asked again now the environment is locked: something may have just changed.
+    let Some(row) = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!(
+                "SELECT d.revision_id {ROW_FROM}
+                 WHERE d.id = $1 AND d.environment_id = $2 AND {RELEASABLE_ANYWAY}"
+            ),
+            [stopped.into(), environment_id.into()],
+        ))
+        .await?
+    else {
+        return Ok(Err(Refused::OutOfDate));
+    };
+    let Some(built) = release(&tx, environment_id, row.try_get("", "revision_id")?).await? else {
+        return Ok(Err(Refused::NotFound));
+    };
+    let revision_id = if built.variables == built.newest {
+        built.id
+    } else {
+        with_newest_variables(&tx, workspace_id, environment_id, &built).await?
+    };
+
+    let deployment_id: Uuid = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO deployments
+                 (workspace_id, environment_id, trigger, status, source_branch,
+                  source_commit, source_message, builder, framework, root_directory,
+                  artifact_id, runtime_profile_id, revision_id, started_at,
+                  released_anyway_by_user_id)
+             SELECT d.workspace_id, d.environment_id, 'manual', 'releasing', d.source_branch,
+                    d.source_commit, d.source_message, d.builder, d.framework,
+                    d.root_directory, $2, $3, $4, now(), $5
+             FROM deployments d WHERE d.id = $1
+             RETURNING id",
+            [
+                stopped.into(),
+                built.artifact_id.into(),
+                built.runtime_profile_id.into(),
+                revision_id.into(),
+                actor.into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| loco_rs::Error::string("deployment insert returned no row"))?
+        .try_get("", "id")?;
+    tx.conn()
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE environments SET checking_deployment_id = $2 WHERE id = $1",
+            [environment_id.into(), deployment_id.into()],
+        ))
+        .await?;
+    audit::record(
+        &tx,
+        AuditEntry {
+            workspace_id,
+            actor_user_id: Some(actor),
+            action: AuditAction::DeploymentQueued,
+            subject_type: "Deployment",
+            subject_id: Some(deployment_id),
+            before: None,
+            after: Some(json!({
+                "environmentId": environment_id,
+                "releasedAnyway": true,
+                "stoppedDeploymentId": stopped,
+            })),
+            request,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Ok(Queued {
+        deployment_id,
+        superseded: 0,
+        revision: None,
     }))
 }
 

@@ -4,8 +4,8 @@
 use leptos::prelude::*;
 
 use super::actions::{
-    DeployEnvironment, ProjectSettingsView, RemoveVariable, SaveBuildSettings, SetVariable,
-    VariablesView, load_project_settings, reveal_variable,
+    ChangeCheckValue, DeployEnvironment, ProjectSettingsView, RemoveVariable, SaveBuildSettings,
+    SetVariable, VariablesView, load_project_settings, reveal_variable,
 };
 use super::copy_button::CopyButton;
 use super::kit::EmptyState;
@@ -38,6 +38,7 @@ pub(super) fn SettingsTab(workspace: Signal<String>, project: Signal<String>) ->
             last.set(Some(Change::Remove));
         }
     });
+    let check_value = ServerAction::<ChangeCheckValue>::new();
     let deploy = ServerAction::<DeployEnvironment>::new();
     let page = Resource::new_blocking(
         move || {
@@ -48,6 +49,7 @@ pub(super) fn SettingsTab(workspace: Signal<String>, project: Signal<String>) ->
                 set.version().get(),
                 replace.version().get(),
                 remove.version().get(),
+                check_value.version().get(),
             )
         },
         |(workspace, project, ..)| load_project_settings(workspace, project),
@@ -77,6 +79,15 @@ pub(super) fn SettingsTab(workspace: Signal<String>, project: Signal<String>) ->
                                         last
                                         deploy
                                         can_deploy=settings.can_change_build
+                                    />
+                                })}
+                                {settings.variables.clone().map(|variables| view! {
+                                    <CheckValuesSection
+                                        workspace=workspace.clone()
+                                        environment_id=settings.environment_id.clone()
+                                        names=variables.check_names
+                                        can_write=variables.can_write
+                                        change=check_value
                                     />
                                 })}
                         </div>
@@ -252,6 +263,7 @@ fn VariablesSection(
         updated,
         can_reveal,
         can_write,
+        check_names: _,
     } = variables;
     let (deploy_workspace, deploy_environment) = (workspace.clone(), environment_id.clone());
 
@@ -344,6 +356,97 @@ fn VariablesSection(
                 </div>
             </ActionForm>
         })}
+    }
+}
+
+/// Values that only release checks use, and what a check can still change without them.
+#[component]
+fn CheckValuesSection(
+    workspace: String,
+    environment_id: String,
+    names: Vec<String>,
+    can_write: bool,
+    change: ServerAction<ChangeCheckValue>,
+) -> impl IntoView {
+    let state = Signal::derive(move || state_of(change.value().get()));
+    let rows = names
+        .into_iter()
+        .map(|name| {
+            let (workspace, environment_id) = (workspace.clone(), environment_id.clone());
+            let field = name.clone();
+            let remove = can_write.then(move || {
+                view! {
+                    <ActionForm action=change>
+                        <input type="hidden" name="workspace" value=workspace/>
+                        <input type="hidden" name="environment_id" value=environment_id/>
+                        <input type="hidden" name="name" value=field.clone()/>
+                        <input type="hidden" name="value" value=""/>
+                        <input type="hidden" name="remove" value="true"/>
+                        <button
+                            type="submit"
+                            class="text-sm text-fail underline decoration-rule hover:decoration-fail"
+                            aria-label=format!("Remove the check value of {field}")
+                            disabled=move || change.pending().get()
+                        >
+                            "Remove"
+                        </button>
+                    </ActionForm>
+                }
+            });
+            view! {
+                <li class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-paper px-4 py-3">
+                    <code class="font-mono text-[0.9375rem] font-semibold">{name.clone()}</code>
+                    {remove}
+                </li>
+            }
+        })
+        .collect_view();
+
+    view! {
+        <section class="setting">
+            <div class="setting__body">
+                <h3 class="setting__title">"Values for release checks"</h3>
+                <p class="setting__text">
+                    "Before your site switches to a new version, Ryokai starts a private copy of it, which runs your start-up code. Databases Ryokai hosts are copied for this and its caches start empty, so nothing there changes if the check fails."
+                </p>
+                <p class="setting__text mt-3">
+                    "Everything else is real: a check can change a database hosted elsewhere, send emails or take payments. Add test values for those below. Use a test database that you reset between checks. Your code can also see "
+                    <code class="font-mono">"RYOKAI_RELEASE_CHECK=1"</code>
+                    " and skip that work. A check does not test any value you replace here."
+                </p>
+                <ul class="row-list mt-5">{rows}</ul>
+                {can_write.then(|| view! {
+                    <ActionForm action=change attr:novalidate=true attr:class="mt-5">
+                        <input type="hidden" name="workspace" value=workspace.clone()/>
+                        <input type="hidden" name="environment_id" value=environment_id.clone()/>
+                        <input type="hidden" name="remove" value="false"/>
+                        <div class="grid gap-5 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+                            <label class="block">
+                                <span class="field-label">"Name"</span>
+                                <input name="name" placeholder="DATABASE_URL" class="control mt-2 h-11 w-full font-mono" autocomplete="off" spellcheck="false"/>
+                                <FieldProblem state field="name"/>
+                            </label>
+                            <label class="block">
+                                <span class="field-label">"Value in checks"</span>
+                                <textarea name="value" rows="1" class="control mt-2 min-h-11 w-full py-2.5 font-mono" autocomplete="off" spellcheck="false"></textarea>
+                                <FieldProblem state field="value"/>
+                            </label>
+                        </div>
+                        <button type="submit" class="btn btn--solid mt-4 h-9 px-4" disabled=move || change.pending().get()>
+                            {move || if change.pending().get() { "Saving…" } else { "Save check value" }}
+                        </button>
+                    </ActionForm>
+                })}
+                <FormOutcome state/>
+            </div>
+            <div class="setting__foot">
+                {if can_write {
+                    "Encrypted when saved, and cannot be shown again. Never used by your live site."
+                } else {
+                    "Changing these needs the maintainer role."
+                }}
+            </div>
+        </section>
     }
 }
 

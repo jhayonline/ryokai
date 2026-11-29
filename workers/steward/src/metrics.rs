@@ -30,6 +30,14 @@ pub struct Metrics {
     /// Backups newly recorded. Zero for a long stretch means the nightly schedule has
     /// stopped producing them, which is invisible until somebody needs one.
     pub backups: Counter,
+
+    /// Releases whose check has temporary data, each up to the size limit on the
+    /// shared cluster's disk, and those waiting for room.
+    pub check_copies: Gauge,
+    pub checks_waiting: Gauge,
+    /// Steps that failed and will be tried again. If this keeps rising, releases are
+    /// stuck or copies of customers' data are not being deleted.
+    pub check_errors: Counter,
 }
 
 impl Metrics {
@@ -77,6 +85,24 @@ impl Metrics {
                 "Completed backups newly recorded against a datastore.",
                 Kind::Counter,
                 self.backups.value() as f64,
+            ),
+            Sample::new(
+                "ryokai_steward_release_check_copies",
+                "Releases whose check has temporary data, not yet deleted.",
+                Kind::Gauge,
+                self.check_copies.value() as f64,
+            ),
+            Sample::new(
+                "ryokai_steward_release_checks_waiting",
+                "Releases waiting for temporary data.",
+                Kind::Gauge,
+                self.checks_waiting.value() as f64,
+            ),
+            Sample::new(
+                "ryokai_steward_release_check_errors_total",
+                "Attempts to make or delete a check's temporary data that failed and will be tried again.",
+                Kind::Counter,
+                self.check_errors.value() as f64,
             ),
         ])
     }

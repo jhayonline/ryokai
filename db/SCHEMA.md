@@ -631,6 +631,32 @@ The immutable deployable unit: one artifact, one secret bundle, one runtime prof
 | `release_check_path` | `text` | no | The environment's when this was released. A rollback is checked with its own. |
 | `created_at` | `timestamptz` | no | — |
 
+### `release_check_data`
+
+The temporary databases and caches a release is checked with, in place of the real ones. Written before anything is created, so a copy of a customer's data is never forgotten. No foreign keys, for the same reason: the row must outlive whatever it was made for. Only `steward` writes it.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `deployment_id` | `uuid` | no | Primary key. The deployment being checked. |
+| `workspace_id` | `uuid` | no | — |
+| `environment_id` | `uuid` | no | — |
+| `region` | `text` | no | The environment's, so that the right `steward` removes it. |
+| `started_at` | `timestamptz` | no | — |
+| `ready_at` | `timestamptz` | yes | When the check could start. Its time is counted from here. |
+| `failure_reason` | `text` | yes | Why the copies could not be made, in words a customer can act on. The check never starts. |
+| `removed_at` | `timestamptz` | yes | When everything made for it had been deleted. |
+
+### `release_check_variables`
+
+Values used in place of an environment's own only while a release is checked, such as the address of a test database. Sealed as `secret_bundles` are. Not versioned: a check always uses the current ones. Only `conductor` and the web tier can read it.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `environment_id` | `uuid` | no | Primary key. |
+| `workspace_id` | `uuid` | no | — |
+| `encrypted_values` | `bytea` | no | — |
+| `updated_at` | `timestamptz` | no | — |
+
 ### `replicas`
 
 A pod that exists, as the controller observed it. Observed state, not desired: the controller writes Deployments and reads pods back, so nothing here is an instruction. Keyed on the pod UID, which is a better idempotency key than a name because a replacement pod reusing a name is a different pod.
@@ -715,6 +741,10 @@ One attempt to make an environment run new code, and the thing a developer watch
 | `build_finished_at` | `timestamptz` | yes | When the build Job stopped, successfully or not. Build minutes are metered on this window rather than on started_at to finished_at, so a customer is not charged build rates for the release step waiting. Never past the Job's deadline. |
 | `takeovers` | `integer` | no | How many times a builder has picked this up after another stopped partway. Limited, so a build that stops every builder cannot hold up the queue. |
 | `switched_at` | `timestamptz` | yes | When the environment was switched to its revision. Null while it is checked, and for good if it did not pass. |
+| `previous_revision_id` | `uuid` | yes | The revision that was live when this passed its check, and is tried on the data this changed. Null if that was not needed. |
+| `previous_tested_at` | `timestamptz` | yes | When trying `previous_revision_id` began. Its time is counted from here. |
+| `breaks_previous` | `boolean` | no | Failed because `previous_revision_id` did not work on the data this changed, so a rollback might not either. It may be released anyway. |
+| `released_anyway_by_user_id` | `uuid` | yes | Who chose to release this although it had broken the previous revision. That is then not tried. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
 

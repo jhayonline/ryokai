@@ -928,6 +928,29 @@ pub async fn roll_back_to(
     )
 }
 
+/// Releases a build that was stopped because what is live did not work on the data it
+/// changed.
+#[server(prefix = "/_fn", endpoint = "release-anyway")]
+pub async fn release_anyway(workspace: String, id: String) -> Result<FormState, ServerFnError> {
+    use crate::backend::flows;
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let Some(deployment) = server::uuid(&id) else {
+        return Ok(server::gone());
+    };
+    Ok(
+        match flows::release_anyway(&ctx, access.workspace.id, &user, deployment, request).await? {
+            Ok(_) => FormState::notice(
+                "Releasing. The new version is checked again first. It appears under Deployments.",
+            ),
+            Err(refusal) => server::refused(refusal),
+        },
+    )
+}
+
 /// Asks for a new picture of the site.
 #[server(prefix = "/_fn", endpoint = "retake-picture")]
 pub async fn retake_picture(
@@ -1080,6 +1103,8 @@ pub struct DeploymentView {
     pub image_digest: Option<String>,
     pub revision: Option<i32>,
     pub failure: Option<String>,
+    /// Whether the viewer may release it although it breaks what is live.
+    pub can_release_anyway: bool,
     pub stages: Vec<Stage>,
     /// Still on its way to live or failed: the page follows the log live.
     pub in_flight: bool,
@@ -1143,6 +1168,8 @@ pub async fn load_deployment(
         image_digest: found.image_digest.clone(),
         revision: found.revision_version,
         failure: row.failure_reason.clone(),
+        can_release_anyway: found.can_release_anyway
+            && access.can(crate::backend::auth::rbac::Capability::EnvironmentDeploy),
         in_flight,
         lines,
     }))
@@ -1204,6 +1231,8 @@ pub struct VariablesView {
     pub updated: Option<String>,
     pub can_reveal: bool,
     pub can_write: bool,
+    /// Those with another value that only release checks use.
+    pub check_names: Vec<String>,
 }
 
 #[server(prefix = "/_fn", endpoint = "load-project-settings")]
@@ -1214,7 +1243,7 @@ pub async fn load_project_settings(
     use crate::backend::{
         auth::rbac::Capability,
         flows,
-        services::{projects, secrets},
+        services::{check_values, projects, secrets},
     };
 
     let (ctx, _) = crate::ui::auth::actions::server::context()?;
@@ -1226,6 +1255,9 @@ pub async fn load_project_settings(
         return Ok(None);
     };
     let key = flows::secret_key(&ctx)?;
+    let check_names = check_values::list(&ctx.db, &key, ws, user.user_id, found.environment_id)
+        .await?
+        .unwrap_or_default();
     let variables = secrets::list(&ctx.db, &key, ws, user.user_id, found.environment_id)
         .await?
         .ok()
@@ -1236,6 +1268,7 @@ pub async fn load_project_settings(
                 .map(|at| server::when(at, chrono::Utc::now())),
             can_reveal: access.can(Capability::SecretRead),
             can_write: access.can(Capability::SecretWrite),
+            check_names,
         });
     Ok(Some(ProjectSettingsView {
         name: found.name,
@@ -1358,6 +1391,47 @@ pub async fn remove_variable(
             Ok(_) => FormState::notice(format!(
                 "Removed {name}. It takes effect on the next deploy."
             )),
+            Err(refusal) => server::refused(refusal),
+        },
+    )
+}
+
+/// Sets a value that only release checks use, or with `remove`, removes it.
+#[server(prefix = "/_fn", endpoint = "change-check-value")]
+pub async fn change_check_value(
+    workspace: String,
+    environment_id: String,
+    name: String,
+    value: String,
+    remove: bool,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::flows;
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let Some(environment) = server::uuid(&environment_id) else {
+        return Ok(server::gone());
+    };
+    let name = name.trim();
+    let value = (!remove).then_some(value.as_str());
+    Ok(
+        match flows::change_check_value(
+            &ctx,
+            access.workspace.id,
+            &user,
+            environment,
+            name,
+            value,
+            request,
+        )
+        .await?
+        {
+            Ok(()) if remove => FormState::notice(format!(
+                "Removed. Release checks use the normal value of {name}, if it has one."
+            )),
+            Ok(()) => FormState::notice(format!("Saved. Release checks use this value of {name}.")),
             Err(refusal) => server::refused(refusal),
         },
     )
@@ -2875,6 +2949,9 @@ mod server {
             Refused::AlreadyServing => FormState::form_problem("That revision is already serving."),
             Refused::StillStarting => FormState::form_problem(
                 "That revision is still starting. You can try again if it does not start.",
+            ),
+            Refused::OutOfDate => FormState::form_problem(
+                "Something has changed since this was stopped, so it can no longer be released. Deploy again instead.",
             ),
             Refused::Github(problem) => FormState::form_problem(github_message(problem)),
         }

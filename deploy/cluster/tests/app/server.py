@@ -3,6 +3,12 @@
 CRASH      it does not start
 PASSWORD   anything but "right" and it starts, but /ready says it does not work
 MESSAGE    what / answers
+
+With a DATABASE_URL it also uses a database, as its own build says to:
+
+MIGRATE    run on the database as it starts
+QUERY      what /ready needs to work
+ANSWER     what / answers instead of MESSAGE
 """
 
 import os
@@ -13,6 +19,32 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 if os.environ.get("CRASH"):
     sys.exit("these variables are not usable")
 
+DATABASE_URL = os.environ.get("DATABASE_URL")
+
+
+def run(statement):
+    import psycopg
+
+    with psycopg.connect(DATABASE_URL, connect_timeout=5) as database:
+        database.execute(statement)
+        return database.info.dbname
+
+
+if DATABASE_URL and os.environ["MIGRATE"]:
+    checking = os.environ.get("RYOKAI_RELEASE_CHECK", "0")
+    print(f"migrated {run(os.environ['MIGRATE'])} checking={checking}")
+
+
+def problem():
+    if os.environ.get("PASSWORD") != "right":
+        return "wrong password"
+    if DATABASE_URL:
+        try:
+            run(os.environ["QUERY"])
+        except Exception as error:
+            return str(error)
+    return None
+
 
 class App(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -20,10 +52,12 @@ class App(BaseHTTPRequestHandler):
         # being checked is asked by the cluster's probes and by nobody else.
         print(f"request {self.path} from {self.headers.get('User-Agent', '-')}")
         if self.path == "/ready":
-            works = os.environ.get("PASSWORD") == "right"
-            self.answer(200 if works else 503, "works" if works else "wrong password")
+            wrong = problem()
+            self.answer(503 if wrong else 200, wrong or "works")
         else:
-            self.answer(200, os.environ.get("MESSAGE", "no message"))
+            self.answer(
+                200, os.environ["ANSWER"] or os.environ.get("MESSAGE", "no message")
+            )
 
     def answer(self, status, body):
         self.send_response(status)

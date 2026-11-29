@@ -394,6 +394,21 @@ data:
                 customer performs after already losing some. The copy Job's log is
                 kept for a day.
 
+          # Copies of customers' data that should be gone, or releases that are stuck.
+          # A failed step is tried again every pass, so one blip does not last.
+          - alert: ReleaseCheckDataFailing
+            expr: increase(ryokai_steward_release_check_errors_total[15m]) > 5
+            for: 15m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Copies of customers' data are not being made or deleted"
+              detail: >-
+                The steward's log says which. If they are not being deleted, copies of
+                customers' data are still on the shared cluster, and each uses one of
+                the few places for them, so other releases will wait and then fail.
+                Rows in release_check_data with no removed_at say which are left.
+
           - alert: StewardStalled
             expr: time() - ryokai_steward_last_pass_timestamp_seconds > 300
             for: 5m

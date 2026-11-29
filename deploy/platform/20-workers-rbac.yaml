@@ -174,9 +174,10 @@ subjects:
 ---
 # --- steward -------------------------------------------------------------------
 #
-# Writes two objects per datastore and nothing else: the connection Secret in the
-# environment's namespace, and the policy in the data namespace that admits that
-# environment. Ownership is split from conductor by object rather than by namespace,
+# Writes two objects per datastore: the connection Secret in the environment's
+# namespace, and the policy in the data namespace that admits that environment. And for
+# each release being checked, until it is over: a Secret in each of those namespaces,
+# and the Jobs that copy its databases. Ownership is split from conductor by object rather than by namespace,
 # which is the only split that keeps two writers from overwriting one another.
 #
 # It additionally holds superuser on the clusters storing every customer's data — in
@@ -204,7 +205,7 @@ rules:
     resources: [networkpolicies]
     verbs: [get, create, patch, delete]
 
-  # Restores run as a Job.
+  # Restores run as a Job, and so do copies for checking releases.
   - apiGroups: [batch]
     resources: [jobs]
     verbs: [get, list, create, delete]
