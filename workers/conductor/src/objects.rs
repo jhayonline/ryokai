@@ -167,9 +167,19 @@ pub fn namespace(env: &Environment) -> Namespace {
 
 #[must_use]
 pub fn resource_quota(env: &Environment) -> ResourceQuota {
-    // A check runs beside everything else, and may be of a larger size.
-    let check = env.check.iter().filter_map(|(_, release)| release.web());
-    let check_pods = i32::from(env.check.is_some());
+    // Always with room for a check, which runs beside everything else and may be of a
+    // larger size. Not only while there is one: once it passes, its pod counts until it
+    // has stopped, which can take half a minute, and the new version's pod has to fit
+    // beside that and the one it replaces. Without room it is refused, and the switch
+    // waits.
+    let check = env
+        .check
+        .iter()
+        .filter_map(|(_, release)| release.web())
+        .chain(env.web())
+        .map(|web| sizes::resolve(&web.size))
+        .max_by_key(|size| size.memory_mi);
+    let check_pods = i32::from(check.is_some());
 
     let total = env.processes.iter().fold(
         sizes::Size {
@@ -186,12 +196,10 @@ pub fn resource_quota(env: &Environment) -> ResourceQuota {
         },
     );
 
-    let total = check
-        .map(|web| sizes::resolve(&web.size))
-        .fold(total, |acc, size| sizes::Size {
-            memory_mi: acc.memory_mi + size.memory_mi,
-            cpu_milli: acc.cpu_milli + size.cpu_milli,
-        });
+    let total = check.iter().fold(total, |acc, size| sizes::Size {
+        memory_mi: acc.memory_mi + size.memory_mi,
+        cpu_milli: acc.cpu_milli + size.cpu_milli,
+    });
 
     let pods: i32 = env
         .processes
@@ -1847,6 +1855,40 @@ mod tests {
     }
 
     #[test]
+    fn the_quota_has_room_to_switch_while_the_check_is_still_stopping() {
+        // The check is over, so it is no longer asked for. But its pod has up to thirty
+        // seconds to stop, and counts until it has. So does the serving pod, which
+        // cannot go until the new one is ready.
+        let mut switched = env();
+        for process in &mut switched.processes {
+            process.replica_ceiling = 1;
+        }
+        switched
+            .processes
+            .retain(|process| process.process_type == "web");
+        let web = sizes::resolve(&switched.web().expect("a web process").size);
+        let hard = resource_quota(&switched)
+            .spec
+            .and_then(|spec| spec.hard)
+            .expect("a quota");
+        let amount = |name: &str, unit: &str| {
+            hard.get(name)
+                .and_then(|quantity| quantity.0.strip_suffix(unit)?.parse::<u32>().ok())
+                .expect("an amount")
+        };
+
+        for (name, unit, each) in [
+            ("limits.memory", "Mi", web.memory_mi),
+            ("requests.memory", "Mi", web.memory_mi),
+            ("limits.cpu", "m", web.cpu_milli),
+            ("requests.cpu", "m", web.cpu_milli),
+        ] {
+            let pods = amount(name, unit) / each;
+            assert!(pods >= 3, "{name} has room for only {pods}");
+        }
+    }
+
+    #[test]
     fn the_quota_has_room_for_a_check_of_a_larger_size() {
         let mut release = with_variables(2, 2);
         for process in &mut release.processes {
@@ -2025,13 +2067,13 @@ mod tests {
             .hard
             .expect("hard limits");
 
-        // web at micro × 3 ceiling = 1536Mi, worker at nano × 1 = 256Mi, doubled for
-        // rolling-update headroom.
+        // web at micro × 3 ceiling = 1536Mi, worker at nano × 1 = 256Mi, and a check of
+        // web = 512Mi, doubled for rolling-update headroom.
         assert_eq!(
             quota.get("requests.memory"),
-            Some(&Quantity("3584Mi".to_owned()))
+            Some(&Quantity("4608Mi".to_owned()))
         );
-        assert_eq!(quota.get("pods"), Some(&Quantity("10".to_owned())));
+        assert_eq!(quota.get("pods"), Some(&Quantity("12".to_owned())));
     }
 
     #[test]

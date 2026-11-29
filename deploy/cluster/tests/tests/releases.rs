@@ -31,7 +31,7 @@ async fn a_release_that_works_is_checked_without_visitors_and_then_takes_over() 
     })
     .await;
     while let Some(pod) = world.check_pods().await.first() {
-        let log = world.get(&["logs", pod]).await;
+        let log = world.log_of(pod).await;
         if log.len() > requests.len() {
             requests = log;
         }
@@ -41,7 +41,10 @@ async fn a_release_that_works_is_checked_without_visitors_and_then_takes_over() 
         .lines()
         .filter(|line| line.starts_with("request"))
         .collect();
-    assert!(!requests.is_empty(), "the copy was never even probed");
+    assert!(
+        !requests.is_empty(),
+        "the copy was never even probed, or its log was empty"
+    );
     assert!(
         requests.iter().all(|line| line.contains("from kube-probe")),
         "{requests:?}"

@@ -6,6 +6,7 @@ MESSAGE    what / answers
 """
 
 import os
+import socketserver
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -34,4 +35,14 @@ class App(BaseHTTPRequestHandler):
         pass
 
 
-ThreadingHTTPServer(("", int(os.environ["PORT"])), App).serve_forever()
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # Not HTTPServer's, which looks up this machine's own name first. Where nothing
+        # answers for it that takes many seconds, and the tests time how long it starts.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+# Nothing here handles being asked to stop, and as a container's first process it is
+# not stopped by default. So it takes the full thirty seconds, like many customers' apps.
+Server(("", int(os.environ["PORT"])), App).serve_forever()
