@@ -212,6 +212,20 @@ pub async fn drop_valkey_user(admin_url: &str, user: &str, prefix: &str) -> Resu
         .await
         .context("connecting to the shared cache")?;
 
+    unlink(&mut connection, &format!("{prefix}:*")).await?;
+
+    redis::cmd("ACL")
+        .arg("DELUSER")
+        .arg(user)
+        .exec_async(&mut connection)
+        .await
+        .context("removing the cache user")?;
+
+    Ok(())
+}
+
+/// Deletes every key that matches.
+async fn unlink(connection: &mut redis::aio::MultiplexedConnection, pattern: &str) -> Result<()> {
     // SCAN rather than KEYS: this runs against an instance serving every customer,
     // and KEYS blocks it for the length of the keyspace.
     let mut cursor: u64 = 0;
@@ -220,17 +234,17 @@ pub async fn drop_valkey_user(admin_url: &str, user: &str, prefix: &str) -> Resu
         let (next, keys): (u64, Vec<String>) = redis::cmd("SCAN")
             .arg(cursor)
             .arg("MATCH")
-            .arg(format!("{prefix}:*"))
+            .arg(pattern)
             .arg("COUNT")
             .arg(500)
-            .query_async(&mut connection)
+            .query_async(&mut *connection)
             .await
             .context("finding a removed cache's keys")?;
 
         if !keys.is_empty() {
             redis::cmd("UNLINK")
                 .arg(&keys)
-                .exec_async(&mut connection)
+                .exec_async(&mut *connection)
                 .await
                 .context("removing a cache's keys")?;
         }
@@ -240,13 +254,6 @@ pub async fn drop_valkey_user(admin_url: &str, user: &str, prefix: &str) -> Resu
             break;
         }
     }
-
-    redis::cmd("ACL")
-        .arg("DELUSER")
-        .arg(user)
-        .exec_async(&mut connection)
-        .await
-        .context("removing the cache user")?;
 
     Ok(())
 }
@@ -279,4 +286,220 @@ pub async fn drop_postgres(admin: &Client, database: &str, role: &str) -> Result
         .context("dropping the role")?;
 
     Ok(())
+}
+
+/// Creates the role a database is read with while it is copied.
+///
+/// Not the superuser. What is being copied is whatever the customer made, functions
+/// included, and those must never run with more than the customer already has. It is a
+/// member of the customer's own role, so it can read what that can, and can connect to
+/// that customer's database and no other. It bypasses row-level security because one
+/// that did not would fail on, or leave out, rows a policy hides from their owner.
+///
+/// The password is set again each time, so a pass that was interrupted can be repeated.
+pub async fn create_reader(
+    admin: &Client,
+    reader: &str,
+    password: &str,
+    owner: &str,
+) -> Result<()> {
+    if !naming::is_safe_identifier(reader) || !naming::is_safe_identifier(owner) {
+        bail!("refusing to create a reader named {reader:?} of {owner:?}");
+    }
+    if !crate::secrets::is_safe_literal(password) {
+        bail!("refusing to write a password that would need escaping");
+    }
+
+    let exists: bool = admin
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)",
+            &[&reader],
+        )
+        .await
+        .context("checking whether the reader already exists")?
+        .get(0);
+    let verb = if exists { "ALTER" } else { "CREATE" };
+
+    admin
+        .batch_execute(&format!(
+            "{verb} ROLE {reader} WITH LOGIN PASSWORD '{password}' NOSUPERUSER NOCREATEDB \
+             NOCREATEROLE BYPASSRLS"
+        ))
+        .await
+        .context("creating the reader")?;
+    admin
+        .batch_execute(&format!(
+            "ALTER ROLE {reader} SET default_transaction_read_only = on"
+        ))
+        .await
+        .context("making the reader read-only")?;
+    admin
+        .batch_execute(&format!("GRANT {owner} TO {reader}"))
+        .await
+        .context("letting the reader read the database")?;
+
+    Ok(())
+}
+
+/// Removes the reader once the copy is made, or is not going to be.
+pub async fn drop_reader(admin: &Client, reader: &str) -> Result<()> {
+    retire_role(admin, reader).await
+}
+
+/// How much disk a database takes up.
+pub async fn database_size(admin: &Client, database: &str) -> Result<i64> {
+    Ok(admin
+        .query_one("SELECT pg_database_size($1::text::name)", &[&database])
+        .await
+        .context("measuring a database")?
+        .get(0))
+}
+
+/// Deletes every database and role made for a check.
+///
+/// Found by name rather than from a list, so one left by a pass that was interrupted is
+/// deleted too.
+pub async fn drop_check(admin: &Client, deployment_id: uuid::Uuid) -> Result<()> {
+    let prefix = naming::check_prefix(deployment_id);
+
+    for row in admin
+        .query(
+            "SELECT datname::text FROM pg_database WHERE starts_with(datname::text, $1)",
+            &[&prefix],
+        )
+        .await
+        .context("finding a check's databases")?
+    {
+        let database: String = row.get(0);
+        if !naming::is_safe_identifier(&database) {
+            bail!("refusing to drop a database named {database:?}");
+        }
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {database} WITH (FORCE)"))
+            .await
+            .context("dropping a check's database")?;
+    }
+
+    for row in admin
+        .query(
+            "SELECT rolname::text FROM pg_roles WHERE starts_with(rolname::text, $1)",
+            &[&prefix],
+        )
+        .await
+        .context("finding a check's roles")?
+    {
+        retire_role(admin, &row.get::<_, String>(0)).await?;
+    }
+
+    Ok(())
+}
+
+/// Drops a role, or at least makes sure nobody can use it.
+///
+/// Role names can be seen by every customer, and one could grant this role something in
+/// their own database. Postgres then refuses to drop it. Treating that as a failure
+/// would let them stop checks being cleaned up, and so stop everybody's, so a role that
+/// cannot be dropped is left unable to log in.
+async fn retire_role(admin: &Client, role: &str) -> Result<()> {
+    if !naming::is_safe_identifier(role) {
+        bail!("refusing to drop a role named {role:?}");
+    }
+
+    let exists: bool = admin
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)",
+            &[&role],
+        )
+        .await
+        .context("checking whether a role still exists")?
+        .get(0);
+    if !exists {
+        return Ok(());
+    }
+
+    admin
+        .batch_execute(&format!("ALTER ROLE {role} NOLOGIN PASSWORD NULL"))
+        .await
+        .context("stopping a role from logging in")?;
+    if let Err(error) = admin.batch_execute(&format!("DROP ROLE {role}")).await {
+        tracing::warn!(role, %error, "could not drop a role; it can no longer log in");
+    }
+    Ok(())
+}
+
+/// Removes every cache user made for a check, and what they stored.
+pub async fn drop_check_caches(admin_url: &str, deployment_id: uuid::Uuid) -> Result<()> {
+    let prefix = naming::check_prefix(deployment_id);
+    let client = redis::Client::open(admin_url).context("opening the shared cache")?;
+    let mut connection = client
+        .get_multiplexed_async_connection()
+        .await
+        .context("connecting to the shared cache")?;
+
+    let users: Vec<String> = redis::cmd("ACL")
+        .arg("USERS")
+        .query_async(&mut connection)
+        .await
+        .context("listing the cache's users")?;
+
+    for user in users.iter().filter(|user| user.starts_with(&prefix)) {
+        // The user first. One still connected could otherwise write more after.
+        redis::cmd("ACL")
+            .arg("DELUSER")
+            .arg(user)
+            .exec_async(&mut connection)
+            .await
+            .context("removing a check's cache user")?;
+        unlink(&mut connection, &format!("{user}:*")).await?;
+    }
+
+    Ok(())
+}
+
+/// Points an administrative connection string at a different database.
+///
+/// The administrator's own URL names the cluster's maintenance database; closing the
+/// public schema has to happen inside the one just created. Rewriting the path is
+/// enough and avoids a second credential in the environment for the same account.
+pub fn swap_database(url: &str, database: &str) -> Result<String> {
+    let (base, rest) = url
+        .rsplit_once('/')
+        .context("the administrative URL has no database path")?;
+
+    // Query parameters live after the database name and have to survive the swap.
+    let query = rest.split_once('?').map(|(_, query)| query);
+
+    Ok(match query {
+        Some(query) => format!("{base}/{database}?{query}"),
+        None => format!("{base}/{database}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::swap_database;
+
+    #[test]
+    fn an_admin_url_can_be_pointed_at_another_database() {
+        let url = "postgresql://postgres:pw@tenant-shared-rw.ryokai-data:5432/postgres";
+
+        assert_eq!(
+            swap_database(url, "db_x").expect("a url"),
+            "postgresql://postgres:pw@tenant-shared-rw.ryokai-data:5432/db_x"
+        );
+    }
+
+    #[test]
+    fn the_parameters_survive_the_swap() {
+        // Losing `sslmode` here would mean the hardening step connecting in the clear
+        // while every other connection to the same cluster is encrypted.
+        let url = "postgresql://postgres:pw@host:5432/postgres?sslmode=require";
+
+        assert_eq!(
+            swap_database(url, "db_x").expect("a url"),
+            "postgresql://postgres:pw@host:5432/db_x?sslmode=require"
+        );
+    }
 }

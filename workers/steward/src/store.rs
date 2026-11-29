@@ -6,6 +6,7 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
+use ryokai_shared::CONNECTED_DATASTORE;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
@@ -53,6 +54,40 @@ pub struct PendingRestore {
     pub target_cluster: String,
     pub target_database: String,
     pub target_role: String,
+}
+
+/// The deployments being checked now. Ends in a condition, so that more can follow.
+const BEING_CHECKED: &str = "FROM environments e
+             JOIN deployments p ON p.id = e.checking_deployment_id
+             LEFT JOIN release_check_data made ON made.deployment_id = p.id
+             WHERE p.status = 'releasing' AND e.deleted_at IS NULL";
+
+/// A check that is over, with data still to be deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedCheck {
+    pub deployment_id: Uuid,
+    pub environment_id: Uuid,
+}
+
+/// A check that cannot start until it has data of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingCheck {
+    pub deployment_id: Uuid,
+    pub environment_id: Uuid,
+    pub workspace_id: Uuid,
+    /// Whether any has been made for it yet.
+    pub started: bool,
+}
+
+/// A real datastore, which a check must have its own in place of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckSource {
+    pub id: Uuid,
+    pub engine: String,
+    pub name: String,
+    pub cluster_name: String,
+    pub database_name: String,
+    pub role_name: String,
 }
 
 #[derive(Debug)]
@@ -419,6 +454,173 @@ impl Store {
             .await
             .context("recording a removed datastore")?;
 
+        Ok(())
+    }
+
+    /// Checks with temporary data that are over, and whose data is still to be deleted.
+    ///
+    /// Over means anything but being checked now, so however a check ended, including
+    /// by its environment being deleted, its data goes.
+    pub async fn finished_checks(&self, region: &str) -> Result<Vec<FinishedCheck>> {
+        let sql = format!(
+            "SELECT c.deployment_id, c.environment_id
+             FROM release_check_data c
+             WHERE c.region = $1 AND c.removed_at IS NULL
+               AND NOT EXISTS (SELECT 1 {BEING_CHECKED} AND p.id = c.deployment_id)
+             ORDER BY c.started_at"
+        );
+        let rows = self
+            .client
+            .query(sql.as_str(), &[&region])
+            .await
+            .context("reading checks that are over")?;
+
+        Ok(rows
+            .iter()
+            .map(|row| FinishedCheck {
+                deployment_id: row.get("deployment_id"),
+                environment_id: row.get("environment_id"),
+            })
+            .collect())
+    }
+
+    /// Checks waiting for their data, those already started first.
+    pub async fn waiting_checks(&self, region: &str) -> Result<Vec<WaitingCheck>> {
+        let sql = format!(
+            "SELECT p.id AS deployment_id, e.id AS environment_id, e.workspace_id,
+                    made.deployment_id IS NOT NULL AS started
+             {BEING_CHECKED}
+               AND e.region = $1
+               AND EXISTS (SELECT 1 FROM datastores d
+                            WHERE d.environment_id = e.id AND {CONNECTED_DATASTORE})
+               AND made.ready_at IS NULL AND made.failure_reason IS NULL
+               AND made.removed_at IS NULL
+             ORDER BY started DESC, p.queued_at"
+        );
+        let rows = self
+            .client
+            .query(sql.as_str(), &[&region])
+            .await
+            .context("reading checks waiting for data")?;
+
+        Ok(rows
+            .iter()
+            .map(|row| WaitingCheck {
+                deployment_id: row.get("deployment_id"),
+                environment_id: row.get("environment_id"),
+                workspace_id: row.get("workspace_id"),
+                started: row.get("started"),
+            })
+            .collect())
+    }
+
+    /// How many checks have data that has not been deleted.
+    pub async fn checks_with_data(&self, region: &str) -> Result<i64> {
+        Ok(self
+            .client
+            .query_one(
+                "SELECT count(*) FROM release_check_data
+                 WHERE region = $1 AND removed_at IS NULL",
+                &[&region],
+            )
+            .await
+            .context("counting checks that have data")?
+            .get(0))
+    }
+
+    /// Records that data is about to be made for a check. Before any is, so that it is
+    /// always deleted, even if this process stops before saying it finished.
+    pub async fn start_check(&self, check: &WaitingCheck, region: &str) -> Result<()> {
+        self.client
+            .execute(
+                "INSERT INTO release_check_data
+                     (deployment_id, workspace_id, environment_id, region)
+                 VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (deployment_id) DO NOTHING",
+                &[
+                    &check.deployment_id,
+                    &check.workspace_id,
+                    &check.environment_id,
+                    &region,
+                ],
+            )
+            .await
+            .context("recording that a check's data is being made")?;
+        Ok(())
+    }
+
+    /// The datastores an environment's application can use, for a check to have its own.
+    pub async fn check_sources(&self, environment_id: Uuid) -> Result<Vec<CheckSource>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT id, engine::text AS engine, name, cluster_name, database_name,
+                        role_name
+                 FROM datastores
+                 WHERE environment_id = $1 AND status = 'available' AND deleted_at IS NULL
+                 ORDER BY id",
+                &[&environment_id],
+            )
+            .await
+            .context("reading what a check needs its own copy of")?;
+
+        Ok(rows
+            .iter()
+            .map(|row| CheckSource {
+                id: row.get("id"),
+                engine: row.get("engine"),
+                name: row.get("name"),
+                cluster_name: row.get("cluster_name"),
+                database_name: row.get("database_name"),
+                role_name: row.get("role_name"),
+            })
+            .collect())
+    }
+
+    /// Lets a check start.
+    pub async fn check_ready(&self, deployment_id: Uuid) -> Result<()> {
+        self.update_check("ready_at = now()", deployment_id, None)
+            .await
+    }
+
+    /// Records why a check cannot have its data, which fails the release.
+    pub async fn check_failed(&self, deployment_id: Uuid, reason: &str) -> Result<()> {
+        self.update_check("failure_reason = $2", deployment_id, Some(reason))
+            .await
+    }
+
+    async fn update_check(
+        &self,
+        change: &str,
+        deployment_id: Uuid,
+        reason: Option<&str>,
+    ) -> Result<()> {
+        let sql = format!(
+            "UPDATE release_check_data SET {change}
+             WHERE deployment_id = $1 AND ready_at IS NULL AND failure_reason IS NULL
+               AND removed_at IS NULL"
+        );
+        match reason {
+            Some(reason) => {
+                self.client
+                    .execute(sql.as_str(), &[&deployment_id, &reason])
+                    .await
+            }
+            None => self.client.execute(sql.as_str(), &[&deployment_id]).await,
+        }
+        .context("recording how making a check's data went")?;
+        Ok(())
+    }
+
+    /// Records that everything made for a check has been deleted.
+    pub async fn check_removed(&self, deployment_id: Uuid) -> Result<()> {
+        self.client
+            .execute(
+                "UPDATE release_check_data SET removed_at = now() WHERE deployment_id = $1",
+                &[&deployment_id],
+            )
+            .await
+            .context("recording that a check's data was deleted")?;
         Ok(())
     }
 }
