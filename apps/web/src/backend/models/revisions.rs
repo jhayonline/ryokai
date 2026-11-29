@@ -11,6 +11,7 @@ pub struct Model {
     pub runtime_profile_id: Uuid,
     pub secret_bundle_id: Option<Uuid>,
     pub version: i32,
+    pub release_check_path: String,
     pub created_at: DateTimeWithTimeZone,
 }
 
