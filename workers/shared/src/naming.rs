@@ -34,25 +34,6 @@ pub fn environment_namespace(environment_id: Uuid) -> String {
 /// is currently using.
 pub const DATASTORE_SECRET: &str = "ryokai-datastores";
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_namespace_is_a_legal_dns_label() {
-        let name = environment_namespace(Uuid::new_v4());
-
-        // 63 characters is the limit, and `ryokai-env-` plus a hyphenated uuid is 47.
-        assert!(name.len() <= 63, "{name} is too long");
-        assert!(name.starts_with(|c: char| c.is_ascii_lowercase()));
-        assert!(
-            name.chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        );
-        assert!(!name.ends_with('-'));
-    }
-}
-
 /// The Secret a release's check gets its connection strings from, in place of
 /// [`DATASTORE_SECRET`].
 ///
@@ -75,4 +56,23 @@ pub fn datastore_variable(datastore_name: &str, engine: &str) -> String {
     };
 
     format!("{}_{suffix}", datastore_name.to_uppercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_namespace_is_a_legal_dns_label() {
+        let name = environment_namespace(Uuid::new_v4());
+
+        // 63 characters is the limit, and `ryokai-env-` plus a hyphenated uuid is 47.
+        assert!(name.len() <= 63, "{name} is too long");
+        assert!(name.starts_with(|c: char| c.is_ascii_lowercase()));
+        assert!(
+            name.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        );
+        assert!(!name.ends_with('-'));
+    }
 }
