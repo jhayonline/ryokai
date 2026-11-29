@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::money::{self, Settlement};
 
+#[derive(Debug)]
 pub struct Store {
     client: Client,
 }
