@@ -7,7 +7,7 @@ pub mod store;
 
 use anyhow::Result;
 use chrono::Utc;
-use store::{Awaiting, Store};
+use store::{Awaiting, Store, Variables};
 
 /// Releases every deployment whose image is ready.
 pub async fn promote_ready(
@@ -94,15 +94,19 @@ pub async fn confirm_or_roll_back(
             continue;
         }
 
-        let detail = store.failure_detail(work.revision_id).await?;
+        // What Kubernetes said, when it said anything. "Did not become ready" on its own
+        // tells a developer only that something is wrong.
+        let cause = store
+            .failure_detail(work.revision_id)
+            .await?
+            .unwrap_or_else(|| format!("not ready within {} seconds", deadline.num_seconds()));
 
         // Never moved again. The customer chose this revision, often to get away from
-        // another, and any we picked could be worse. Nothing needs to move to keep the
+        // another, and any we picked could be worse. Or the release step did, to take
+        // back a deploy, and its only other choice is variables that were replaced. Nothing needs to move to keep the
         // site up: Kubernetes keeps what was serving until the new pods are ready, and
         // keeps trying to start them.
         if work.is_rollback {
-            let cause = detail
-                .unwrap_or_else(|| format!("not ready within {} seconds", deadline.num_seconds()));
             // Said first: the customer may have rolled back because of a fault in the
             // very revision their visitors are still getting.
             let serving = store
@@ -111,11 +115,18 @@ pub async fn confirm_or_roll_back(
                 .map_or_else(String::new, |version| {
                     format!(" Revision {version} is still serving.")
                 });
-            let advice = if store.uses_old_variables(&work).await? {
-                "It has old variables, so a password may be out of date: try again with \
-                 the current ones, deploy, or roll back to another revision."
-            } else {
-                "You can try again, deploy, or roll back to another revision."
+            let advice = match store.variables(&work).await? {
+                Variables::Old => {
+                    "It has old variables, so a password may be out of date: try again with \
+                     the current ones, deploy, or roll back to another revision."
+                }
+                Variables::Changed => {
+                    "If your current variables are the problem, change them and try again, \
+                     or roll back with the old ones. You can also deploy."
+                }
+                Variables::NeverChanged => {
+                    "You can try again, deploy, or roll back to another revision."
+                }
             };
             // The advice before the cause: a long cause is cut short, and the advice
             // must not be.
@@ -133,43 +144,15 @@ pub async fn confirm_or_roll_back(
             continue;
         }
 
-        let previous = store.previous_revision(&work).await?;
-
-        // The reason names what Kubernetes said, when it said anything. "Did not
-        // become ready" on its own tells a developer only that something is wrong.
-        let problem = detail.map_or_else(
-            || {
-                format!(
-                    "did not become ready within {} seconds",
-                    deadline.num_seconds()
-                )
-            },
-            |detail| format!("did not start: {detail}"),
-        );
-        let result = previous.map_or_else(
-            || {
-                "There was no earlier revision to fall back to, so the environment is \
-                 stopped."
-                    .to_owned()
-            },
-            |(_, version)| format!("Rolled back to revision {version}."),
-        );
-        let reason = format!("Revision {} {problem}. {result}", work.revision_version);
-        let previous = previous.map(|(id, _)| id);
-
         // Moved on since it was listed. The next pass closes it as superseded.
-        if !store.roll_back(&work, previous, &reason).await? {
+        let Some((returned, reason)) = store.take_back(&work, &cause).await? else {
             continue;
-        }
+        };
         store
             .log(work.workspace_id, work.deployment_id, &reason)
             .await?;
 
-        tracing::warn!(
-            deployment = %work.deployment_id,
-            rolled_back_to = ?previous,
-            "rolled back"
-        );
+        tracing::warn!(deployment = %work.deployment_id, ?returned, "rolled back");
     }
 
     Ok(())
