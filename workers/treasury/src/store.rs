@@ -122,12 +122,20 @@ impl Store {
         }))
     }
 
-    /// Turns a window of accrued usage into one debit.
+    /// Turns accrued usage into one debit.
     ///
-    /// The cursor advances in the same transaction as the ledger entry, so a crash
-    /// between them is not a state this can be left in. The unique index on the
-    /// window is the second line of defence, and the one that would catch a bug here
-    /// rather than a crash.
+    /// Settles every unsettled tick up to `through`, however old. A tick can be
+    /// written after later minutes were settled (the meter catching up, or a replica
+    /// the controller reported late), so what has been charged is recorded on each
+    /// tick rather than inferred from how far a cursor has moved.
+    ///
+    /// The ticks are marked, the ledger entry written and the balance moved in one
+    /// transaction, and the same statement marks the ticks and reads their amounts, so
+    /// a tick the meter commits meanwhile is either in both or left for next time.
+    ///
+    /// At most once for each `through`. That keeps every debit's window distinct,
+    /// which the unique index on it requires: ticks arriving late for a minute just
+    /// settled wait for the next one.
     pub async fn settle_usage(
         &mut self,
         wallet_id: Uuid,
@@ -141,51 +149,50 @@ impl Store {
 
         // The lock. Everything that moves this balance takes it, so a settlement and
         // a credit arriving together are serialised rather than racing.
-        let wallet_row = tx
-            .query_one(
-                "SELECT workspace_id, balance_pesewas, unsettled_micropesewas, usage_settled_through
-                 FROM wallets WHERE id = $1 FOR UPDATE",
-                &[&wallet_id],
-            )
-            .await
-            .context("locking the wallet")?;
+        let wallet = lock_wallet(&tx, wallet_id).await?;
 
-        let workspace_id: Uuid = wallet_row.get("workspace_id");
-        let balance: i64 = wallet_row.get("balance_pesewas");
-        let carry: i64 = wallet_row.get("unsettled_micropesewas");
-        let settled_through: Option<DateTime<Utc>> = wallet_row.get("usage_settled_through");
+        let workspace_id: Uuid = wallet.get("workspace_id");
+        let balance: i64 = wallet.get("balance_pesewas");
+        let carry: i64 = wallet.get("unsettled_micropesewas");
+        let settled_through: Option<DateTime<Utc>> = wallet.get("usage_settled_through");
 
-        let accrued = tx
-            .query_one(
-                "SELECT coalesce(sum(t.amount_micropesewas), 0)::bigint AS total,
-                        min(t.minute_start) AS first_minute
-                 FROM usage_ticks t
-                 WHERE t.workspace_id = $1
-                   AND ($2::timestamptz IS NULL OR t.minute_start > $2)
-                   AND t.minute_start <= $3",
-                &[&workspace_id, &settled_through, &through],
-            )
-            .await
-            .context("summing accrued usage")?;
-
-        let total: i64 = accrued.get("total");
-        let first_minute: Option<DateTime<Utc>> = accrued.get("first_minute");
-
-        // Nothing accrued and nothing carried: leave the cursor alone so the window
-        // stays meaningful rather than marching forward over empty time.
-        if total == 0 && carry == 0 {
-            tx.commit()
-                .await
-                .context("committing an empty settlement")?;
+        if settled_through.is_some_and(|at| at >= through) {
             return Ok(None);
         }
 
+        let accrued = tx
+            .query_one(
+                "WITH settled AS (
+                     UPDATE usage_ticks
+                     SET settled_at = now()
+                     WHERE workspace_id = $1
+                       AND settled_at IS NULL
+                       AND minute_start <= $2
+                     RETURNING amount_micropesewas, minute_start
+                 )
+                 SELECT coalesce(sum(amount_micropesewas), 0)::bigint AS total,
+                        min(minute_start) AS first_minute
+                 FROM settled",
+                &[&workspace_id, &through],
+            )
+            .await
+            .context("settling accrued usage")?;
+
+        let total: i64 = accrued.get("total");
+
+        // Nothing accrued: leave the cursor alone so the window stays meaningful
+        // rather than marching forward over empty time. Dropping the transaction
+        // undoes nothing, because nothing was marked.
+        let Some(first_minute) = accrued.get::<_, Option<DateTime<Utc>>>("first_minute") else {
+            return Ok(None);
+        };
+
         let Settlement { pesewas, carry } = money::settle(total, carry);
 
-        let period_start = settled_through
-            .map(|at| at + chrono::Duration::minutes(1))
-            .or(first_minute)
-            .unwrap_or(through);
+        // From where the last window ended, or further back to take in a late tick.
+        let period_start = settled_through.map_or(first_minute, |at| {
+            first_minute.min(at + chrono::Duration::minutes(1))
+        });
 
         if pesewas > 0 {
             let after = balance - pesewas;
