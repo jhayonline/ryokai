@@ -50,20 +50,7 @@ pub fn policy_name(datastore_id: Uuid) -> String {
 /// reasons nothing reports.
 pub use ryokai_shared::naming::DATASTORE_SECRET as CONNECTION_SECRET;
 
-/// The environment variable a datastore's connection string arrives as.
-///
-/// `MAIN_DATABASE_URL` for a datastore called `main`. Uppercased with the engine's
-/// own suffix, because `DATABASE_URL` is what a framework looks for and a customer
-/// should be able to name one `main` and have it land somewhere recognisable.
-#[must_use]
-pub fn variable_name(datastore_name: &str, engine: &str) -> String {
-    let suffix = match engine {
-        "valkey" => "REDIS_URL",
-        _ => "DATABASE_URL",
-    };
-
-    format!("{}_{suffix}", datastore_name.to_uppercase())
-}
+pub use ryokai_shared::naming::datastore_variable as variable_name;
 
 /// The key prefix a cache datastore is confined to.
 ///

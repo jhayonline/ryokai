@@ -1412,6 +1412,30 @@ impl Revision {
     pub const TABLE: &'static str = "revisions";
 }
 
+/// The temporary databases and caches a release is checked with, in place of the real ones. Written before anything is created, so a copy of a customer's data is never forgotten.
+///
+/// Table: `release_check_data`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseCheckData {
+    pub deployment_id: Uuid,
+    pub workspace_id: Uuid,
+    pub environment_id: Uuid,
+    pub region: String,
+    pub started_at: DateTime<Utc>,
+    /// When the check could start. Its time is counted from here.
+    pub ready_at: Option<DateTime<Utc>>,
+    /// Why the copies could not be made, in words a customer can act on.
+    pub failure_reason: Option<String>,
+    /// When everything made for it had been deleted.
+    pub removed_at: Option<DateTime<Utc>>,
+}
+
+impl ReleaseCheckData {
+    /// The Postgres table backing this entity.
+    pub const TABLE: &'static str = "release_check_data";
+}
+
 /// A pod that exists, as the controller observed it. Observed state, not desired: the controller writes Deployments and reads pods back, so nothing here is an instruction. Keyed on the pod UID, which is a better idempotency key than a name because a replacement pod reusing a name is a different pod.
 ///
 /// Table: `replicas`
