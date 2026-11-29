@@ -10,9 +10,11 @@ mod detect;
 mod github;
 mod job;
 mod metrics;
+mod output;
 mod registry;
 mod source;
 mod steps;
+mod takeover;
 
 use anyhow::{Context, Result};
 use config::Config;
@@ -21,9 +23,9 @@ use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::Pod;
 use kube::ResourceExt;
 use kube::api::{Api, DeleteParams, ListParams, LogParams, PostParams, PropagationPolicy};
-use ryokai_forge::store::{Store, Work};
+use output::Output;
+use ryokai_forge::store::{Abandoned, Store, Work};
 use ryokai_shared::domain::{Builder, Framework};
-use ryokai_shared::redact;
 use source::Checkout;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -35,14 +37,6 @@ const POD_APPEARANCE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a step may wait for the ones before it. As long as the Job may run: the
 /// step before can be a long build, or the first pull of a large image.
 const STEP_START_TIMEOUT: Duration = Duration::from_secs(1800);
-
-/// Longest log line kept.
-///
-/// Build tools emit single lines of several kilobytes — pip listing every version of
-/// a package it could not match is four thousand characters of one line. Stored
-/// whole, they bloat the table and make the log unreadable in a browser; truncated,
-/// the useful part is the beginning.
-const MAX_LINE_LENGTH: usize = 2000;
 
 /// How often a running build checks whether it has been cancelled.
 const CANCELLATION_INTERVAL: Duration = Duration::from_secs(2);
@@ -115,7 +109,12 @@ async fn main() -> Result<()> {
                 // Before anything is claimed, since an abandoned build holds up its
                 // environment's queue.
                 match recover_abandoned(&store, &kube, &config.region).await {
-                    Ok(recovered) => gauges.builds_failed.add(recovered),
+                    Ok(recovered) => {
+                        gauges.builds_failed.add(recovered.failed);
+                        if let Some(build) = recovered.resumed {
+                            count(&gauges, resume(&store, &kube, &registry, &config, build).await);
+                        }
+                    }
                     Err(error) => tracing::error!("could not recover abandoned builds: {error:#}"),
                 }
 
@@ -144,13 +143,10 @@ async fn main() -> Result<()> {
                     gauges.queue_depth.set(waiting);
                 }
 
-                match take_one(&store, &kube, &registry, github.as_ref(), &config).await {
-                    Ok(Some(Outcome::Built)) => gauges.builds_succeeded.increment(),
-                    Ok(Some(Outcome::Failed)) => gauges.builds_failed.increment(),
-                    // Nothing was claimed, which is the usual case.
-                    Ok(Some(Outcome::Cancelled) | None) => {}
-                    Err(error) => tracing::error!("build attempt failed: {error:#}"),
-                }
+                count(
+                    &gauges,
+                    take_one(&store, &kube, &registry, github.as_ref(), &config).await,
+                );
 
                 gauges.last_pass.touch();
             }
@@ -163,45 +159,165 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Fails deployments whose builder stopped partway, and returns how many.
+fn count(gauges: &metrics::Metrics, result: Result<Option<Outcome>>) {
+    match result {
+        Ok(Some(Outcome::Built)) => gauges.builds_succeeded.increment(),
+        Ok(Some(Outcome::Failed)) => gauges.builds_failed.increment(),
+        // Nothing was claimed, which is the usual case.
+        Ok(Some(Outcome::Cancelled) | None) => {}
+        Err(error) => tracing::error!("build attempt failed: {error:#}"),
+    }
+}
+
+/// A build that has started, and how much of it is left to do.
+struct Started {
+    commit: String,
+    /// Whether the Job still has to be followed to its end. Otherwise it is known to
+    /// have succeeded, and only publishing is left.
+    follow: bool,
+    /// Whether the Job has the step that prepares a static site.
+    prepared: bool,
+}
+
+/// What became of the deployments whose builders stopped partway.
+#[derive(Default)]
+struct Recovered {
+    failed: u64,
+    /// One for this builder to finish.
+    resumed: Option<(Work, Started)>,
+}
+
+enum Recovery {
+    Resume(Box<(Work, Started)>),
+    Queued,
+    Failed,
+    /// Finished or cancelled before it could be recovered.
+    Finished,
+}
+
+/// Sorts out deployments whose builder stopped partway.
 ///
-/// Failed rather than built again: whatever stopped the builder may have been this
-/// build, and retrying it unasked could stop every builder in turn.
-async fn recover_abandoned(store: &Store, kube: &kube::Client, region: &str) -> Result<u64> {
+/// At most one is returned to be finished, because following a build can take as long
+/// as the build does. The others are released for another builder, or the next pass.
+async fn recover_abandoned(store: &Store, kube: &kube::Client, region: &str) -> Result<Recovered> {
     let jobs: Api<Job> = Api::namespaced(kube.clone(), job::NAMESPACE);
-    let mut recovered = 0;
+    let mut recovered = Recovered::default();
 
     for deployment_id in store.take_abandoned(region).await? {
+        let can_resume = recovered.resumed.is_none();
+
         // Tried again on the next pass. One that cannot be recovered must not hold up
         // the others.
-        match recover_one(store, &jobs, deployment_id).await {
-            Ok(true) => {
-                recovered += 1;
+        match recover_one(store, &jobs, deployment_id, can_resume).await {
+            Ok(Some(Recovery::Resume(build))) => {
+                tracing::info!(deployment = %deployment_id, "taking over a build");
+                recovered.resumed = Some(*build);
+                // Its lock is kept until it is finished.
+                continue;
+            }
+            Ok(Some(Recovery::Queued)) => {
+                tracing::info!(deployment = %deployment_id, "queued an interrupted build again");
+            }
+            Ok(Some(Recovery::Failed)) => {
+                recovered.failed += 1;
                 tracing::warn!(deployment = %deployment_id, "failed an abandoned build");
             }
-            Ok(false) => {}
+            Ok(Some(Recovery::Finished) | None) => {}
             Err(error) => {
                 tracing::error!(deployment = %deployment_id, "could not recover an abandoned build: {error:#}");
             }
         }
+
+        store.release(deployment_id).await?;
     }
 
     Ok(recovered)
 }
 
-/// The status changes last, so an interrupted recovery is picked up again, and the
-/// environment's next build cannot start while this one's Job is still running.
-async fn recover_one(store: &Store, jobs: &Api<Job>, deployment_id: uuid::Uuid) -> Result<bool> {
+/// Returns nothing if the build should be resumed and `can_resume` is false.
+async fn recover_one(
+    store: &Store,
+    jobs: &Api<Job>,
+    deployment_id: uuid::Uuid,
+    can_resume: bool,
+) -> Result<Option<Recovery>> {
+    let Some(Abandoned {
+        work,
+        status,
+        commit,
+        build_started,
+    }) = store.abandoned(deployment_id).await?
+    else {
+        return Ok(Some(Recovery::Finished));
+    };
+
     let name = job::job_name(deployment_id);
     let found = jobs.get_opt(&name).await.context("reading the build job")?;
-    let ended_at = found.as_ref().and_then(job::ended_at);
+    let matches = match &found {
+        Some(job) if job::builds_commit(job, &commit) => takeover::JobFound::Matching,
+        Some(_) => takeover::JobFound::Other,
+        None => takeover::JobFound::Missing,
+    };
 
+    let next = takeover::next(&status, build_started, matches);
+    match next {
+        takeover::Next::Follow | takeover::Next::Publish => {
+            if !can_resume {
+                return Ok(None);
+            }
+            if store.take_over(deployment_id).await? {
+                let follow = next == takeover::Next::Follow;
+                if follow {
+                    // In case the last builder stopped between creating the Job and
+                    // recording that it had.
+                    store.mark_build_started(deployment_id).await?;
+                }
+                let started = Started {
+                    commit,
+                    follow,
+                    prepared: found.as_ref().is_some_and(job::prepares_site),
+                };
+                return Ok(Some(Recovery::Resume(Box::new((work, started)))));
+            }
+        }
+        // Any Job left from an earlier attempt is removed when this is claimed.
+        takeover::Next::Queue => {
+            if store.requeue(deployment_id).await? {
+                return Ok(Some(Recovery::Queued));
+            }
+        }
+        takeover::Next::Fail => {}
+    }
+
+    // The status changes last, so an interrupted recovery is picked up again, and the
+    // environment's next build cannot start while this one's Job is still running.
+    let ended_at = found.as_ref().and_then(job::ended_at);
     if found.is_some() && ended_at.is_none() {
         remove_job(jobs, &name).await?;
     }
-
     store.close_build_window(deployment_id, ended_at).await?;
-    store.fail_abandoned(deployment_id).await
+
+    Ok(Some(if store.fail_abandoned(deployment_id).await? {
+        Recovery::Failed
+    } else {
+        Recovery::Finished
+    }))
+}
+
+/// Finishes a build another builder started.
+async fn resume(
+    store: &Store,
+    kube: &kube::Client,
+    registry: &registry::Registry,
+    config: &Config,
+    (work, started): (Work, Started),
+) -> Result<Option<Outcome>> {
+    let mut log = LogWriter::open(store, &work).await?;
+    log.platform(store, "The builder restarted. Continuing this build.")
+        .await;
+
+    let result = finish(store, kube, registry, config, &work, &mut log, &started).await;
+    conclude(store, &work, &mut log, result).await.map(Some)
 }
 
 /// Records the end of builds that ended with nobody there to write it down.
@@ -265,12 +381,24 @@ async fn take_one(
 
     tracing::info!(deployment = %work.deployment_id, repository = %work.repository_full_name, "claimed");
 
-    let mut log = LogWriter::new(work.workspace_id, work.deployment_id);
+    let mut log = LogWriter::open(store, &work).await?;
 
-    // Every failure path below reports a reason written for the developer. The
-    // underlying error goes to the platform's own logs, because it frequently names
-    // internals that would mean nothing to them.
-    let outcome = match build(store, kube, registry, github, config, &work, &mut log).await {
+    let result = build(store, kube, registry, github, config, &work, &mut log).await;
+    conclude(store, &work, &mut log, result).await.map(Some)
+}
+
+/// Records how a build ended.
+///
+/// Every failure reports a reason written for the developer. The underlying error goes
+/// to the platform's own logs, because it frequently names internals that would mean
+/// nothing to them.
+async fn conclude(
+    store: &Store,
+    work: &Work,
+    log: &mut LogWriter,
+    result: Result<Outcome>,
+) -> Result<Outcome> {
+    let outcome = match result {
         Ok(outcome) => outcome,
         // Cancelling can itself cause an error, and is not a failed build. If that
         // cannot be checked, the error is reported as any other is.
@@ -297,7 +425,7 @@ async fn take_one(
         log.platform(store, "This deployment was cancelled.").await;
     }
 
-    Ok(Some(outcome))
+    Ok(outcome)
 }
 
 async fn build(
@@ -382,12 +510,7 @@ async fn build(
         anyhow::bail!("Dockerfile builds are not available yet; buildpack builds are");
     }
 
-    let image_repository = format!("{}/{}", work.workspace_slug, work.project_slug);
-    let tag = format!(
-        "{}-{}",
-        &commit[..commit.len().min(12)],
-        &work.deployment_id.to_string()[..8]
-    );
+    let (image_repository, tag) = image(work, &commit);
     let image_ref = format!("{}/{image_repository}:{tag}", config.registry_push_host);
 
     // One cache image per project rather than one per lockfile hash. The lifecycle
@@ -471,34 +594,52 @@ async fn build(
 
     log.platform(store, "Building").await;
 
-    // Beside the watch rather than inside it: following a step's output can wait for
-    // as long as the step runs. Whatever the watch was doing is safe to abandon.
-    let watched = tokio::select! {
-        result = watch_build(kube, store, work, log, &job_name, request_has_site) => Some(result),
-        () = store.until_cancelled(work.deployment_id, CANCELLATION_INTERVAL) => None,
+    let started = Started {
+        commit,
+        follow: true,
+        prepared: request_has_site,
     };
+    finish(store, kube, registry, config, work, log, &started).await
+}
 
-    let Some(succeeded) = watched else {
-        // Stopped before its window is closed, so the window covers all it used. If it
-        // cannot be stopped now, the window stays open and the next pass tries again.
-        remove_job(&jobs, &job_name).await?;
-        store.close_build_window(work.deployment_id, None).await?;
-        return Ok(Outcome::Cancelled);
-    };
+/// The repository and tag a deployment's image is pushed to.
+///
+/// Made only from what never changes during a deployment, so a builder that takes one
+/// over looks for the image where the Job was told to push it.
+fn image(work: &Work, commit: &str) -> (String, String) {
+    (
+        format!("{}/{}", work.workspace_slug, work.project_slug),
+        format!(
+            "{}-{}",
+            &commit[..commit.len().min(12)],
+            &work.deployment_id.to_string()[..8]
+        ),
+    )
+}
 
-    // Closed before the result is examined, so a failed build is metered for the
-    // capacity it used rather than slipping through unbilled.
-    store.close_build_window(work.deployment_id, None).await?;
-
-    let succeeded = succeeded?;
-    if !succeeded {
-        anyhow::bail!("the build did not complete successfully");
+/// Takes a build that has started to its end: follows its Job, then records its image.
+async fn finish(
+    store: &Store,
+    kube: &kube::Client,
+    registry: &registry::Registry,
+    config: &Config,
+    work: &Work,
+    log: &mut LogWriter,
+    started: &Started,
+) -> Result<Outcome> {
+    if started.follow {
+        match follow(store, kube, work, log, started.prepared).await? {
+            Some(true) => {}
+            Some(false) => anyhow::bail!("the build did not complete successfully"),
+            None => return Ok(Outcome::Cancelled),
+        }
     }
 
     if !store.set_status(work.deployment_id, "publishing").await? {
         return Ok(Outcome::Cancelled);
     }
 
+    let (image_repository, tag) = image(work, &started.commit);
     let digest = registry
         .digest(&image_repository, &tag)
         .await
@@ -506,7 +647,7 @@ async fn build(
 
     let pinned = format!("{}/{image_repository}@{digest}", config.registry_push_host);
     let Some(artifact_id) = store
-        .record_artifact(work, &pinned, &digest, &commit)
+        .record_artifact(work, &pinned, &digest, &started.commit)
         .await?
     else {
         return Ok(Outcome::Cancelled);
@@ -516,6 +657,50 @@ async fn build(
     tracing::info!(deployment = %work.deployment_id, artifact = %artifact_id, "built");
 
     Ok(Outcome::Built)
+}
+
+/// Follows a build's Job to its end and closes its metered window. Returns whether it
+/// succeeded, or nothing if it was cancelled.
+async fn follow(
+    store: &Store,
+    kube: &kube::Client,
+    work: &Work,
+    log: &mut LogWriter,
+    prepared: bool,
+) -> Result<Option<bool>> {
+    let jobs: Api<Job> = Api::namespaced(kube.clone(), job::NAMESPACE);
+    let job_name = job::job_name(work.deployment_id);
+
+    // Beside the watch rather than inside it: following a step's output can wait for
+    // as long as the step runs. Whatever the watch was doing is safe to abandon.
+    let watched = tokio::select! {
+        result = watch_build(kube, store, work, log, &job_name, prepared) => Some(result),
+        () = store.until_cancelled(work.deployment_id, CANCELLATION_INTERVAL) => None,
+    };
+
+    let Some(succeeded) = watched else {
+        // Stopped before its window is closed, so the window covers all it used. If it
+        // cannot be stopped now, the window stays open and the next pass tries again.
+        remove_job(&jobs, &job_name).await?;
+        store.close_build_window(work.deployment_id, None).await?;
+        return Ok(None);
+    };
+
+    // Closed before the result is examined, so a failed build is metered for the
+    // capacity it used rather than slipping through unbilled. At the Job's own end when
+    // it says one: a build taken over may have ended while there was no builder.
+    let ended_at = match jobs.get_opt(&job_name).await {
+        Ok(found) => found.as_ref().and_then(job::ended_at),
+        Err(error) => {
+            tracing::warn!(deployment = %work.deployment_id, "could not read when the build ended: {error:#}");
+            None
+        }
+    };
+    store
+        .close_build_window(work.deployment_id, ended_at)
+        .await?;
+
+    succeeded.map(Some)
 }
 
 /// Follows the build's containers in order, copying their output into Postgres.
@@ -534,7 +719,8 @@ async fn watch_build(
     let pods: Api<Pod> = Api::namespaced(kube.clone(), job::NAMESPACE);
     let selector = format!("ryokai.dev/deployment={}", work.deployment_id);
 
-    let pod_name = wait_for_pod(&pods, &selector).await?;
+    let jobs: Api<Job> = Api::namespaced(kube.clone(), job::NAMESPACE);
+    let pod_name = wait_for_pod(&pods, &selector, &jobs, job_name).await?;
 
     // `prepare` exists only for a static site. Asking for its log otherwise would wait
     // out the retries for a container that will never start.
@@ -544,14 +730,15 @@ async fn watch_build(
         &["fetch", "configure", "build"]
     };
     for container in containers.iter().copied() {
-        if let Err(error) = stream_container(&pods, &pod_name, container, store, log).await {
+        // The Job ended and its pod is gone, and its output with it.
+        let Some(pod_name) = &pod_name else { break };
+        if let Err(error) = stream_container(&pods, pod_name, container, store, log).await {
             // A container that never started has no log, which is not itself a
             // failure — the Job's own status decides that.
             tracing::debug!(container, "no log: {error:#}");
         }
     }
 
-    let jobs: Api<Job> = Api::namespaced(kube.clone(), job::NAMESPACE);
     loop {
         let job = jobs.get(job_name).await.context("reading the build job")?;
         let status = job.status.unwrap_or_default();
@@ -575,12 +762,15 @@ async fn watch_build(
                 )
                 .await;
             }
-            explain_failure(&pods, &pod_name, store, log).await;
+            if let Some(pod_name) = &pod_name {
+                explain_failure(&pods, pod_name, store, log).await;
+            }
             return Ok(false);
         }
 
         // A step that can never start leaves the pod pending until the deadline.
-        if let Ok(pod) = pods.get(&pod_name).await
+        if let Some(pod_name) = &pod_name
+            && let Ok(pod) = pods.get(pod_name).await
             && let Some(line) = steps::stuck(&pod)
         {
             log.platform(store, &line).await;
@@ -648,7 +838,15 @@ async fn remove_job(jobs: &Api<Job>, name: &str) -> Result<()> {
     anyhow::bail!("the previous build job for this deployment is still being removed")
 }
 
-async fn wait_for_pod(pods: &Api<Pod>, selector: &str) -> Result<String> {
+/// Waits for the build's pod. Returns nothing if its Job has ended and the pod is gone:
+/// the cluster removes it when a Job runs out of time, and a builder taking the build
+/// over may arrive after that.
+async fn wait_for_pod(
+    pods: &Api<Pod>,
+    selector: &str,
+    jobs: &Api<Job>,
+    job_name: &str,
+) -> Result<Option<String>> {
     let deadline = tokio::time::Instant::now() + POD_APPEARANCE_TIMEOUT;
 
     while tokio::time::Instant::now() < deadline {
@@ -658,7 +856,12 @@ async fn wait_for_pod(pods: &Api<Pod>, selector: &str) -> Result<String> {
             .context("listing build pods")?;
 
         if let Some(pod) = found.items.first() {
-            return Ok(pod.name_any());
+            return Ok(Some(pod.name_any()));
+        }
+
+        let job = jobs.get(job_name).await.context("reading the build job")?;
+        if job::ended_at(&job).is_some() {
+            return Ok(None);
         }
 
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -732,17 +935,19 @@ struct LogWriter {
     workspace_id: uuid::Uuid,
     deployment_id: uuid::Uuid,
     sequence: i32,
-    redactor: redact::Redactor,
+    output: Output,
 }
 
 impl LogWriter {
-    const fn new(workspace_id: uuid::Uuid, deployment_id: uuid::Uuid) -> Self {
-        Self {
-            workspace_id,
-            deployment_id,
-            sequence: 0,
-            redactor: redact::Redactor::new(),
-        }
+    /// Continues the deployment's log, which an earlier builder may have started.
+    async fn open(store: &Store, work: &Work) -> Result<Self> {
+        let position = store.log_position(work.deployment_id).await?;
+        Ok(Self {
+            workspace_id: work.workspace_id,
+            deployment_id: work.deployment_id,
+            sequence: position.next_sequence,
+            output: Output::new(position.output_lines),
+        })
     }
 
     /// Ryokai's own commentary, marked as such so a developer can tell it from their
@@ -754,11 +959,11 @@ impl LogWriter {
     async fn output(&mut self, store: &Store, message: &str) {
         // Redacted here, before it reaches the database, so the stored log never
         // contained the secret.
-        let Some(redacted) = self.redactor.redact(message) else {
+        let Some(line) = self.output.next(message) else {
             return;
         };
 
-        self.write(store, "stdout", &truncate(&redacted)).await;
+        self.write(store, "stdout", &line).await;
     }
 
     async fn write(&mut self, store: &Store, stream: &str, message: &str) {
@@ -788,16 +993,6 @@ const fn framework_name(framework: Framework) -> &'static str {
 
 const fn builder_name(builder: Builder) -> &'static str {
     builder.as_str()
-}
-
-/// Keeps a log line to a readable length, saying so rather than cutting silently.
-fn truncate(line: &str) -> String {
-    if line.chars().count() <= MAX_LINE_LENGTH {
-        return line.to_owned();
-    }
-
-    let kept: String = line.chars().take(MAX_LINE_LENGTH).collect();
-    format!("{kept}… [line truncated]")
 }
 
 /// Failure reasons are one line. A wall of text in a status field is not read.

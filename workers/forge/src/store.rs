@@ -11,6 +11,32 @@ use std::time::Duration;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
+/// How many times a deployment may be picked up after its builder stopped partway.
+///
+/// Enough for several restarts during one build. Not unlimited, because the build may
+/// be what stopped the builder, and would stop the next one too.
+pub const MAX_TAKEOVERS: i32 = 3;
+
+/// A deployment whose builder stopped partway.
+#[derive(Debug, Clone)]
+pub struct Abandoned {
+    /// The repository's details are empty if it has since been disconnected. Finishing
+    /// a build that has started does not need them.
+    pub work: Work,
+    pub status: String,
+    /// The commit being built. Not reliable while `detecting`.
+    pub commit: String,
+    pub build_started: bool,
+}
+
+/// Where a deployment's log has got to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogPosition {
+    pub next_sequence: i32,
+    /// How many lines of the build's own output are stored.
+    pub output_lines: u64,
+}
+
 /// A build that started and has no recorded end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenBuild {
@@ -191,6 +217,117 @@ impl Store {
             .context("looking for abandoned builds")?;
 
         Ok(rows.iter().map(|row| row.get("id")).collect())
+    }
+
+    /// Gives up a deployment from [`Self::take_abandoned`], so any builder can take it.
+    pub async fn release(&self, deployment_id: Uuid) -> Result<()> {
+        self.client
+            .execute(
+                "SELECT pg_advisory_unlock(hashtextextended($1::uuid::text, 0))",
+                &[&deployment_id],
+            )
+            .await
+            .context("releasing a deployment")?;
+        Ok(())
+    }
+
+    /// What is needed to take over a deployment, or nothing if it is finished.
+    pub async fn abandoned(&self, deployment_id: Uuid) -> Result<Option<Abandoned>> {
+        let row = self
+            .client
+            .query_opt(
+                "SELECT d.workspace_id, d.source_branch, d.root_directory, d.source_commit,
+                        d.status::text AS status,
+                        d.build_started_at IS NOT NULL AS build_started,
+                        p.id   AS project_id,
+                        p.slug AS project_slug,
+                        w.slug AS workspace_slug,
+                        coalesce(gs.repository_full_name, '') AS repository_full_name,
+                        coalesce(gs.provider::text, '') AS provider,
+                        coalesce(gs.installation_id, '') AS installation_id
+                 FROM deployments d
+                 JOIN environments e ON e.id = d.environment_id
+                 JOIN projects    p ON p.id = e.project_id
+                 JOIN workspaces  w ON w.id = d.workspace_id
+                 LEFT JOIN git_sources gs ON gs.project_id = p.id
+                 WHERE d.id = $1 AND d.status IN ('detecting', 'building', 'publishing')",
+                &[&deployment_id],
+            )
+            .await
+            .context("loading an abandoned build")?;
+
+        Ok(row.map(|row| Abandoned {
+            work: Work {
+                deployment_id,
+                workspace_id: row.get("workspace_id"),
+                project_id: row.get("project_id"),
+                workspace_slug: row.get("workspace_slug"),
+                project_slug: row.get("project_slug"),
+                branch: row.get("source_branch"),
+                root_directory: row.get("root_directory"),
+                repository_full_name: row.get("repository_full_name"),
+                provider: row.get("provider"),
+                installation_id: row.get("installation_id"),
+            },
+            status: row.get("status"),
+            commit: row.get("source_commit"),
+            build_started: row.get("build_started"),
+        }))
+    }
+
+    /// Puts a deployment whose build never started back in the queue, in its old place.
+    ///
+    /// Cancelled instead if its environment already has one queued: that one will read
+    /// the branch later than this would, and building both would charge for the same
+    /// commit twice. Returns false if it cannot be queued again.
+    pub async fn requeue(&self, deployment_id: Uuid) -> Result<bool> {
+        let updated = self
+            .client
+            .execute(
+                "WITH covered AS (
+                     SELECT EXISTS (
+                         SELECT 1 FROM deployments this
+                         JOIN deployments other
+                           ON other.environment_id = this.environment_id
+                         WHERE this.id = $1 AND other.status = 'queued'
+                     ) AS yes
+                 )
+                 UPDATE deployments d
+                 SET status = (CASE WHEN covered.yes THEN 'cancelled' ELSE 'queued' END)
+                              ::deployment_status,
+                     finished_at = CASE WHEN covered.yes THEN now() END,
+                     takeovers = d.takeovers + 1,
+                     updated_at = now()
+                 FROM covered
+                 WHERE d.id = $1
+                   AND d.status IN ('detecting', 'building')
+                   AND d.build_started_at IS NULL
+                   AND d.takeovers < $2",
+                &[&deployment_id, &MAX_TAKEOVERS],
+            )
+            .await
+            .context("queueing an interrupted build again")?;
+
+        Ok(updated > 0)
+    }
+
+    /// Counts a takeover of a build that has started. Returns false if it has been
+    /// taken over too often, or is finished.
+    pub async fn take_over(&self, deployment_id: Uuid) -> Result<bool> {
+        let updated = self
+            .client
+            .execute(
+                "UPDATE deployments
+                 SET takeovers = takeovers + 1, updated_at = now()
+                 WHERE id = $1
+                   AND status IN ('building', 'publishing')
+                   AND takeovers < $2",
+                &[&deployment_id, &MAX_TAKEOVERS],
+            )
+            .await
+            .context("taking over a build")?;
+
+        Ok(updated > 0)
     }
 
     /// Fails a deployment from [`Self::take_abandoned`], if it is still unfinished.
@@ -682,6 +819,25 @@ impl Store {
             .await
             .context("recording detection")?;
         Ok(updated > 0)
+    }
+
+    pub async fn log_position(&self, deployment_id: Uuid) -> Result<LogPosition> {
+        let row = self
+            .client
+            .query_one(
+                "SELECT coalesce(max(sequence), -1) + 1 AS next_sequence,
+                        count(*) FILTER (WHERE stream = 'stdout') AS output_lines
+                 FROM deployment_log_lines WHERE deployment_id = $1",
+                &[&deployment_id],
+            )
+            .await
+            .context("finding the end of the log")?;
+
+        let output_lines: i64 = row.get("output_lines");
+        Ok(LogPosition {
+            next_sequence: row.get("next_sequence"),
+            output_lines: u64::try_from(output_lines).unwrap_or(0),
+        })
     }
 
     pub async fn append_log(

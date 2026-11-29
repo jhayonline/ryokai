@@ -116,6 +116,38 @@ pub fn job_name(deployment_id: Uuid) -> String {
     format!("build-{deployment_id}")
 }
 
+fn revision_argument(commit: &str) -> String {
+    format!("--revision={commit}")
+}
+
+fn init_container<'a>(job: &'a Job, name: &str) -> Option<&'a Container> {
+    job.spec
+        .as_ref()?
+        .template
+        .spec
+        .as_ref()?
+        .init_containers
+        .as_ref()?
+        .iter()
+        .find(|container| container.name == name)
+}
+
+/// Whether a Job builds exactly this commit, read from what it was told to clone.
+#[must_use]
+pub fn builds_commit(job: &Job, commit: &str) -> bool {
+    let wanted = revision_argument(commit);
+    !commit.is_empty()
+        && init_container(job, "fetch")
+            .and_then(|fetch| fetch.args.as_ref())
+            .is_some_and(|args| args.contains(&wanted))
+}
+
+/// Whether a Job has the step that prepares a static site.
+#[must_use]
+pub fn prepares_site(job: &Job) -> bool {
+    init_container(job, "prepare").is_some()
+}
+
 /// When a Job ended, or `None` while it has not.
 ///
 /// From the Job's terminal condition rather than its pod counts: the condition is the
@@ -258,7 +290,7 @@ fn fetch_container(request: &BuildRequest) -> Container {
                     "clone".to_owned(),
                     "--depth".to_owned(),
                     "1".to_owned(),
-                    format!("--revision={}", request.commit),
+                    revision_argument(&request.commit),
                     request.clone_url.clone(),
                     "/workspace".to_owned(),
                 ])
@@ -845,6 +877,21 @@ mod tests {
                 .iter()
                 .any(|part| part.contains("sh"))
         );
+    }
+
+    #[test]
+    fn a_job_is_matched_by_the_commit_it_clones() {
+        let job = build_job(&request());
+        assert!(builds_commit(&job, &request().commit));
+        assert!(!builds_commit(&job, &"f".repeat(40)));
+        assert!(!builds_commit(&job, ""));
+        assert!(!builds_commit(&Job::default(), &request().commit));
+    }
+
+    #[test]
+    fn a_job_says_whether_it_prepares_a_site() {
+        assert!(!prepares_site(&build_job(&request())));
+        assert!(prepares_site(&build_job(&bun_request())));
     }
 
     fn job_with(status: serde_json::Value) -> Job {
