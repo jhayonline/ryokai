@@ -1616,6 +1616,8 @@ pub struct UsageTick {
     pub shape: Option<String>,
     /// When the meter wrote it, which is after the minute it describes.
     pub created_at: DateTime<Utc>,
+    /// When the treasury settled it; null until then. The only column that ever changes.
+    pub settled_at: Option<DateTime<Utc>>,
 }
 
 impl UsageTick {

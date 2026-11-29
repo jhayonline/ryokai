@@ -355,7 +355,7 @@ A workspace's prepaid balance. Amounts are integer pesewas; there is no floating
 | `balance_pesewas` | `bigint` | no | — |
 | `low_balance_threshold_pesewas` | `bigint` | no | Notify at or below this balance. Customer-configurable. |
 | `unsettled_micropesewas` | `bigint` | no | Accrued usage too small to be a whole pesewa yet. Carried rather than rounded away, so settling every minute separately and settling an hour at once reach the same total. |
-| `usage_settled_through` | `timestamptz` | yes | The last minute whose usage has been turned into a debit. The settlement window starts after it. |
+| `usage_settled_through` | `timestamptz` | yes | The end of the last settlement's window. A wallet settles at most once for each minute, so every debit's window is distinct. Which usage has been charged is `usage_ticks.settled_at`, not this. |
 | `balance_reconciled_at` | `timestamptz` | yes | Last time the balance was verified against the ledger. |
 | `low_balance_notified_at` | `timestamptz` | yes | Throttles the low-balance message, so a draining wallet does not write hourly. |
 | `suspended_at` | `timestamptz` | yes | When compute was stopped for a zero balance. Data is retained; this is reversible by a top-up. |
@@ -707,7 +707,7 @@ One attempt to make an environment run new code, and the thing a developer watch
 | `started_at` | `timestamptz` | yes | When the builder claimed this attempt. |
 | `finished_at` | `timestamptz` | yes | When the attempt reached live or failed, which is after the release step has waited for a readiness probe. |
 | `build_started_at` | `timestamptz` | yes | When the build Job was created. |
-| `build_finished_at` | `timestamptz` | yes | When the build Job stopped, successfully or not. Build minutes are metered on this window rather than on started_at to finished_at, so a customer is not charged build rates for the release step waiting. |
+| `build_finished_at` | `timestamptz` | yes | When the build Job stopped, successfully or not. Build minutes are metered on this window rather than on started_at to finished_at, so a customer is not charged build rates for the release step waiting. Never past the Job's deadline. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
 
@@ -804,6 +804,7 @@ One minute of one billable resource, append-only. Unique on (subject_id, resourc
 | `amount_micropesewas` | `bigint` | no | quantity x rate. Stored rather than computed so a reprice cannot silently rewrite what a past minute cost. |
 | `shape` | `text` | yes | The resource shape the rate was chosen by: a process size for compute. Null when the resource has one rate. |
 | `created_at` | `timestamptz` | no | When the meter wrote it, which is after the minute it describes. |
+| `settled_at` | `timestamptz` | yes | When the treasury settled it; null until then. Kept per tick because one can be written after later minutes were settled. The only column that ever changes, and only the treasury may change it. |
 
 ## Rates
 

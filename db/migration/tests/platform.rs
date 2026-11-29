@@ -120,6 +120,7 @@ fn migration_registry_is_exactly_0001_through_0043() {
         "m0041_site_previews",
         "m0042_secret_bundles_append_only",
         "m0043_hostnames_web_writes",
+        "m0044_settle_each_tick",
     ];
 
     assert_eq!(actual, expected);
