@@ -67,7 +67,7 @@ Workspace ─┬─ Member (role)
 
 **Artifact** — the output of a successful build: an OCI image referenced by digest, never by tag. Digest pinning means a Revision is reproducible and a rollback is exact.
 
-**Revision** — the immutable deployable unit: one Artifact, one SecretBundle, one RuntimeProfile, numbered per environment. Rolling back is promoting an earlier Revision, which creates no new build. Separating Revision from Deployment is what makes "change an env var and restart" a one-second operation rather than a rebuild.
+**Revision** — the immutable deployable unit: one Artifact, one SecretBundle, one RuntimeProfile, numbered per environment. Rolling back creates no new build. If the variables have not changed since, it promotes the earlier Revision itself. If they have, the customer chooses: by default, a new Revision with the same Artifact and RuntimeProfile and the current SecretBundle; or, if a change to the variables is what went wrong, the earlier Revision with its own. The default is the current ones because old variables can hold a password that has been replaced, or a leaked key that still works. A failed deploy that goes back automatically returns to the earlier Revision as it was, variables included. Separating Revision from Deployment is what makes "change an env var and restart" a one-second operation rather than a rebuild.
 
 **SecretBundle** — a versioned, encrypted collection of environment variables. Encrypted with AES-256-GCM under a per-workspace data key, which is itself wrapped by the platform root key. Values are decrypted exactly once, by the worker that writes the Kubernetes Secret. They are never returned in bulk by the API, never written to a log, and never visible to an `observer`.
 
