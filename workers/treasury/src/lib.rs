@@ -82,10 +82,9 @@ pub async fn pass(store: &mut Store, gauges: &metrics::Metrics) -> Result<()> {
 
             if running_out && current.low_balance_notified_at.is_none() {
                 store
-                    .notify(
-                        current.workspace_id,
-                        "wallet.low_balance",
-                        serde_json::json!({
+                    .warn_low_balance(
+                        &current,
+                        &serde_json::json!({
                             "balancePesewas": current.balance_pesewas,
                             "dailyBurnPesewas": burn,
                             "daysRemaining": days,
@@ -97,7 +96,6 @@ pub async fn pass(store: &mut Store, gauges: &metrics::Metrics) -> Result<()> {
                         }),
                     )
                     .await?;
-                store.mark_low_balance_notified(current.id).await?;
                 gauges.low_balance_notices.add(1);
 
                 tracing::info!(
@@ -116,67 +114,37 @@ pub async fn pass(store: &mut Store, gauges: &metrics::Metrics) -> Result<()> {
         }
 
         if exhausted || over_limit {
-            let reason = if exhausted {
-                "zero_balance"
-            } else {
-                "spending_limit"
-            };
-
-            let stopped = store.suspend(current.workspace_id, reason).await?;
-
             // Only when something was actually stopped. A workspace that has just been
             // created sits at a zero balance with nothing deployed, which is simply
             // where everyone starts — telling them their compute has stopped before
             // they have ever run any would be alarming and untrue, and it would be the
             // first thing the platform ever said to them.
-            if stopped > 0 {
+            let limit = rule.as_ref().filter(|_| over_limit);
+            if let Some(suspension) = store.suspend(&current, exhausted, limit).await? {
                 worked.suspended += 1;
                 gauges.suspensions.add(1);
-                store.mark_suspended(current.id, true).await?;
-                store
-                    .notify(
-                        current.workspace_id,
-                        if exhausted {
-                            "wallet.exhausted"
-                        } else {
-                            "budget.limit_reached"
-                        },
-                        serde_json::json!({
-                            "balancePesewas": current.balance_pesewas,
-                            "environmentsStopped": stopped,
-                            // Said in the message itself, because this is the moment a
-                            // customer is most afraid they have lost something.
-                            "dataRetained": true,
-                        }),
-                    )
-                    .await?;
+                if suspension.limit_applied {
+                    worked.limits_applied += 1;
+                }
 
                 tracing::warn!(
                     workspace = %current.workspace_id,
-                    reason,
+                    exhausted,
+                    environments = suspension.environments,
                     balance = current.balance_pesewas,
                     "compute stopped; data retained"
                 );
-
-                if let Some(rule) = rule.as_ref().filter(|_| over_limit) {
-                    if rule.triggered_at.is_none() {
-                        store.mark_limit_triggered(rule.id).await?;
-                        worked.limits_applied += 1;
-                    }
-                }
             }
 
             suspended_now += 1;
-        } else if current.suspended_at.is_some() {
+        } else if current.suspended {
             // The balance came back. Everything it owned is still there, which is the
             // whole point of suspending rather than deleting.
-            let started = store.resume(current.workspace_id).await?;
-            store.mark_suspended(current.id, false).await?;
+            let started = store.resume(&current).await?;
 
             if started > 0 {
                 worked.resumed += 1;
                 gauges.resumptions.add(1);
-                store.clear_low_balance_notice(current.id).await?;
                 tracing::info!(workspace = %current.workspace_id, "compute resumed");
             }
         }
