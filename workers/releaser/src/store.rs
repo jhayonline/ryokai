@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
+#[derive(Debug)]
 pub struct Store {
     client: Client,
 }

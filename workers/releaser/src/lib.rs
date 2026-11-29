@@ -1,0 +1,151 @@
+//! The release step's work, as a library so it can be tested against real Postgres
+//! (`workers/billing-db-tests`). What the release step is for is described in the
+//! binary.
+
+pub mod metrics;
+pub mod store;
+
+use anyhow::Result;
+use chrono::Utc;
+use store::{Awaiting, Store};
+
+/// Releases every deployment whose image is ready.
+pub async fn promote_ready(
+    store: &mut Store,
+    region: &str,
+    gauges: &metrics::Metrics,
+) -> Result<()> {
+    for work in store.promotable(region).await? {
+        match store.promote(&work).await {
+            Ok((revision_id, version)) => {
+                tracing::info!(
+                    deployment = %work.deployment_id,
+                    revision = %revision_id,
+                    version,
+                    "promoted"
+                );
+                gauges.promotions.increment();
+                store
+                    .log(
+                        work.workspace_id,
+                        work.deployment_id,
+                        &format!("Released as revision {version}. Starting it up."),
+                    )
+                    .await?;
+            }
+            Err(error) => {
+                // Left in `releasing` rather than failed: the artifact exists and the
+                // next pass can try again. Failing a deployment whose image is
+                // perfectly good would throw away a build somebody paid for.
+                tracing::error!(deployment = %work.deployment_id, "could not promote: {error:#}");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Marks released deployments live once they serve, and takes back those that do not.
+pub async fn confirm_or_roll_back(
+    store: &mut Store,
+    region: &str,
+    deadline: chrono::Duration,
+    gauges: &metrics::Metrics,
+) -> Result<()> {
+    let waiting = store.awaiting(region).await?;
+    gauges.awaiting_readiness.set(waiting.len() as u64);
+
+    for work in waiting {
+        if is_serving(&work) {
+            store.mark_live(work.deployment_id).await?;
+            store
+                .log(
+                    work.workspace_id,
+                    work.deployment_id,
+                    &format!("Revision {} is serving.", work.revision_version),
+                )
+                .await?;
+            gauges.confirmations.increment();
+            tracing::info!(deployment = %work.deployment_id, "live");
+            continue;
+        }
+
+        // Somebody else moved the environment on — a newer deploy, or a rollback by
+        // hand. This deployment is no longer what production is meant to be, and
+        // rolling anything back on its behalf would undo their decision.
+        if work.active_revision_id != Some(work.revision_id) {
+            store
+                .log(
+                    work.workspace_id,
+                    work.deployment_id,
+                    "Superseded by a newer release.",
+                )
+                .await?;
+            store
+                .roll_back(
+                    &work,
+                    work.active_revision_id,
+                    "Superseded by a newer release.",
+                )
+                .await?;
+            continue;
+        }
+
+        if Utc::now() - work.promoted_at < deadline {
+            continue;
+        }
+
+        let previous = store
+            .previous_revision(work.environment_id, work.revision_version)
+            .await?;
+        let detail = store.failure_detail(work.revision_id).await?;
+
+        // The reason names what Kubernetes said, when it said anything. "Did not
+        // become ready" on its own tells a developer only that something is wrong.
+        let reason = match (&detail, previous) {
+            (Some(detail), Some(_)) => format!(
+                "Revision {} did not start: {detail}. Rolled back to the previous revision.",
+                work.revision_version
+            ),
+            (Some(detail), None) => format!(
+                "Revision {} did not start: {detail}. There was no earlier revision to \
+                 fall back to, so the environment is stopped.",
+                work.revision_version
+            ),
+            (None, Some(_)) => format!(
+                "Revision {} did not become ready within {} seconds. Rolled back to the \
+                 previous revision.",
+                work.revision_version,
+                deadline.num_seconds()
+            ),
+            (None, None) => format!(
+                "Revision {} did not become ready within {} seconds, and there was no \
+                 earlier revision to fall back to.",
+                work.revision_version,
+                deadline.num_seconds()
+            ),
+        };
+
+        store
+            .log(work.workspace_id, work.deployment_id, &reason)
+            .await?;
+        store.roll_back(&work, previous, &reason).await?;
+
+        tracing::warn!(
+            deployment = %work.deployment_id,
+            rolled_back_to = ?previous,
+            "rolled back"
+        );
+    }
+
+    Ok(())
+}
+
+/// Whether this deployment's revision is the one serving.
+///
+/// Both halves matter: the controller reporting the environment running, and the
+/// environment still pointing at *this* revision. Running alone would call a
+/// deployment live when a newer one had already replaced it.
+fn is_serving(work: &Awaiting) -> bool {
+    work.environment_status == "running" && work.active_revision_id == Some(work.revision_id)
+}
