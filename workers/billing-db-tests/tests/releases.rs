@@ -387,3 +387,48 @@ async fn a_release_does_not_lift_a_suspension() {
     assert_eq!(active(&world).await, 2);
     assert_eq!(suspended().await, 1);
 }
+
+#[tokio::test]
+async fn a_failed_rollback_says_when_its_variables_are_old() {
+    for (newer, says) in [(true, 1), (false, 0)] {
+        let (world, mut store) = world().await;
+        released(&world, 1, "rollback", "1 hour").await;
+        if newer {
+            world
+                .run(&format!(
+                    "INSERT INTO secret_bundles (workspace_id, environment_id, version, encrypted_values, key_count)
+                     VALUES ('{WORKSPACE}', '{ENVIRONMENT}', 1, decode(repeat('00', 28), 'hex'), 1)"
+                ))
+                .await;
+        }
+        // With everything else it can say, so that the advice is not what gets cut.
+        for (n, phase, detail) in [(3, "ready", "NULL"), (1, "unhealthy", "repeat('x', 900)")] {
+            world
+                .run(&format!(
+                    "INSERT INTO replicas (workspace_id, environment_id, revision_id, pod_uid, namespace, pod_name, process_type, phase, detail, started_at, last_seen_at)
+                     VALUES ('{WORKSPACE}', '{ENVIRONMENT}', '{}', 'pod-{n}', 'ns', 'pod', 'web', '{phase}', {detail}, now(), now())",
+                    revision(n)
+                ))
+                .await;
+        }
+
+        check(&mut store).await;
+        assert_eq!(
+            deployments(
+                &world,
+                "failure_reason LIKE '%try again with the current ones%'"
+            )
+            .await,
+            says,
+            "newer variables: {newer}"
+        );
+        assert_eq!(
+            deployments(
+                &world,
+                "failure_reason LIKE '%Revision 3 is still serving.%roll back to another revision. Cause: x%'"
+            )
+            .await,
+            1
+        );
+    }
+}
