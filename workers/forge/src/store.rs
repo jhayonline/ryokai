@@ -55,6 +55,13 @@ impl Store {
     /// `FOR UPDATE SKIP LOCKED` is what makes several builders safe to run at once:
     /// each takes a different row rather than blocking on the same one, and a builder
     /// that dies holding a row releases it when its transaction ends.
+    ///
+    /// The claim also takes a session advisory lock, which says this builder is still
+    /// working on it; see [`Self::take_abandoned`]. It is taken by the statement that
+    /// changes the status, so no other builder ever sees the claim without its lock.
+    ///
+    /// One build at a time for each environment, so an older commit cannot finish
+    /// after a newer one and replace it.
     pub async fn claim(&self, region: &str) -> Result<Option<Work>> {
         let rows = self
             .client
@@ -66,6 +73,11 @@ impl Store {
                      WHERE d.status = 'queued'
                        AND e.region = $1
                        AND e.deleted_at IS NULL
+                       AND NOT EXISTS (
+                           SELECT 1 FROM deployments other
+                           WHERE other.environment_id = d.environment_id
+                             AND other.status IN ('detecting', 'building', 'publishing')
+                       )
                      ORDER BY d.queued_at
                      FOR UPDATE OF d SKIP LOCKED
                      LIMIT 1
@@ -76,7 +88,8 @@ impl Store {
                      updated_at = now()
                  FROM claimed
                  WHERE d.id = claimed.id
-                 RETURNING d.id, d.workspace_id, d.source_branch, d.root_directory",
+                 RETURNING d.id, d.workspace_id, d.source_branch, d.root_directory,
+                           pg_advisory_lock(hashtextextended(d.id::text, 0))",
                 &[&region],
             )
             .await
@@ -119,6 +132,66 @@ impl Store {
             provider: context.get("provider"),
             installation_id: context.get("installation_id"),
         }))
+    }
+
+    /// Takes over deployments whose builder stopped before finishing them.
+    ///
+    /// Told by the lock its builder took in [`Self::claim`], not by age: a slow build
+    /// is indistinguishable from an abandoned one by its row. Postgres releases the
+    /// lock when the builder's connection ends, and the builder writes only over that
+    /// connection, so one that has lost its lock cannot record anything more either.
+    /// That needs a direct connection: a transaction-level pooler breaks it.
+    ///
+    /// Call only between builds. It first gives up every lock this builder holds, so a
+    /// build that ended without being recorded is recovered by its own builder too.
+    pub async fn take_abandoned(&self, region: &str) -> Result<Vec<Uuid>> {
+        self.client
+            .execute("SELECT pg_advisory_unlock_all()", &[])
+            .await
+            .context("releasing finished builds")?;
+
+        let rows = self
+            .client
+            .query(
+                // Materialised so a lock is only tried for these rows; the planner
+                // could otherwise try it before the other conditions.
+                "WITH unfinished AS MATERIALIZED (
+                     SELECT d.id
+                     FROM deployments d
+                     JOIN environments e ON e.id = d.environment_id
+                     WHERE d.status IN ('detecting', 'building', 'publishing')
+                       AND e.region = $1
+                 )
+                 SELECT id FROM unfinished
+                 WHERE pg_try_advisory_lock(hashtextextended(id::text, 0))",
+                &[&region],
+            )
+            .await
+            .context("looking for abandoned builds")?;
+
+        Ok(rows.iter().map(|row| row.get("id")).collect())
+    }
+
+    /// Fails a deployment from [`Self::take_abandoned`], if it is still unfinished.
+    ///
+    /// Checked again because its builder may have finished it, or a customer cancelled
+    /// it, between the two. Returns whether it was failed.
+    pub async fn fail_abandoned(&self, deployment_id: Uuid) -> Result<bool> {
+        let failed = self
+            .client
+            .execute(
+                "UPDATE deployments
+                 SET status = 'failed',
+                     failure_reason = 'The build was interrupted before it finished. Deploy again to retry.',
+                     finished_at = coalesce(finished_at, now()),
+                     updated_at = now()
+                 WHERE id = $1 AND status IN ('detecting', 'building', 'publishing')",
+                &[&deployment_id],
+            )
+            .await
+            .context("failing an abandoned build")?;
+
+        Ok(failed > 0)
     }
 
     /// Turns verified webhook deliveries into queued deployments.

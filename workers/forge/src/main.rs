@@ -99,6 +99,13 @@ async fn main() -> Result<()> {
                     }
                 }
 
+                // Before anything is claimed, since an abandoned build holds up its
+                // environment's queue.
+                match recover_abandoned(&store, &kube, &config.region).await {
+                    Ok(recovered) => gauges.builds_failed.add(recovered),
+                    Err(error) => tracing::error!("could not recover abandoned builds: {error:#}"),
+                }
+
                 // Before claiming, so a build interrupted by a crash or a lost
                 // database connection is closed before this process starts another.
                 if let Err(error) = close_ended_builds(&store, &kube, &config.region).await {
@@ -141,6 +148,47 @@ async fn main() -> Result<()> {
 
     tracing::info!("stopping");
     Ok(())
+}
+
+/// Fails deployments whose builder stopped partway, and returns how many.
+///
+/// Failed rather than built again: whatever stopped the builder may have been this
+/// build, and retrying it unasked could stop every builder in turn.
+async fn recover_abandoned(store: &Store, kube: &kube::Client, region: &str) -> Result<u64> {
+    let jobs: Api<Job> = Api::namespaced(kube.clone(), job::NAMESPACE);
+    let mut recovered = 0;
+
+    for deployment_id in store.take_abandoned(region).await? {
+        // Tried again on the next pass. One that cannot be recovered must not hold up
+        // the others.
+        match recover_one(store, &jobs, deployment_id).await {
+            Ok(true) => {
+                recovered += 1;
+                tracing::warn!(deployment = %deployment_id, "failed an abandoned build");
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(deployment = %deployment_id, "could not recover an abandoned build: {error:#}");
+            }
+        }
+    }
+
+    Ok(recovered)
+}
+
+/// The status changes last, so an interrupted recovery is picked up again, and the
+/// environment's next build cannot start while this one's Job is still running.
+async fn recover_one(store: &Store, jobs: &Api<Job>, deployment_id: uuid::Uuid) -> Result<bool> {
+    let name = job::job_name(deployment_id);
+    let found = jobs.get_opt(&name).await.context("reading the build job")?;
+    let ended_at = found.as_ref().and_then(job::ended_at);
+
+    if found.is_some() && ended_at.is_none() {
+        remove_job(jobs, &name).await?;
+    }
+
+    store.close_build_window(deployment_id, ended_at).await?;
+    store.fail_abandoned(deployment_id).await
 }
 
 /// Records the end of builds that ended with nobody there to write it down.
@@ -512,9 +560,12 @@ async fn remove_job(jobs: &Api<Job>, name: &str) -> Result<()> {
         )
         .await;
 
-    if deleted.is_err() {
-        // Almost always "not found", which is the normal case.
-        return Ok(());
+    match deleted {
+        Ok(_) => {}
+        // The normal case: there was no old Job.
+        Err(kube::Error::Api(response)) if response.code == 404 => return Ok(()),
+        // Anything else may have left it running.
+        Err(error) => return Err(error).context("removing the old build job"),
     }
 
     for _ in 0..60 {
