@@ -264,25 +264,31 @@ impl Store {
         Ok(())
     }
 
-    /// The revision that was serving before this one, if there was one.
-    pub async fn previous_revision(
-        &self,
-        environment_id: Uuid,
-        before_version: i32,
-    ) -> Result<Option<Uuid>> {
+    /// The revision to return to when this one does not start, and its number.
+    ///
+    /// The latest, by when each took its place, that either went live or was chosen by
+    /// the customer in a rollback. Not the next number down, which may never have
+    /// served, or may be the one the customer rolled back to get away from. A rollback
+    /// counts even if it has not started, for the same reason: what came before it is
+    /// what the customer left.
+    pub async fn previous_revision(&self, work: &Awaiting) -> Result<Option<(Uuid, i32)>> {
         let row = self
             .client
             .query_opt(
-                "SELECT id FROM revisions
-                 WHERE environment_id = $1 AND version < $2
-                 ORDER BY version DESC
+                "SELECT r.id, r.version
+                 FROM deployments d
+                 JOIN revisions r ON r.id = d.revision_id
+                 WHERE d.environment_id = $1
+                   AND d.revision_id <> $2
+                   AND (d.status = 'live' OR d.trigger = 'rollback')
+                 ORDER BY greatest(r.created_at, d.started_at) DESC
                  LIMIT 1",
-                &[&environment_id, &before_version],
+                &[&work.environment_id, &work.revision_id],
             )
             .await
-            .context("finding the previous revision")?;
+            .context("finding the revision to return to")?;
 
-        Ok(row.map(|row| row.get("id")))
+        Ok(row.map(|row| (row.get("id"), row.get("version"))))
     }
 
     /// What Kubernetes said about the pods of a revision that would not serve.
@@ -323,7 +329,7 @@ impl Store {
         Ok(())
     }
 
-    /// Takes the environment back to its previous revision and fails the deployment.
+    /// Takes the environment back to `previous` and fails the deployment.
     ///
     /// Only if the environment still points at this deployment's revision, checked by
     /// the statement that moves it: `work` was read earlier, and a customer may have

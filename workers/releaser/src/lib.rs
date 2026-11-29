@@ -119,35 +119,29 @@ pub async fn confirm_or_roll_back(
             continue;
         }
 
-        let previous = store
-            .previous_revision(work.environment_id, work.revision_version)
-            .await?;
+        let previous = store.previous_revision(&work).await?;
 
         // The reason names what Kubernetes said, when it said anything. "Did not
         // become ready" on its own tells a developer only that something is wrong.
-        let reason = match (&detail, previous) {
-            (Some(detail), Some(_)) => format!(
-                "Revision {} did not start: {detail}. Rolled back to the previous revision.",
-                work.revision_version
-            ),
-            (Some(detail), None) => format!(
-                "Revision {} did not start: {detail}. There was no earlier revision to \
-                 fall back to, so the environment is stopped.",
-                work.revision_version
-            ),
-            (None, Some(_)) => format!(
-                "Revision {} did not become ready within {} seconds. Rolled back to the \
-                 previous revision.",
-                work.revision_version,
-                deadline.num_seconds()
-            ),
-            (None, None) => format!(
-                "Revision {} did not become ready within {} seconds, and there was no \
-                 earlier revision to fall back to.",
-                work.revision_version,
-                deadline.num_seconds()
-            ),
-        };
+        let problem = detail.map_or_else(
+            || {
+                format!(
+                    "did not become ready within {} seconds",
+                    deadline.num_seconds()
+                )
+            },
+            |detail| format!("did not start: {detail}"),
+        );
+        let result = previous.map_or_else(
+            || {
+                "There was no earlier revision to fall back to, so the environment is \
+                 stopped."
+                    .to_owned()
+            },
+            |(_, version)| format!("Rolled back to revision {version}."),
+        );
+        let reason = format!("Revision {} {problem}. {result}", work.revision_version);
+        let previous = previous.map(|(id, _)| id);
 
         // Moved on since it was listed. The next pass closes it as superseded.
         if !store.roll_back(&work, previous, &reason).await? {
