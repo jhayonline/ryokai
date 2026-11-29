@@ -346,7 +346,7 @@ async fn what_is_checked_is_beside_what_is_running_and_does_not_replace_it() {
         .await;
     let found = desired().await;
     assert_eq!(found.revision_id, id(CHOSEN));
-    let (_, release) = found.check.expect("a check");
+    let release = found.check.expect("a check").release;
     assert_eq!(release.revision_id, id(BEFORE));
     // The check has a pod of its own, so the site may sleep meanwhile.
     assert!(!found.keep_awake);
@@ -398,4 +398,64 @@ async fn a_checks_pod_is_recorded_as_one_and_counts_for_nothing_else() {
 
     let (_, watched) = warden(&world).await;
     assert_eq!((watched.live_replicas, watched.ready_replicas), (0, 0));
+}
+
+#[tokio::test]
+async fn a_check_runs_the_release_and_then_what_is_live_on_its_own_data() {
+    let world = world().await;
+    let store = conductor(&world).await;
+    let deployment = id(support::DEPLOYMENT);
+    for sql in [
+        format!(
+            "INSERT INTO deployments (id, workspace_id, environment_id, trigger, status, source_branch, revision_id, started_at)
+             VALUES ('{deployment}', '{WORKSPACE}', '{ENVIRONMENT}', 'push', 'releasing', 'main', '{BEFORE}', now())"
+        ),
+        format!("UPDATE environments SET checking_deployment_id = '{deployment}'"),
+        format!(
+            "INSERT INTO datastores (workspace_id, environment_id, engine, status, name, cluster_name, database_name, role_name, available_at)
+             VALUES ('{WORKSPACE}', '{ENVIRONMENT}', 'postgres', 'available', 'main', 'tenant-shared', 'db_1a', 'app_1a', now())"
+        ),
+    ] {
+        world.run(&sql).await;
+    }
+    let check = || async {
+        let environments = store
+            .desired_environments("accra-1", &[0; 32])
+            .await
+            .unwrap();
+        assert_eq!(environments[0].revision_id, id(CHOSEN));
+        environments[0].check.clone().unwrap()
+    };
+
+    let waiting = check().await;
+    assert_eq!(waiting.deployment_id, deployment);
+    assert_eq!(waiting.release.revision_id, id(BEFORE));
+    assert_eq!(waiting.datastores[0].variable, "MAIN_DATABASE_URL");
+    assert_eq!(waiting.datastores[0].database_name, "db_1a");
+    assert!(!waiting.data_ready);
+
+    world
+        .run(&format!(
+            "INSERT INTO release_check_data (deployment_id, workspace_id, environment_id, region, ready_at)
+             VALUES ('{deployment}', '{WORKSPACE}', '{ENVIRONMENT}', 'accra-1', now())"
+        ))
+        .await;
+    assert!(check().await.data_ready);
+
+    // On the same data, which the release has changed.
+    world
+        .run(&format!(
+            "UPDATE deployments SET previous_revision_id = '{CHOSEN}'"
+        ))
+        .await;
+    let previous = check().await;
+    assert_eq!(previous.release.revision_id, id(CHOSEN));
+    assert_eq!(previous.deployment_id, deployment);
+    assert!(previous.data_ready);
+
+    // Data that has been deleted is not there to use.
+    world
+        .run("UPDATE release_check_data SET removed_at = now()")
+        .await;
+    assert!(!check().await.data_ready);
 }
