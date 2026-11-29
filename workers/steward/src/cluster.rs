@@ -1,6 +1,7 @@
 //! What the steward writes into Kubernetes.
 //!
-//! Two objects per datastore, and no others. The connection Secret in the
+//! Two objects per datastore, besides those for restores and for release checks, which
+//! go when they are over. The connection Secret in the
 //! environment's own namespace, and the NetworkPolicy in the data namespace that
 //! admits that environment.
 //!

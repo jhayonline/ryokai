@@ -9,9 +9,10 @@
 //! customer's data. Merging them would put a bug in revision reconciliation behind
 //! the credential that can read every tenant database.
 //!
-//! What it writes into Kubernetes is two objects per datastore and nothing else: the
-//! connection Secret in the environment's namespace, and the policy in the data
-//! namespace that admits that environment. Ownership is split by object rather than
+//! What it writes into Kubernetes is two objects per datastore: the connection Secret
+//! in the environment's namespace, and the policy in the data namespace that admits
+//! that environment. And, for as long as they are needed, what restores and release
+//! checks run on. Ownership is split by object rather than
 //! by namespace, which is the only split that keeps two writers from overwriting one
 //! another.
 
