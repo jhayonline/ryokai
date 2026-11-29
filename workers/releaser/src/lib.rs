@@ -111,12 +111,18 @@ pub async fn confirm_or_roll_back(
                 .map_or_else(String::new, |version| {
                     format!(" Revision {version} is still serving.")
                 });
+            let advice = if store.uses_old_variables(&work).await? {
+                "It has old variables, so a password may be out of date: try again with \
+                 the current ones, deploy, or roll back to another revision."
+            } else {
+                "You can try again, deploy, or roll back to another revision."
+            };
             // The advice before the cause: a long cause is cut short, and the advice
             // must not be.
             let reason = format!(
                 "Revision {version} has not started.{serving} The environment is still \
-                 set to revision {version} and will use it if it starts. You can try \
-                 again, deploy, or roll back to another revision. Cause: {cause}",
+                 set to revision {version} and will use it if it starts. {advice} \
+                 Cause: {cause}",
                 version = work.revision_version,
             );
             store.fail_in_place(work.deployment_id, &reason).await?;

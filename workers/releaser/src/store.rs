@@ -336,6 +336,25 @@ impl Store {
         Ok(row.get("version"))
     }
 
+    /// Whether the revision has variables older than the environment's newest.
+    pub async fn uses_old_variables(&self, work: &Awaiting) -> Result<bool> {
+        let row = self
+            .client
+            .query_one(
+                "SELECT r.secret_bundle_id IS DISTINCT FROM (
+                            SELECT b.id FROM secret_bundles b
+                            WHERE b.environment_id = r.environment_id
+                            ORDER BY b.version DESC LIMIT 1
+                        ) AS old
+                 FROM revisions r WHERE r.id = $1",
+                &[&work.revision_id],
+            )
+            .await
+            .context("comparing the revision's variables with the newest")?;
+
+        Ok(row.get("old"))
+    }
+
     /// Fails a deployment and leaves the environment alone, because where it points is
     /// somebody's decision: whatever replaced this deployment, or, for a rollback that
     /// did not start, the customer who chose it.
