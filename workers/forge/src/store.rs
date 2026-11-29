@@ -5,9 +5,12 @@
 //! so a build can never put an image into production by itself.
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use ryokai_shared::BUILD_DEADLINE_SECONDS;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
+#[derive(Debug)]
 pub struct Store {
     client: Client,
 }
@@ -413,18 +416,59 @@ impl Store {
     /// Closes the window, whether the build succeeded or not.
     ///
     /// A failed build consumed the same capacity as a successful one, so it is metered
-    /// the same way. Only `coalesce` keeps a retry from moving the first attempt's end.
-    pub async fn mark_build_finished(&self, deployment_id: Uuid) -> Result<()> {
+    /// the same way. `ended_at` is when the Job ended, or `None` for now. The first
+    /// close wins, so a late one cannot lengthen a window already recorded.
+    ///
+    /// Kept inside the Job's own limits: never before the start, which the cluster's
+    /// clock (whole seconds, and not this one) can otherwise report, and never past
+    /// the deadline, when the cluster had already stopped it.
+    pub async fn close_build_window(
+        &self,
+        deployment_id: Uuid,
+        ended_at: Option<DateTime<Utc>>,
+    ) -> Result<()> {
         self.client
             .execute(
                 "UPDATE deployments
-                 SET build_finished_at = now(), updated_at = now()
-                 WHERE id = $1 AND build_started_at IS NOT NULL",
-                &[&deployment_id],
+                 SET build_finished_at = greatest(
+                         build_started_at,
+                         least(
+                             coalesce($2::timestamptz, now()),
+                             build_started_at + $3::bigint * interval '1 second'
+                         )
+                     ),
+                     updated_at = now()
+                 WHERE id = $1
+                   AND build_started_at IS NOT NULL
+                   AND build_finished_at IS NULL",
+                &[&deployment_id, &ended_at, &BUILD_DEADLINE_SECONDS],
             )
             .await
             .context("recording when the build finished")?;
         Ok(())
+    }
+
+    /// Deployments in this region whose build started and has no recorded end.
+    ///
+    /// Whatever their status, and whether or not the environment still exists: a
+    /// cancelled deployment's Job still ended at some point.
+    pub async fn open_build_windows(&self, region: &str) -> Result<Vec<Uuid>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT d.id
+                 FROM deployments d
+                 JOIN environments e ON e.id = d.environment_id
+                 WHERE d.build_started_at IS NOT NULL
+                   AND d.build_finished_at IS NULL
+                   AND e.region = $1
+                 ORDER BY d.build_started_at",
+                &[&region],
+            )
+            .await
+            .context("listing builds with no recorded end")?;
+
+        Ok(rows.iter().map(|row| row.get("id")).collect())
     }
 
     /// Ends a deployment with a reason written for the developer.

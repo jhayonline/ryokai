@@ -9,6 +9,7 @@
 //! rather than inferred from a cluster that happens to be configured correctly today.
 
 use crate::github::GitAuth;
+use chrono::{DateTime, Utc};
 use k8s_openapi::api::batch::v1::{Job, JobSpec};
 use k8s_openapi::api::core::v1::{
     Capabilities, Container, EmptyDirVolumeSource, EnvVar, PodSecurityContext, PodSpec,
@@ -48,7 +49,7 @@ pub struct BuilderUser {
 ///
 /// A hard ceiling rather than a nudge: a build that hangs holds a slot in a quota that
 /// other customers' builds are queuing behind.
-pub const DEADLINE_SECONDS: i64 = 1800;
+pub const DEADLINE_SECONDS: i64 = ryokai_shared::BUILD_DEADLINE_SECONDS;
 
 /// How long a finished Job sticks around.
 ///
@@ -113,6 +114,25 @@ pub fn job_name(deployment_id: Uuid) -> String {
     // The full uuid: a Job name may be 63 characters and "build-" plus 36 fits, so
     // there is no reason to truncate and risk two builds colliding.
     format!("build-{deployment_id}")
+}
+
+/// When a Job ended, or `None` while it has not.
+///
+/// From the Job's terminal condition rather than its pod counts: the condition is the
+/// cluster's own statement that nothing is running, and carries the time it happened.
+#[must_use]
+pub fn ended_at(job: &Job) -> Option<DateTime<Utc>> {
+    let status = job.status.as_ref()?;
+    let terminal = status.conditions.iter().flatten().find(|condition| {
+        matches!(condition.type_.as_str(), "Complete" | "Failed") && condition.status == "True"
+    })?;
+
+    // Only a Job that succeeded has a completion time.
+    status
+        .completion_time
+        .as_ref()
+        .or(terminal.last_transition_time.as_ref())
+        .map(|time| time.0)
 }
 
 #[must_use]
@@ -824,6 +844,55 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|part| part.contains("sh"))
+        );
+    }
+
+    fn job_with(status: serde_json::Value) -> Job {
+        serde_json::from_value(serde_json::json!({ "metadata": {}, "status": status })).unwrap()
+    }
+
+    #[test]
+    fn a_running_job_has_not_ended() {
+        assert_eq!(ended_at(&Job::default()), None);
+        assert_eq!(
+            ended_at(&job_with(serde_json::json!({ "active": 1 }))),
+            None
+        );
+        // Failing, with its pod still being stopped.
+        assert_eq!(
+            ended_at(&job_with(serde_json::json!({
+                "conditions": [{
+                    "type": "FailureTarget", "status": "True",
+                    "lastTransitionTime": "2026-11-29T10:00:00Z"
+                }]
+            }))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_finished_job_says_when_it_ended() {
+        let succeeded = job_with(serde_json::json!({
+            "completionTime": "2026-11-29T10:05:00Z",
+            "conditions": [{
+                "type": "Complete", "status": "True",
+                "lastTransitionTime": "2026-11-29T10:05:01Z"
+            }]
+        }));
+        assert_eq!(
+            ended_at(&succeeded).unwrap().to_rfc3339(),
+            "2026-11-29T10:05:00+00:00"
+        );
+
+        let failed = job_with(serde_json::json!({
+            "conditions": [{
+                "type": "Failed", "status": "True", "reason": "DeadlineExceeded",
+                "lastTransitionTime": "2026-11-29T10:30:00Z"
+            }]
+        }));
+        assert_eq!(
+            ended_at(&failed).unwrap().to_rfc3339(),
+            "2026-11-29T10:30:00+00:00"
         );
     }
 

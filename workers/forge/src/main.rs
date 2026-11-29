@@ -13,7 +13,6 @@ mod metrics;
 mod registry;
 mod source;
 mod steps;
-mod store;
 
 use anyhow::{Context, Result};
 use config::Config;
@@ -22,12 +21,12 @@ use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::Pod;
 use kube::ResourceExt;
 use kube::api::{Api, DeleteParams, ListParams, LogParams, PostParams, PropagationPolicy};
+use ryokai_forge::store::{Store, Work};
 use ryokai_shared::domain::{Builder, Framework};
 use ryokai_shared::redact;
 use source::Checkout;
 use std::collections::BTreeMap;
 use std::time::Duration;
-use store::{Store, Work};
 use tokio::signal::unix::{SignalKind, signal};
 
 /// How long to wait for the build pod to appear before giving up on it.
@@ -100,6 +99,12 @@ async fn main() -> Result<()> {
                     }
                 }
 
+                // Before claiming, so a build interrupted by a crash or a lost
+                // database connection is closed before this process starts another.
+                if let Err(error) = close_ended_builds(&store, &kube, &config.region).await {
+                    tracing::error!("could not close ended builds: {error:#}");
+                }
+
                 // One deployment per tick. A builder that drained the queue in a loop
                 // would hold every slot in the quota and starve the other builders.
                 // Pushes become deployments before any are claimed, so a commit that
@@ -135,6 +140,40 @@ async fn main() -> Result<()> {
     }
 
     tracing::info!("stopping");
+    Ok(())
+}
+
+/// Records the end of builds that ended with nobody there to write it down.
+///
+/// Safe beside another builder still watching one of these: only a Job that has ended
+/// or is gone is closed, with the same end the watcher would record.
+async fn close_ended_builds(store: &Store, kube: &kube::Client, region: &str) -> Result<()> {
+    let jobs: Api<Job> = Api::namespaced(kube.clone(), job::NAMESPACE);
+
+    for deployment_id in store.open_build_windows(region).await? {
+        // One Job that cannot be read must not keep the others open.
+        let found = match jobs.get_opt(&job::job_name(deployment_id)).await {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::warn!(deployment = %deployment_id, "could not read a build job: {error:#}");
+                continue;
+            }
+        };
+
+        // A Job that is gone has no end left to read; the store bounds it by the
+        // deadline.
+        let ended_at = match &found {
+            Some(found) => match job::ended_at(found) {
+                Some(ended_at) => Some(ended_at),
+                None => continue,
+            },
+            None => None,
+        };
+
+        store.close_build_window(deployment_id, ended_at).await?;
+        tracing::info!(deployment = %deployment_id, "closed the window of a build that had ended");
+    }
+
     Ok(())
 }
 
@@ -341,7 +380,7 @@ async fn build(
 
     // Closed before the result is examined, so a failed build is metered for the
     // capacity it used rather than slipping through unbilled.
-    store.mark_build_finished(work.deployment_id).await?;
+    store.close_build_window(work.deployment_id, None).await?;
 
     let succeeded = succeeded?;
     if !succeeded {
