@@ -44,6 +44,9 @@ const STEP_START_TIMEOUT: Duration = Duration::from_secs(1800);
 /// the useful part is the beginning.
 const MAX_LINE_LENGTH: usize = 2000;
 
+/// How often a running build checks whether it has been cancelled.
+const CANCELLATION_INTERVAL: Duration = Duration::from_secs(2);
+
 /// How a claimed deployment ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
@@ -203,14 +206,20 @@ async fn recover_one(store: &Store, jobs: &Api<Job>, deployment_id: uuid::Uuid) 
 
 /// Records the end of builds that ended with nobody there to write it down.
 ///
-/// Safe beside another builder still watching one of these: only a Job that has ended
-/// or is gone is closed, with the same end the watcher would record.
+/// Also stops the Job of a cancelled build, whose builder may have died, or failed to
+/// stop it, after the cancellation.
+///
+/// Safe beside another builder still watching one of these: only a Job that has ended,
+/// is gone or is unwanted is closed, as the watcher would itself.
 async fn close_ended_builds(store: &Store, kube: &kube::Client, region: &str) -> Result<()> {
     let jobs: Api<Job> = Api::namespaced(kube.clone(), job::NAMESPACE);
 
-    for deployment_id in store.open_build_windows(region).await? {
+    for build in store.open_build_windows(region).await? {
+        let deployment_id = build.deployment_id;
+        let name = job::job_name(deployment_id);
+
         // One Job that cannot be read must not keep the others open.
-        let found = match jobs.get_opt(&job::job_name(deployment_id)).await {
+        let found = match jobs.get_opt(&name).await {
             Ok(found) => found,
             Err(error) => {
                 tracing::warn!(deployment = %deployment_id, "could not read a build job: {error:#}");
@@ -223,6 +232,13 @@ async fn close_ended_builds(store: &Store, kube: &kube::Client, region: &str) ->
         let ended_at = match &found {
             Some(found) => match job::ended_at(found) {
                 Some(ended_at) => Some(ended_at),
+                None if build.cancelled => {
+                    if let Err(error) = remove_job(&jobs, &name).await {
+                        tracing::warn!(deployment = %deployment_id, "could not stop a cancelled build: {error:#}");
+                        continue;
+                    }
+                    None
+                }
                 None => continue,
             },
             None => None,
@@ -455,7 +471,20 @@ async fn build(
 
     log.platform(store, "Building").await;
 
-    let succeeded = watch_build(kube, store, work, log, &job_name, request_has_site).await;
+    // Beside the watch rather than inside it: following a step's output can wait for
+    // as long as the step runs. Whatever the watch was doing is safe to abandon.
+    let watched = tokio::select! {
+        result = watch_build(kube, store, work, log, &job_name, request_has_site) => Some(result),
+        () = store.until_cancelled(work.deployment_id, CANCELLATION_INTERVAL) => None,
+    };
+
+    let Some(succeeded) = watched else {
+        // Stopped before its window is closed, so the window covers all it used. If it
+        // cannot be stopped now, the window stays open and the next pass tries again.
+        remove_job(&jobs, &job_name).await?;
+        store.close_build_window(work.deployment_id, None).await?;
+        return Ok(Outcome::Cancelled);
+    };
 
     // Closed before the result is examined, so a failed build is metered for the
     // capacity it used rather than slipping through unbilled.

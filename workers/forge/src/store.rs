@@ -7,8 +7,17 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use ryokai_shared::BUILD_DEADLINE_SECONDS;
+use std::time::Duration;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
+
+/// A build that started and has no recorded end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenBuild {
+    pub deployment_id: Uuid,
+    /// Nobody wants the result, so its Job should be stopped rather than waited for.
+    pub cancelled: bool,
+}
 
 #[derive(Debug)]
 pub struct Store {
@@ -495,6 +504,23 @@ impl Store {
         Ok(row.get("unfinished"))
     }
 
+    /// Returns once a claimed deployment is no longer unfinished.
+    ///
+    /// Checks at once, then every `interval`. A check that fails is tried again: not
+    /// knowing is no reason to stop a customer's build.
+    pub async fn until_cancelled(&self, deployment_id: Uuid, interval: Duration) {
+        loop {
+            match self.is_unfinished(deployment_id).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::warn!(deployment = %deployment_id, "{error:#}");
+                }
+            }
+            tokio::time::sleep(interval).await;
+        }
+    }
+
     /// Moves an unfinished deployment on. Returns whether it was still unfinished.
     ///
     /// This and every other status the builder writes is conditional, in the statement
@@ -572,11 +598,11 @@ impl Store {
     ///
     /// Whatever their status, and whether or not the environment still exists: a
     /// cancelled deployment's Job still ended at some point.
-    pub async fn open_build_windows(&self, region: &str) -> Result<Vec<Uuid>> {
+    pub async fn open_build_windows(&self, region: &str) -> Result<Vec<OpenBuild>> {
         let rows = self
             .client
             .query(
-                "SELECT d.id
+                "SELECT d.id, d.status = 'cancelled' AS cancelled
                  FROM deployments d
                  JOIN environments e ON e.id = d.environment_id
                  WHERE d.build_started_at IS NOT NULL
@@ -588,7 +614,13 @@ impl Store {
             .await
             .context("listing builds with no recorded end")?;
 
-        Ok(rows.iter().map(|row| row.get("id")).collect())
+        Ok(rows
+            .iter()
+            .map(|row| OpenBuild {
+                deployment_id: row.get("id"),
+                cancelled: row.get("cancelled"),
+            })
+            .collect())
     }
 
     /// Ends a deployment with a reason written for the developer.
