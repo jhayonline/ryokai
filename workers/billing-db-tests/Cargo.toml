@@ -1,4 +1,4 @@
-# `forge`, `releaser`, `meter` and `treasury` against real Postgres with every migration applied,
+# `conductor`, `forge`, `releaser`, `meter` and `treasury` against real Postgres with every migration applied,
 # each connected as its own database role.
 #
 # Outside the workers workspace for the reason `lens/db-tests` is: it depends on the
@@ -17,6 +17,7 @@ publish = false
 [dependencies]
 
 [dev-dependencies]
+ryokai-conductor = { path = "../conductor" }
 ryokai-forge = { path = "../forge" }
 ryokai-meter = { path = "../meter" }
 ryokai-releaser = { path = "../releaser" }

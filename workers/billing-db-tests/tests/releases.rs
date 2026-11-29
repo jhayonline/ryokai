@@ -335,3 +335,55 @@ async fn a_first_deploy_that_never_serves_is_stopped() {
         1
     );
 }
+
+#[tokio::test]
+async fn a_failed_rollback_says_what_is_still_serving() {
+    for (phase, says) in [("ready", 1), ("unhealthy", 0)] {
+        let (world, mut store) = world().await;
+        released(&world, 1, "rollback", "1 hour").await;
+        world
+            .run(&format!(
+                "INSERT INTO replicas (workspace_id, environment_id, revision_id, pod_uid, namespace, pod_name, process_type, phase, started_at, last_seen_at)
+                 VALUES ('{WORKSPACE}', '{ENVIRONMENT}', '{}', 'pod-3', 'ns', 'pod', 'web', '{phase}', now(), now())",
+                revision(3)
+            ))
+            .await;
+
+        check(&mut store).await;
+        assert_eq!(
+            deployments(
+                &world,
+                "status = 'failed' AND failure_reason LIKE '%Revision 3 is still serving.%'"
+            )
+            .await,
+            says,
+            "{phase}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_release_does_not_lift_a_suspension() {
+    let (world, mut store) = world().await;
+    let suspended =
+        || world.number("SELECT count(*) AS n FROM environments WHERE status = 'suspended'");
+    ready(&world).await;
+    history(&world, 2, "push", "live", "3 hours").await;
+    world
+        .run("UPDATE environments SET status = 'suspended'")
+        .await;
+
+    promote_ready(&mut store, REGION, &Metrics::default())
+        .await
+        .unwrap();
+    assert_eq!(active(&world).await, 4);
+    assert_eq!(suspended().await, 1);
+
+    // Nor does taking it back. Already out of time, by more than this machine's clock
+    // and the database's can differ.
+    confirm_or_roll_back(&mut store, REGION, Span::minutes(-5), &Metrics::default())
+        .await
+        .unwrap();
+    assert_eq!(active(&world).await, 2);
+    assert_eq!(suspended().await, 1);
+}
