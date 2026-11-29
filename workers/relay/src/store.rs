@@ -118,6 +118,8 @@ impl Store {
                  WHERE r.environment_id = $1
                    AND r.stopped_at IS NULL
                    AND r.revision_id = e.active_revision_id
+                   -- A check's pod, which is about to go.
+                   AND r.checking_deployment_id IS NULL
                  ORDER BY r.started_at",
                 &[&environment_id],
             )

@@ -42,6 +42,10 @@ pub struct Environment {
     pub sleep_eligible: bool,
     pub idle_threshold_seconds: i32,
 
+    /// The release being checked: its deployment, and this environment as it would be
+    /// with that release's revision. Nothing is switched to it yet.
+    pub check: Option<(Uuid, Box<Environment>)>,
+
     /// Whether it must not sleep for now, although it may otherwise. See
     /// [`crate::store::Store::desired_environments`].
     pub keep_awake: bool,
@@ -192,6 +196,7 @@ mod tests {
             processes: Vec::new(),
             env_vars: None,
             variables_id: None,
+            check: None,
             keep_awake: false,
             datastores: String::new(),
             restart: String::new(),

@@ -76,10 +76,12 @@ impl Store {
                         (SELECT count(*) FROM replicas r
                           WHERE r.environment_id = e.id
                             AND r.revision_id = e.active_revision_id
+                            AND r.checking_deployment_id IS NULL
                             AND r.stopped_at IS NULL) AS live_replicas,
                         (SELECT count(*) FROM replicas r
                           WHERE r.environment_id = e.id
                             AND r.revision_id = e.active_revision_id
+                            AND r.checking_deployment_id IS NULL
                             AND r.stopped_at IS NULL
                             AND r.ready_at IS NOT NULL) AS ready_replicas,
                         (SELECT w.id FROM sleep_windows w
@@ -88,10 +90,12 @@ impl Store {
                         (SELECT max(r.started_at) FROM replicas r
                           WHERE r.environment_id = e.id
                             AND r.revision_id = e.active_revision_id
+                            AND r.checking_deployment_id IS NULL
                             AND r.stopped_at IS NULL) AS newest_started,
                         (SELECT max(r.ready_at) FROM replicas r
                           WHERE r.environment_id = e.id
                             AND r.revision_id = e.active_revision_id
+                            AND r.checking_deployment_id IS NULL
                             AND r.stopped_at IS NULL) AS newest_ready,
                         EXISTS (SELECT 1 FROM deployments d
                                  WHERE d.environment_id = e.id

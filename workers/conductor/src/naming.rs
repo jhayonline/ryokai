@@ -142,6 +142,12 @@ pub fn deployment(process_type: &str) -> String {
 /// The Service in front of the web process.
 pub const SERVICE: &str = "web";
 
+/// The Deployment of a release's check, and the process label of its pod.
+///
+/// Not `web`, which is what the Service sends traffic to, what the sleeper scales, and
+/// what the environment's own Deployment adopts pods by.
+pub const CHECK: &str = "web-check";
+
 /// The Secret that held an environment's variables when every revision shared one.
 ///
 /// Still used by pods released before each set had its own; see

@@ -178,6 +178,15 @@ impl Reconciler {
                 .with_context(|| format!("applying the {name} deployment"))?;
         }
 
+        // Best effort. A check that cannot be started is a release that does not pass,
+        // and says nothing about what is running: failing here would call that failed.
+        if let Err(error) = self.reconcile_check(env, &namespace).await {
+            tracing::warn!(
+                environment = %env.environment_id,
+                "could not reconcile a release's check: {error:#}"
+            );
+        }
+
         // A Service and an Ingress only make sense for something that serves HTTP.
         if let Some(web) = env.web() {
             let host = naming::hostname(
@@ -244,6 +253,37 @@ impl Reconciler {
         }
 
         self.observe(store, env, &namespace).await
+    }
+
+    /// Runs the release being checked, or removes the last check if there is none.
+    async fn reconcile_check(&self, env: &Environment, namespace: &str) -> Result<()> {
+        let deployments: Api<Deployment> = Api::namespaced(self.client.clone(), namespace);
+
+        let (Some((_, release)), Some(copy)) = (&env.check, objects::check(env)) else {
+            return match deployments
+                .delete(naming::CHECK, &DeleteParams::default())
+                .await
+            {
+                Ok(_) => Ok(()),
+                Err(kube::Error::Api(error)) if error.code == 404 => Ok(()),
+                Err(error) => Err(error).context("removing a release's check"),
+            };
+        };
+
+        let apply = PatchParams::apply(FIELD_MANAGER).force();
+        if let Some(variables) = objects::variables_secret(release, None)
+            && let Some(secret) = objects::secret(release, &variables)
+        {
+            Api::<Secret>::namespaced(self.client.clone(), namespace)
+                .patch(&variables, &apply, &Patch::Apply(&secret))
+                .await
+                .context("applying the variables of the release being checked")?;
+        }
+        deployments
+            .patch(naming::CHECK, &apply, &Patch::Apply(&copy))
+            .await
+            .context("applying a release's check")?;
+        Ok(())
     }
 
     /// Deletes the Secrets of variables nothing can need again, so that a replaced
@@ -449,6 +489,7 @@ impl Reconciler {
         // deployment live.
         let mut active_ready = false;
         let mut active_unhealthy = false;
+        let mut running = false;
 
         for pod in listed.items {
             let Some(uid) = pod.metadata.uid.clone() else {
@@ -460,6 +501,22 @@ impl Reconciler {
                 .get("ryokai.dev/process")
                 .cloned()
                 .unwrap_or_else(|| "web".to_owned());
+
+            // A check's pod is recorded, so that it is metered and the release step can
+            // see how it did, but says nothing about the environment itself.
+            let is_check = process_type == naming::CHECK;
+            let process_type = if is_check {
+                "web".to_owned()
+            } else {
+                process_type
+            };
+            let checking = labels
+                .get(objects::CHECKING_LABEL)
+                .and_then(|value| Uuid::parse_str(value).ok());
+            if is_check && checking.is_none() {
+                continue;
+            }
+            running |= !is_check;
 
             // The revision the pod actually belongs to, from its own label rather
             // than from the environment: during a rolling update both the outgoing
@@ -510,7 +567,7 @@ impl Reconciler {
             let phase = store::phase_of(&k8s_phase, ready, restarting, deleting);
             let detail = container_detail(&status);
 
-            if revision_id == env.revision_id {
+            if revision_id == env.revision_id && !is_check {
                 if phase == "ready" {
                     active_ready = true;
                 }
@@ -529,6 +586,7 @@ impl Reconciler {
                     workspace_id: env.workspace_id,
                     environment_id: env.environment_id,
                     revision_id,
+                    checking,
                     pod_uid: uid.clone(),
                     namespace: namespace.to_owned(),
                     pod_name: pod.name_any(),
@@ -560,7 +618,7 @@ impl Reconciler {
         // mid-deploy — it is asleep, which the warden owns and records. Writing
         // "deploying" here would overwrite that every few seconds, and a column with
         // two writers that disagree is a column nobody can trust.
-        if env.web_sleeps() && seen.is_empty() {
+        if env.web_sleeps() && !running {
             return Ok(());
         }
 

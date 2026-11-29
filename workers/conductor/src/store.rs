@@ -9,6 +9,7 @@
 use crate::desired::{Environment, Process};
 use crate::secrets;
 use anyhow::{Context, Result};
+use std::collections::HashMap;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
@@ -20,6 +21,8 @@ pub struct Store {
 /// One pod, as the cluster reported it.
 #[derive(Debug, Clone)]
 pub struct Observed {
+    /// The deployment this pod is a check of, if it is one.
+    pub checking: Option<Uuid>,
     pub workspace_id: Uuid,
     pub environment_id: Uuid,
     pub revision_id: Uuid,
@@ -91,10 +94,48 @@ impl Store {
         region: &str,
         secret_key: &[u8; 32],
     ) -> Result<Vec<Environment>> {
-        let rows = self
-            .client
-            .query(
-                "SELECT e.id,
+        let mut environments = self
+            .environments(region, secret_key, "e.active_revision_id")
+            .await?
+            .into_iter()
+            .map(|(_, environment)| environment)
+            .collect::<Vec<_>>();
+
+        // Read second. A release switched to in between is then not found here, and its
+        // check ends a pass early rather than a pass late.
+        let mut checks: HashMap<Uuid, (Uuid, Box<Environment>)> = self
+            .environments(
+                region,
+                secret_key,
+                "(SELECT c.revision_id FROM deployments c
+                   WHERE c.id = e.checking_deployment_id AND c.status = 'releasing')",
+            )
+            .await?
+            .into_iter()
+            .filter_map(|(deployment, environment)| {
+                Some((
+                    environment.environment_id,
+                    (deployment?, Box::new(environment)),
+                ))
+            })
+            .collect();
+        for environment in &mut environments {
+            environment.check = checks.remove(&environment.environment_id);
+        }
+
+        Ok(environments)
+    }
+
+    /// Every environment as it is, or would be, with the revision `revision` selects,
+    /// and the deployment it is checking.
+    async fn environments(
+        &self,
+        region: &str,
+        secret_key: &[u8; 32],
+        revision: &'static str,
+    ) -> Result<Vec<(Option<Uuid>, Environment)>> {
+        let statement = "SELECT e.id,
+                        e.checking_deployment_id,
                         e.name,
                         e.workspace_id,
                         p.slug  AS project_slug,
@@ -158,6 +199,7 @@ impl Store {
                              SELECT 1 FROM replicas p
                               WHERE p.environment_id = e.id AND p.revision_id = r.id
                                 AND p.process_type = 'web'
+                                AND p.checking_deployment_id IS NULL
                                 AND ((p.phase = 'ready' AND p.stopped_at IS NULL)
                                      OR p.ready_at >= coalesce(
                                           (SELECT max(d.started_at) FROM deployments d
@@ -169,6 +211,7 @@ impl Store {
                              SELECT 1 FROM replicas p
                               WHERE p.environment_id = e.id AND p.revision_id <> r.id
                                 AND p.process_type = 'web'
+                                AND p.checking_deployment_id IS NULL
                                 AND p.ready_at IS NOT NULL
                                 AND (p.stopped_at IS NULL
                                      OR p.stopped_at > now() - interval '10 minutes')
@@ -183,9 +226,12 @@ impl Store {
                  LEFT JOIN secret_bundles sb ON sb.id = r.secret_bundle_id
                  WHERE e.deleted_at IS NULL
                    AND w.deleted_at IS NULL
-                   AND e.region = $1",
-                &[&region],
-            )
+                   AND e.region = $1"
+            .replace("e.active_revision_id", revision);
+
+        let rows = self
+            .client
+            .query(statement.as_str(), &[&region])
             .await
             .context("loading desired environments")?;
 
@@ -207,32 +253,37 @@ impl Store {
                 ),
             };
 
-            environments.push(Environment {
-                workspace_id: row.get("workspace_id"),
-                workspace_slug: row.get("workspace_slug"),
-                project_slug: row.get("project_slug"),
-                environment_id: row.get("id"),
-                environment_name: row.get("name"),
-                revision_id: row.get("revision_id"),
-                revision_version: row.get("version"),
-                image_ref: row.get("image_ref"),
-                custom_hostnames: row.get("custom_hostnames"),
-                primary_hostname: row.get("primary_hostname"),
-                health_check_path: row.get("health_check_path"),
-                sleep_eligible: row.get("sleep_eligible"),
-                // Read here rather than filtered out of the query: a suspended
-                // environment still has to be reconciled, because its namespace,
-                // volumes and secrets must stay exactly where they are. Only its
-                // replica count changes.
-                suspended: row.get::<_, String>("status") == "suspended",
-                idle_threshold_seconds: row.get("idle_threshold_seconds"),
-                keep_awake: row.get("keep_awake"),
-                processes: self.processes_for(profile_id).await?,
-                env_vars,
-                variables_id: row.get("variables_id"),
-                datastores: row.get("datastores"),
-                restart: row.get("restart"),
-            });
+            let checking = row.get("checking_deployment_id");
+            environments.push((
+                checking,
+                Environment {
+                    workspace_id: row.get("workspace_id"),
+                    workspace_slug: row.get("workspace_slug"),
+                    project_slug: row.get("project_slug"),
+                    environment_id: row.get("id"),
+                    environment_name: row.get("name"),
+                    revision_id: row.get("revision_id"),
+                    revision_version: row.get("version"),
+                    image_ref: row.get("image_ref"),
+                    custom_hostnames: row.get("custom_hostnames"),
+                    primary_hostname: row.get("primary_hostname"),
+                    health_check_path: row.get("health_check_path"),
+                    sleep_eligible: row.get("sleep_eligible"),
+                    // Read here rather than filtered out of the query: a suspended
+                    // environment still has to be reconciled, because its namespace,
+                    // volumes and secrets must stay exactly where they are. Only its
+                    // replica count changes.
+                    suspended: row.get::<_, String>("status") == "suspended",
+                    idle_threshold_seconds: row.get("idle_threshold_seconds"),
+                    check: None,
+                    keep_awake: row.get("keep_awake"),
+                    processes: self.processes_for(profile_id).await?,
+                    env_vars,
+                    variables_id: row.get("variables_id"),
+                    datastores: row.get("datastores"),
+                    restart: row.get("restart"),
+                },
+            ));
         }
 
         Ok(environments)
@@ -277,14 +328,14 @@ impl Store {
                 "INSERT INTO replicas
                      (workspace_id, environment_id, revision_id, pod_uid, namespace,
                       pod_name, process_type, phase, node_name, last_seen_at, detail,
-                      ready_at, started_at)
+                      ready_at, started_at, checking_deployment_id)
                  -- Cast via text: given `$7::process_type` Postgres infers the
                  -- parameter as the enum itself, and the driver refuses to send a
                  -- Rust String as one. Going through text makes the inference `text`
                  -- and the cast explicit.
                  VALUES ($1, $2, $3, $4, $5, $6, $7::text::process_type, $8::text::replica_phase, $9, now(), $10,
                          CASE WHEN $8 = 'ready' THEN coalesce($12::timestamptz, now()) END,
-                         coalesce($11::timestamptz, now()))
+                         coalesce($11::timestamptz, now()), $13)
                  ON CONFLICT (pod_uid) DO UPDATE SET
                      phase        = excluded.phase,
                      node_name    = excluded.node_name,
@@ -318,6 +369,7 @@ impl Store {
                     &observed.detail,
                     &observed.created_at,
                     &observed.ready_at,
+                    &observed.checking,
                 ],
             )
             .await

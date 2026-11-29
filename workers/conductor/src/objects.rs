@@ -167,6 +167,10 @@ pub fn namespace(env: &Environment) -> Namespace {
 
 #[must_use]
 pub fn resource_quota(env: &Environment) -> ResourceQuota {
+    // A check runs beside everything else, and may be of a larger size.
+    let check = env.check.iter().filter_map(|(_, release)| release.web());
+    let check_pods = i32::from(env.check.is_some());
+
     let total = env.processes.iter().fold(
         sizes::Size {
             memory_mi: 0,
@@ -182,7 +186,19 @@ pub fn resource_quota(env: &Environment) -> ResourceQuota {
         },
     );
 
-    let pods: i32 = env.processes.iter().map(|p| p.replica_ceiling.max(1)).sum();
+    let total = check
+        .map(|web| sizes::resolve(&web.size))
+        .fold(total, |acc, size| sizes::Size {
+            memory_mi: acc.memory_mi + size.memory_mi,
+            cpu_milli: acc.cpu_milli + size.cpu_milli,
+        });
+
+    let pods: i32 = env
+        .processes
+        .iter()
+        .map(|p| p.replica_ceiling.max(1))
+        .sum::<i32>()
+        + check_pods;
 
     ResourceQuota {
         metadata: meta(env, "environment"),
@@ -506,6 +522,58 @@ fn rolled_out(deployment: &Deployment) -> bool {
         && status.replicas.unwrap_or(0) == wanted
         && status.updated_replicas.unwrap_or(0) == wanted
         && status.available_replicas.unwrap_or(0) == wanted
+}
+
+/// On a check's pod: the deployment it checks.
+pub const CHECKING_LABEL: &str = "ryokai.dev/checking-deployment";
+
+/// A copy of the web process as a release would run it, to see whether it starts.
+///
+/// The same image, command, variables, size and probes, and the same network policies,
+/// so that it can fail in the same ways. But its process label is its own: the Service
+/// does not select it, so it gets no traffic, and the environment's own Deployment and
+/// the sleeper leave it alone.
+///
+/// Only the web process. A worker has no probe to pass, and a second one would start
+/// taking jobs.
+///
+/// One pod at a time, and a new one for each deployment, so that one check is never
+/// decided by a pod left from another. None while suspended.
+#[must_use]
+pub fn check(env: &Environment) -> Option<Deployment> {
+    let (deployment_id, release) = env.check.as_ref()?;
+    let web = release.web()?;
+
+    let mut copy = deployment(release, web, variables_secret(release, None).as_deref());
+    copy.metadata.name = Some(naming::CHECK.to_owned());
+
+    let spec = copy.spec.as_mut()?;
+    spec.replicas = Some(i32::from(!env.suspended));
+    spec.strategy = Some(DeploymentStrategy {
+        type_: Some("Recreate".to_owned()),
+        rolling_update: None,
+    });
+
+    let process = ("ryokai.dev/process".to_owned(), naming::CHECK.to_owned());
+    spec.selector
+        .match_labels
+        .get_or_insert_default()
+        .extend([process.clone()]);
+    spec.template
+        .metadata
+        .get_or_insert_default()
+        .labels
+        .get_or_insert_default()
+        .extend([
+            process,
+            (
+                "app.kubernetes.io/name".to_owned(),
+                naming::CHECK.to_owned(),
+            ),
+            (CHECKING_LABEL.to_owned(), deployment_id.to_string()),
+        ]);
+
+    Some(copy)
 }
 
 /// Which of a namespace's Secrets are sets of variables that nothing needs any more.
@@ -1123,6 +1191,7 @@ mod tests {
                 ("SECRET_KEY".to_owned(), "…".to_owned()),
             ])),
             variables_id: Some(VARIABLES),
+            check: None,
             keep_awake: false,
             datastores: String::new(),
             restart: String::new(),
@@ -1631,6 +1700,114 @@ mod tests {
             .and_then(|spec| spec.template.spec.as_ref())
             .map(|pod| secrets_read(pod).map(str::to_owned).collect())
             .unwrap_or_default()
+    }
+
+    /// `env()`, checking `release` for deployment 9.
+    fn checking(release: Environment) -> Environment {
+        let mut checking = env();
+        checking.check = Some((Uuid::from_u128(9), Box::new(release)));
+        checking
+    }
+
+    #[test]
+    fn a_check_runs_what_the_release_would() {
+        let release = with_variables(2, 2);
+        let copy = check(&checking(release.clone())).expect("a check");
+        let real = released(&release, &web());
+        let pod = |deployment: &Deployment| {
+            deployment
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.template.spec.clone())
+                .expect("a pod")
+        };
+
+        assert_eq!(pod(&copy), pod(&real));
+        assert_eq!(
+            reads(&copy).last(),
+            Some(&naming::variables_secret(Uuid::from_u128(2)))
+        );
+    }
+
+    #[test]
+    fn a_check_gets_no_traffic_and_is_nobody_elses_pod() {
+        let checked = checking(with_variables(2, 2));
+        let copy = check(&checked).expect("a check").spec.expect("spec");
+        let labels = copy
+            .template
+            .metadata
+            .and_then(|metadata| metadata.labels)
+            .expect("labels");
+        let selects = |selector: &BTreeMap<String, String>| {
+            selector
+                .iter()
+                .all(|(key, value)| labels.get(key) == Some(value))
+        };
+
+        // Its own Deployment does select it, or it would never be adopted.
+        assert!(selects(&copy.selector.match_labels.expect("a selector")));
+
+        let service = service(&checked, &web())
+            .spec
+            .and_then(|spec| spec.selector);
+        assert!(!selects(&service.expect("a selector")));
+        for process in &checked.processes {
+            assert!(!selects(&process_selector(&checked, process)));
+        }
+        assert_eq!(
+            labels.get(CHECKING_LABEL),
+            Some(&Uuid::from_u128(9).to_string())
+        );
+    }
+
+    #[test]
+    fn each_deployment_is_checked_by_a_pod_of_its_own() {
+        let first = checking(with_variables(2, 2));
+        let mut second = first.clone();
+        second.check.as_mut().unwrap().0 = Uuid::from_u128(10);
+
+        let spec = |env: &Environment| check(env).and_then(|copy| copy.spec).expect("spec");
+        assert_ne!(spec(&first).template, spec(&second).template);
+        // The old one goes first, and the selector, which cannot change, does not.
+        assert_eq!(
+            spec(&first).strategy.and_then(|strategy| strategy.type_),
+            Some("Recreate".to_owned())
+        );
+        assert_eq!(spec(&first).selector, spec(&second).selector);
+    }
+
+    #[test]
+    fn a_check_changes_nothing_about_what_is_running() {
+        let checked = checking(with_variables(2, 2));
+        assert_eq!(released(&checked, &web()), released(&env(), &web()));
+        assert_eq!(check(&env()), None);
+    }
+
+    #[test]
+    fn nothing_is_checked_while_suspended() {
+        let mut suspended = checking(with_variables(2, 2));
+        suspended.suspended = true;
+        let copy = check(&suspended).and_then(|copy| copy.spec);
+        assert_eq!(copy.and_then(|spec| spec.replicas), Some(0));
+    }
+
+    #[test]
+    fn the_quota_has_room_for_a_check_of_a_larger_size() {
+        let mut release = with_variables(2, 2);
+        for process in &mut release.processes {
+            process.size = "large".to_owned();
+        }
+        let memory = |env: &Environment| {
+            resource_quota(env)
+                .spec
+                .and_then(|spec| spec.hard)
+                .and_then(|hard| hard.get("limits.memory").cloned())
+                .and_then(|quantity| quantity.0.strip_suffix("Mi")?.parse::<u32>().ok())
+                .expect("a memory quota")
+        };
+
+        let large = sizes::resolve("large").memory_mi;
+        assert!(memory(&checking(release)) >= memory(&env()) + large);
     }
 
     #[test]
