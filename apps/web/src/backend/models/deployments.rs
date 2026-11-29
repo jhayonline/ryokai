@@ -28,6 +28,7 @@ pub struct Model {
     pub build_started_at: Option<DateTimeWithTimeZone>,
     pub build_finished_at: Option<DateTimeWithTimeZone>,
     pub takeovers: i32,
+    pub switched_at: Option<DateTimeWithTimeZone>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
 }

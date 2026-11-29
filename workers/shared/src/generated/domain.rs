@@ -1148,6 +1148,8 @@ pub struct Environment {
     pub active_revision_id: Option<Uuid>,
     /// When a customer last retried a rollback that had not started.
     pub restart_requested_at: Option<DateTime<Utc>>,
+    /// The deployment being checked before the environment is switched to it.
+    pub checking_deployment_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     /// Set when soft-deleted; excluded from every default query.
@@ -1431,6 +1433,8 @@ pub struct Replica {
     /// When this pod first passed its readiness probe. The far end of a wake measurement; set once and never moved, so a later restart does not rewrite how long the wake took.
     pub ready_at: Option<DateTime<Utc>>,
     pub stopped_at: Option<DateTime<Utc>>,
+    /// Set on a copy started to check a deployment, which gets no traffic.
+    pub checking_deployment_id: Option<Uuid>,
 }
 
 impl Replica {
@@ -1531,6 +1535,8 @@ pub struct Deployment {
     pub build_finished_at: Option<DateTime<Utc>>,
     /// How many times a builder has picked this up after another stopped partway.
     pub takeovers: i32,
+    /// When the environment was switched to it. Null until it has passed its check.
+    pub switched_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

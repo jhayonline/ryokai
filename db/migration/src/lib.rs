@@ -47,6 +47,7 @@ mod m0044_settle_each_tick;
 mod m0045_build_takeovers;
 mod m0046_restart_requested;
 mod m0047_releaser_returns;
+mod m0048_release_checks;
 mod migration_support;
 pub mod postgres;
 
@@ -105,6 +106,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0045_build_takeovers::Migration),
             Box::new(m0046_restart_requested::Migration),
             Box::new(m0047_releaser_returns::Migration),
+            Box::new(m0048_release_checks::Migration),
         ]
     }
 }

@@ -469,6 +469,7 @@ A running copy of a project, and the unit that has a URL, secrets, a database an
 | `sleep_blocker` | `sleep_blocker` | no | Whether this environment may sleep, and why not when it may not. The warden decides and writes it; everything else reads it, so the rule lives in one place rather than in two that drift apart. |
 | `active_revision_id` | `uuid` | yes | The revision currently meant to be serving. Null before the first deploy. Set by a deploy or a rollback; the controller makes the cluster match it. |
 | `restart_requested_at` | `timestamptz` | yes | When a customer last retried a rollback that had not started. On the pods, so a retry replaces them although the revision is unchanged. Never cleared, which would restart them again. |
+| `checking_deployment_id` | `uuid` | yes | The deployment being started in a copy that gets no traffic. The environment is switched to it only if it works. |
 | `source_pull_request` | `integer` | yes | The pull request a preview environment belongs to. Null for every other kind of environment. Teardown finds the environment by it from nothing but a webhook. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
@@ -649,6 +650,7 @@ A pod that exists, as the controller observed it. Observed state, not desired: t
 | `last_seen_at` | `timestamptz` | no | Last reconcile that saw this pod. Stale rows are how a missed deletion is noticed. |
 | `ready_at` | `timestamptz` | yes | When this pod first passed its readiness probe. The far end of a wake measurement; set once and never moved, so a later restart does not rewrite how long the wake took. |
 | `stopped_at` | `timestamptz` | yes | — |
+| `checking_deployment_id` | `uuid` | yes | Set on a copy started to check a deployment. It gets no traffic, so it is never what is serving. |
 
 ### `sleep_windows`
 
@@ -710,6 +712,7 @@ One attempt to make an environment run new code, and the thing a developer watch
 | `build_started_at` | `timestamptz` | yes | When the build Job was created. |
 | `build_finished_at` | `timestamptz` | yes | When the build Job stopped, successfully or not. Build minutes are metered on this window rather than on started_at to finished_at, so a customer is not charged build rates for the release step waiting. Never past the Job's deadline. |
 | `takeovers` | `integer` | no | How many times a builder has picked this up after another stopped partway. Limited, so a build that stops every builder cannot hold up the queue. |
+| `switched_at` | `timestamptz` | yes | When the environment was switched to its revision. Null while it is checked, and for good if it did not pass. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
 

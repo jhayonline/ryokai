@@ -124,6 +124,7 @@ fn migration_registry_is_exactly_0001_through_0043() {
         "m0045_build_takeovers",
         "m0046_restart_requested",
         "m0047_releaser_returns",
+        "m0048_release_checks",
     ];
 
     assert_eq!(actual, expected);
