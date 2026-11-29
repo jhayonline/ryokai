@@ -683,6 +683,13 @@ spec:
               value: "ryokai-data"
             - name: RYOKAI_SHARED_CLUSTER
               value: "tenant-shared"
+            # Copies of customers' databases for checking releases. They share a disk with
+            # the databases themselves, so both limits together must fit in what is
+            # free. A release with more to copy than this cannot go live.
+            - name: RYOKAI_CHECK_COPY_MEGABYTES
+              value: "512"
+            - name: RYOKAI_CHECK_COPIES_AT_ONCE
+              value: "2"
             - name: RYOKAI_RECOVERY_STORAGE
               value: "s3://ryokai-backups"
           envFrom:
