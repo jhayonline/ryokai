@@ -44,6 +44,16 @@ const STEP_START_TIMEOUT: Duration = Duration::from_secs(1800);
 /// the useful part is the beginning.
 const MAX_LINE_LENGTH: usize = 2000;
 
+/// How a claimed deployment ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Built,
+    Failed,
+    /// Replaced by a newer deploy or a rollback while it was being built. Neither a
+    /// success nor a failure, and already recorded by whoever cancelled it.
+    Cancelled,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     rustls::crypto::ring::default_provider()
@@ -132,10 +142,10 @@ async fn main() -> Result<()> {
                 }
 
                 match take_one(&store, &kube, &registry, github.as_ref(), &config).await {
-                    Ok(Some(true)) => gauges.builds_succeeded.increment(),
-                    Ok(Some(false)) => gauges.builds_failed.increment(),
+                    Ok(Some(Outcome::Built)) => gauges.builds_succeeded.increment(),
+                    Ok(Some(Outcome::Failed)) => gauges.builds_failed.increment(),
                     // Nothing was claimed, which is the usual case.
-                    Ok(None) => {}
+                    Ok(Some(Outcome::Cancelled) | None) => {}
                     Err(error) => tracing::error!("build attempt failed: {error:#}"),
                 }
 
@@ -225,14 +235,14 @@ async fn close_ended_builds(store: &Store, kube: &kube::Client, region: &str) ->
     Ok(())
 }
 
-/// Returns whether a deployment was claimed, and whether it succeeded.
+/// Builds the next deployment, if there is one, and returns how it ended.
 async fn take_one(
     store: &Store,
     kube: &kube::Client,
     registry: &registry::Registry,
     github: Option<&github::App>,
     config: &Config,
-) -> Result<Option<bool>> {
+) -> Result<Option<Outcome>> {
     let Some(work) = store.claim(&config.region).await? else {
         return Ok(None);
     };
@@ -244,16 +254,34 @@ async fn take_one(
     // Every failure path below reports a reason written for the developer. The
     // underlying error goes to the platform's own logs, because it frequently names
     // internals that would mean nothing to them.
-    if let Err(error) = build(store, kube, registry, github, config, &work, &mut log).await {
-        tracing::error!(deployment = %work.deployment_id, "build failed: {error:#}");
-        log.platform(store, &format!("Build failed: {error}")).await;
-        store
-            .fail(work.deployment_id, &first_line(&error.to_string()))
-            .await?;
-        return Ok(Some(false));
+    let outcome = match build(store, kube, registry, github, config, &work, &mut log).await {
+        Ok(outcome) => outcome,
+        // Cancelling can itself cause an error, and is not a failed build. If that
+        // cannot be checked, the error is reported as any other is.
+        Err(error) if matches!(store.is_unfinished(work.deployment_id).await, Ok(false)) => {
+            tracing::warn!(deployment = %work.deployment_id, "cancelled build stopped with: {error:#}");
+            Outcome::Cancelled
+        }
+        Err(error) => {
+            tracing::error!(deployment = %work.deployment_id, "build failed: {error:#}");
+            log.platform(store, &format!("Build failed: {error}")).await;
+            if store
+                .fail(work.deployment_id, &first_line(&error.to_string()))
+                .await?
+            {
+                Outcome::Failed
+            } else {
+                Outcome::Cancelled
+            }
+        }
+    };
+
+    if outcome == Outcome::Cancelled {
+        tracing::info!(deployment = %work.deployment_id, "cancelled");
+        log.platform(store, "This deployment was cancelled.").await;
     }
 
-    Ok(Some(true))
+    Ok(Some(outcome))
 }
 
 async fn build(
@@ -264,7 +292,7 @@ async fn build(
     config: &Config,
     work: &Work,
     log: &mut LogWriter,
-) -> Result<()> {
+) -> Result<Outcome> {
     if work.provider != "github" {
         anyhow::bail!("{} repositories are not supported yet", work.provider);
     }
@@ -394,7 +422,7 @@ async fn build(
         .await?;
 
     let job_name = job::job_name(work.deployment_id);
-    store
+    let unfinished = store
         .record_detection(
             work.deployment_id,
             framework_name(detection.framework),
@@ -404,6 +432,9 @@ async fn build(
             &job_name,
         )
         .await?;
+    if !unfinished {
+        return Ok(Outcome::Cancelled);
+    }
 
     let jobs: Api<Job> = Api::namespaced(kube.clone(), job::NAMESPACE);
 
@@ -435,7 +466,9 @@ async fn build(
         anyhow::bail!("the build did not complete successfully");
     }
 
-    store.set_status(work.deployment_id, "publishing").await?;
+    if !store.set_status(work.deployment_id, "publishing").await? {
+        return Ok(Outcome::Cancelled);
+    }
 
     let digest = registry
         .digest(&image_repository, &tag)
@@ -443,14 +476,17 @@ async fn build(
         .context("the image was built but the registry did not report a digest")?;
 
     let pinned = format!("{}/{image_repository}@{digest}", config.registry_push_host);
-    let artifact_id = store
+    let Some(artifact_id) = store
         .record_artifact(work, &pinned, &digest, &commit)
-        .await?;
+        .await?
+    else {
+        return Ok(Outcome::Cancelled);
+    };
 
     log.platform(store, &format!("Published {digest}")).await;
     tracing::info!(deployment = %work.deployment_id, artifact = %artifact_id, "built");
 
-    Ok(())
+    Ok(Outcome::Built)
 }
 
 /// Follows the build's containers in order, copying their output into Postgres.

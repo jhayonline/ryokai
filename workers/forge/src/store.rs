@@ -477,17 +477,42 @@ impl Store {
         Ok(u64::try_from(waiting).unwrap_or(0))
     }
 
-    pub async fn set_status(&self, deployment_id: Uuid, status: &str) -> Result<()> {
-        self.client
+    /// Whether a claimed deployment is still the builder's to work on: not cancelled,
+    /// and not failed by a builder that took it over.
+    pub async fn is_unfinished(&self, deployment_id: Uuid) -> Result<bool> {
+        let row = self
+            .client
+            .query_one(
+                "SELECT EXISTS (
+                     SELECT 1 FROM deployments
+                     WHERE id = $1 AND status IN ('detecting', 'building', 'publishing')
+                 ) AS unfinished",
+                &[&deployment_id],
+            )
+            .await
+            .context("checking whether the deployment was cancelled")?;
+
+        Ok(row.get("unfinished"))
+    }
+
+    /// Moves an unfinished deployment on. Returns whether it was still unfinished.
+    ///
+    /// This and every other status the builder writes is conditional, in the statement
+    /// that writes it: the web tier cancels a deployment by changing its status, for a
+    /// newer deploy or a rollback, and a check made beforehand would leave a gap in
+    /// which the cancellation could be overwritten and the old build released.
+    pub async fn set_status(&self, deployment_id: Uuid, status: &str) -> Result<bool> {
+        let updated = self
+            .client
             .execute(
                 "UPDATE deployments
                  SET status = $2::text::deployment_status, updated_at = now()
-                 WHERE id = $1",
+                 WHERE id = $1 AND status IN ('detecting', 'building', 'publishing')",
                 &[&deployment_id, &status],
             )
             .await
             .context("updating deployment status")?;
-        Ok(())
+        Ok(updated > 0)
     }
 
     /// Stamps the build Job's own window.
@@ -570,23 +595,28 @@ impl Store {
     ///
     /// The schema requires a failure to carry one, so an unexplained failure is a
     /// write error here rather than a support conversation later.
-    pub async fn fail(&self, deployment_id: Uuid, reason: &str) -> Result<()> {
-        self.client
+    ///
+    /// Returns whether it was still unfinished; a cancelled one stays cancelled.
+    pub async fn fail(&self, deployment_id: Uuid, reason: &str) -> Result<bool> {
+        let updated = self
+            .client
             .execute(
                 "UPDATE deployments
                  SET status = 'failed',
                      failure_reason = $2,
                      finished_at = coalesce(finished_at, now()),
                      updated_at = now()
-                 WHERE id = $1",
+                 WHERE id = $1 AND status IN ('detecting', 'building', 'publishing')",
                 &[&deployment_id, &reason],
             )
             .await
             .context("recording a build failure")?;
-        Ok(())
+        Ok(updated > 0)
     }
 
-    /// Records what the repository turned out to be.
+    /// Records what the repository turned out to be, and starts `building`.
+    ///
+    /// Returns whether the deployment was still unfinished.
     pub async fn record_detection(
         &self,
         deployment_id: Uuid,
@@ -595,8 +625,9 @@ impl Store {
         commit: &str,
         subject: &str,
         job_name: &str,
-    ) -> Result<()> {
-        self.client
+    ) -> Result<bool> {
+        let updated = self
+            .client
             .execute(
                 "UPDATE deployments
                  SET framework = $2::text::framework,
@@ -606,7 +637,7 @@ impl Store {
                      job_name  = $6,
                      status    = 'building',
                      updated_at = now()
-                 WHERE id = $1",
+                 WHERE id = $1 AND status IN ('detecting', 'building', 'publishing')",
                 &[
                     &deployment_id,
                     &framework,
@@ -618,7 +649,7 @@ impl Store {
             )
             .await
             .context("recording detection")?;
-        Ok(())
+        Ok(updated > 0)
     }
 
     pub async fn append_log(
@@ -703,13 +734,17 @@ impl Store {
     /// The builder stops here deliberately. It cannot create the revision that would
     /// make this image live, so the deployment is left in `releasing` for the step
     /// that can.
+    ///
+    /// Returns nothing if the deployment is no longer unfinished. The image exists
+    /// either way, so its record is kept, but nothing will release it. This is the last
+    /// moment a cancellation counts: one that is `releasing` is left to finish.
     pub async fn record_artifact(
         &self,
         work: &Work,
         image_ref: &str,
         digest: &str,
         commit: &str,
-    ) -> Result<Uuid> {
+    ) -> Result<Option<Uuid>> {
         let row = self
             .client
             .query_one(
@@ -730,17 +765,18 @@ impl Store {
 
         let artifact_id: Uuid = row.get("id");
 
-        self.client
+        let updated = self
+            .client
             .execute(
                 "UPDATE deployments
                  SET artifact_id = $2, status = 'releasing', updated_at = now()
-                 WHERE id = $1",
+                 WHERE id = $1 AND status IN ('detecting', 'building', 'publishing')",
                 &[&work.deployment_id, &artifact_id],
             )
             .await
             .context("attaching the artifact to the deployment")?;
 
-        Ok(artifact_id)
+        Ok((updated > 0).then_some(artifact_id))
     }
 }
 
