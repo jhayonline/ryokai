@@ -741,6 +741,10 @@ One attempt to make an environment run new code, and the thing a developer watch
 | `build_finished_at` | `timestamptz` | yes | When the build Job stopped, successfully or not. Build minutes are metered on this window rather than on started_at to finished_at, so a customer is not charged build rates for the release step waiting. Never past the Job's deadline. |
 | `takeovers` | `integer` | no | How many times a builder has picked this up after another stopped partway. Limited, so a build that stops every builder cannot hold up the queue. |
 | `switched_at` | `timestamptz` | yes | When the environment was switched to its revision. Null while it is checked, and for good if it did not pass. |
+| `previous_revision_id` | `uuid` | yes | The revision that was live when this passed its check, and is tried on the data this changed. Null if that was not needed. |
+| `previous_tested_at` | `timestamptz` | yes | When trying `previous_revision_id` began. Its time is counted from here. |
+| `breaks_previous` | `boolean` | no | Failed because `previous_revision_id` did not work on the data this changed, so a rollback might not either. It may be released anyway. |
+| `released_anyway_by_user_id` | `uuid` | yes | Who chose to release this although it had broken the previous revision. That is then not tried. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
 

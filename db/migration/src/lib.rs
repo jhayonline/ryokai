@@ -50,6 +50,7 @@ mod m0047_releaser_returns;
 mod m0048_release_checks;
 mod m0049_release_check_page;
 mod m0050_isolated_release_checks;
+mod m0051_test_previous_version;
 mod migration_support;
 pub mod postgres;
 
@@ -111,6 +112,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0048_release_checks::Migration),
             Box::new(m0049_release_check_page::Migration),
             Box::new(m0050_isolated_release_checks::Migration),
+            Box::new(m0051_test_previous_version::Migration),
         ]
     }
 }

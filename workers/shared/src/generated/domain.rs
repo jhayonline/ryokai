@@ -1565,6 +1565,14 @@ pub struct Deployment {
     pub takeovers: i32,
     /// When the environment was switched to it. Null until it has passed its check.
     pub switched_at: Option<DateTime<Utc>>,
+    /// The revision that was live when this passed its check, and is tried on the data this changed. Null if that was not needed.
+    pub previous_revision_id: Option<Uuid>,
+    /// When trying `previous_revision_id` began. Its time is counted from here.
+    pub previous_tested_at: Option<DateTime<Utc>>,
+    /// Failed because `previous_revision_id` did not work on the data this changed, so a rollback might not either. It may be released anyway.
+    pub breaks_previous: bool,
+    /// Who chose to release this although it had broken the previous revision. That is then not tried.
+    pub released_anyway_by_user_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

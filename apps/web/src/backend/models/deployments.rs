@@ -29,6 +29,10 @@ pub struct Model {
     pub build_finished_at: Option<DateTimeWithTimeZone>,
     pub takeovers: i32,
     pub switched_at: Option<DateTimeWithTimeZone>,
+    pub previous_revision_id: Option<Uuid>,
+    pub previous_tested_at: Option<DateTimeWithTimeZone>,
+    pub breaks_previous: bool,
+    pub released_anyway_by_user_id: Option<Uuid>,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
 }
