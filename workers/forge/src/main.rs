@@ -92,67 +92,76 @@ async fn main() -> Result<()> {
     let mut ticker = tokio::time::interval(Duration::from_secs(config.poll_seconds));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    loop {
-        tokio::select! {
-            _ = ticker.tick() => {
-                if !store.is_usable() {
-                    tracing::warn!("database connection lost, reconnecting");
-                    match Store::connect(&config.database_url).await {
-                        Ok(reconnected) => store = reconnected,
-                        Err(error) => {
-                            tracing::error!("could not reconnect: {error:#}");
-                            continue;
-                        }
+    let work = async {
+        loop {
+            ticker.tick().await;
+            if !store.is_usable() {
+                tracing::warn!("database connection lost, reconnecting");
+                match Store::connect(&config.database_url).await {
+                    Ok(reconnected) => store = reconnected,
+                    Err(error) => {
+                        tracing::error!("could not reconnect: {error:#}");
+                        continue;
                     }
                 }
-
-                // Before anything is claimed, since an abandoned build holds up its
-                // environment's queue.
-                match recover_abandoned(&store, &kube, &config.region).await {
-                    Ok(recovered) => {
-                        gauges.builds_failed.add(recovered.failed);
-                        if let Some(build) = recovered.resumed {
-                            count(&gauges, resume(&store, &kube, &registry, &config, build).await);
-                        }
-                    }
-                    Err(error) => tracing::error!("could not recover abandoned builds: {error:#}"),
-                }
-
-                // Before claiming, so a build interrupted by a crash or a lost
-                // database connection is closed before this process starts another.
-                if let Err(error) = close_ended_builds(&store, &kube, &config.region).await {
-                    tracing::error!("could not close ended builds: {error:#}");
-                }
-
-                // One deployment per tick. A builder that drained the queue in a loop
-                // would hold every slot in the quota and starve the other builders.
-                // Pushes become deployments before any are claimed, so a commit that
-                // arrived during the last build is picked up on this tick rather than
-                // the next one.
-                match store.process_git_events().await {
-                    Ok(queued) => {
-                        if queued > 0 {
-                            tracing::info!(queued, "queued from pushes");
-                            gauges.queued_from_pushes.add(queued as u64);
-                        }
-                    }
-                    Err(error) => tracing::error!("could not process git events: {error:#}"),
-                }
-
-                if let Ok(waiting) = store.queue_depth(&config.region).await {
-                    gauges.queue_depth.set(waiting);
-                }
-
-                count(
-                    &gauges,
-                    take_one(&store, &kube, &registry, github.as_ref(), &config).await,
-                );
-
-                gauges.last_pass.touch();
             }
-            _ = interrupt.recv() => break,
-            _ = terminate.recv() => break,
+
+            // Before anything is claimed, since an abandoned build holds up its
+            // environment's queue.
+            match recover_abandoned(&store, &kube, &config.region).await {
+                Ok(recovered) => {
+                    gauges.builds_failed.add(recovered.failed);
+                    if let Some(build) = recovered.resumed {
+                        count(
+                            &gauges,
+                            resume(&store, &kube, &registry, &config, build).await,
+                        );
+                    }
+                }
+                Err(error) => tracing::error!("could not recover abandoned builds: {error:#}"),
+            }
+
+            // Before claiming, so a build interrupted by a crash or a lost
+            // database connection is closed before this process starts another.
+            if let Err(error) = close_ended_builds(&store, &kube, &config.region).await {
+                tracing::error!("could not close ended builds: {error:#}");
+            }
+
+            // One deployment per tick. A builder that drained the queue in a loop
+            // would hold every slot in the quota and starve the other builders.
+            // Pushes become deployments before any are claimed, so a commit that
+            // arrived during the last build is picked up on this tick rather than
+            // the next one.
+            match store.process_git_events().await {
+                Ok(queued) => {
+                    if queued > 0 {
+                        tracing::info!(queued, "queued from pushes");
+                        gauges.queued_from_pushes.add(queued as u64);
+                    }
+                }
+                Err(error) => tracing::error!("could not process git events: {error:#}"),
+            }
+
+            if let Ok(waiting) = store.queue_depth(&config.region).await {
+                gauges.queue_depth.set(waiting);
+            }
+
+            count(
+                &gauges,
+                take_one(&store, &kube, &registry, github.as_ref(), &config).await,
+            );
+
+            gauges.last_pass.touch();
         }
+    };
+
+    // At once, even in the middle of a build. The build carries on in its own Job, and
+    // the next builder takes it over; waiting for it here would only delay that until
+    // the cluster gave up and killed this process.
+    tokio::select! {
+        () = work => {}
+        _ = interrupt.recv() => {}
+        _ = terminate.recv() => {}
     }
 
     tracing::info!("stopping");
