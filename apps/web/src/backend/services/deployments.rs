@@ -337,11 +337,15 @@ pub struct Queued {
     pub superseded: u64,
 }
 
-/// Statuses a new deploy or a rollback cancels. A deployment already `releasing` is
-/// left to finish: it is moments from serving, and cancelling it mid-release would
-/// leave the environment between two revisions.
-const IN_FLIGHT: &str =
-    "ARRAY['queued', 'detecting', 'building', 'publishing']::deployment_status[]";
+/// What a new deploy cancels. A deployment already `releasing` is left to finish: it
+/// is moments from serving, and the new one will replace it.
+const IN_FLIGHT: &str = "status IN ('queued', 'detecting', 'building', 'publishing')";
+
+/// What a rollback cancels: also a deployment built but not yet released, which would
+/// otherwise be released over the rollback. One that has its revision has already
+/// moved the environment, and the rollback moves it back.
+const UNRELEASED: &str = "(status IN ('queued', 'detecting', 'building', 'publishing')
+      OR (status = 'releasing' AND revision_id IS NULL))";
 
 /// Opens a workspace-scoped transaction for someone allowed to deploy, with the
 /// environment's row locked so two deploys of it serialize.
@@ -371,7 +375,9 @@ async fn deployer(
     Ok(environment.map(|row| (tx, row)).ok_or(Refused::NotFound))
 }
 
-async fn cancel_in_flight(tx: &ScopedTx, environment_id: Uuid) -> loco_rs::Result<u64> {
+/// Cancels the environment's deployments that match `which`. Call with its row locked
+/// (see [`deployer`]): the release step takes the same lock before it releases one.
+async fn cancel(tx: &ScopedTx, environment_id: Uuid, which: &'static str) -> loco_rs::Result<u64> {
     Ok(tx
         .conn()
         .execute_raw(Statement::from_sql_and_values(
@@ -381,7 +387,7 @@ async fn cancel_in_flight(tx: &ScopedTx, environment_id: Uuid) -> loco_rs::Resul
                  SET status = 'cancelled', failure_reason = NULL,
                      started_at = coalesce(started_at, now()),
                      finished_at = coalesce(finished_at, now())
-                 WHERE environment_id = $1 AND status = ANY ({IN_FLIGHT})"
+                 WHERE environment_id = $1 AND {which}"
             ),
             [environment_id.into()],
         ))
@@ -412,7 +418,7 @@ pub async fn deploy(
     };
     let branch: String = environment.try_get("", "branch")?;
     let root: String = environment.try_get("", "root_directory")?;
-    let superseded = cancel_in_flight(&tx, environment_id).await?;
+    let superseded = cancel(&tx, environment_id, IN_FLIGHT).await?;
     let deployment_id: Uuid = tx
         .conn()
         .query_one_raw(Statement::from_sql_and_values(
@@ -500,7 +506,7 @@ pub async fn roll_back(
     }
     let branch: String = environment.try_get("", "branch")?;
     let version: i32 = revision.try_get("", "version")?;
-    let superseded = cancel_in_flight(&tx, environment_id).await?;
+    let superseded = cancel(&tx, environment_id, UNRELEASED).await?;
     let deployment_id: Uuid = tx
         .conn()
         .query_one_raw(Statement::from_sql_and_values(
