@@ -43,6 +43,18 @@ impl Store {
             }
         });
 
+        // A machine that dies does not close its connection, and Postgres would hold
+        // this session's locks until TCP gave up on it: two hours, by default. This
+        // makes it about a minute.
+        client
+            .batch_execute(
+                "SET tcp_keepalives_idle = 30;
+                 SET tcp_keepalives_interval = 10;
+                 SET tcp_keepalives_count = 3;",
+            )
+            .await
+            .context("setting the connection's keepalives")?;
+
         Ok(Self { client })
     }
 
