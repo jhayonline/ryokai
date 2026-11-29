@@ -96,7 +96,10 @@ pub fn quota_for(total: Size, pod_count: i32) -> BTreeMap<String, Quantity> {
         Quantity("4".to_owned()),
     );
     hard.insert("services".to_owned(), Quantity("4".to_owned()));
-    hard.insert("secrets".to_owned(), Quantity("8".to_owned()));
+    // One for each set of variables still in use, one for each custom domain's
+    // certificate, and the datastores'. Sets wait for a rollout to finish before they
+    // are removed, so a few can build up. Too few here stops the next release.
+    hard.insert("secrets".to_owned(), Quantity("50".to_owned()));
 
     hard
 }
