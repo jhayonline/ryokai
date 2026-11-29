@@ -1204,6 +1204,8 @@ pub struct VariablesView {
     pub updated: Option<String>,
     pub can_reveal: bool,
     pub can_write: bool,
+    /// Those with another value that only release checks use.
+    pub check_names: Vec<String>,
 }
 
 #[server(prefix = "/_fn", endpoint = "load-project-settings")]
@@ -1214,7 +1216,7 @@ pub async fn load_project_settings(
     use crate::backend::{
         auth::rbac::Capability,
         flows,
-        services::{projects, secrets},
+        services::{check_values, projects, secrets},
     };
 
     let (ctx, _) = crate::ui::auth::actions::server::context()?;
@@ -1226,6 +1228,9 @@ pub async fn load_project_settings(
         return Ok(None);
     };
     let key = flows::secret_key(&ctx)?;
+    let check_names = check_values::list(&ctx.db, &key, ws, user.user_id, found.environment_id)
+        .await?
+        .unwrap_or_default();
     let variables = secrets::list(&ctx.db, &key, ws, user.user_id, found.environment_id)
         .await?
         .ok()
@@ -1236,6 +1241,7 @@ pub async fn load_project_settings(
                 .map(|at| server::when(at, chrono::Utc::now())),
             can_reveal: access.can(Capability::SecretRead),
             can_write: access.can(Capability::SecretWrite),
+            check_names,
         });
     Ok(Some(ProjectSettingsView {
         name: found.name,
@@ -1358,6 +1364,47 @@ pub async fn remove_variable(
             Ok(_) => FormState::notice(format!(
                 "Removed {name}. It takes effect on the next deploy."
             )),
+            Err(refusal) => server::refused(refusal),
+        },
+    )
+}
+
+/// Sets a value that only release checks use, or with `remove`, removes it.
+#[server(prefix = "/_fn", endpoint = "change-check-value")]
+pub async fn change_check_value(
+    workspace: String,
+    environment_id: String,
+    name: String,
+    value: String,
+    remove: bool,
+) -> Result<FormState, ServerFnError> {
+    use crate::backend::flows;
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let Some(environment) = server::uuid(&environment_id) else {
+        return Ok(server::gone());
+    };
+    let name = name.trim();
+    let value = (!remove).then_some(value.as_str());
+    Ok(
+        match flows::change_check_value(
+            &ctx,
+            access.workspace.id,
+            &user,
+            environment,
+            name,
+            value,
+            request,
+        )
+        .await?
+        {
+            Ok(()) if remove => FormState::notice(format!(
+                "Removed. Release checks use the normal value of {name}, if it has one."
+            )),
+            Ok(()) => FormState::notice(format!("Saved. Release checks use this value of {name}.")),
             Err(refusal) => server::refused(refusal),
         },
     )
