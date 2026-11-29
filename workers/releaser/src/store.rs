@@ -301,13 +301,33 @@ impl Store {
         Ok(row.and_then(|row| row.get("detail")))
     }
 
+    /// Fails a deployment that something newer replaced, and leaves the environment
+    /// alone: where it points now is somebody else's decision.
+    pub async fn supersede(&self, deployment_id: Uuid, reason: &str) -> Result<()> {
+        self.client
+            .execute(
+                "UPDATE deployments
+                 SET status = 'failed', failure_reason = $2,
+                     finished_at = coalesce(finished_at, now()), updated_at = now()
+                 WHERE id = $1 AND status = 'releasing'",
+                &[&deployment_id, &reason],
+            )
+            .await
+            .context("closing a superseded deployment")?;
+        Ok(())
+    }
+
     /// Takes the environment back to its previous revision and fails the deployment.
+    ///
+    /// Only if the environment still points at this deployment's revision, checked by
+    /// the statement that moves it: `work` was read earlier, and a customer may have
+    /// moved it since. Returns false, having changed nothing, if it does not.
     pub async fn roll_back(
         &mut self,
         work: &Awaiting,
         previous: Option<Uuid>,
         reason: &str,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let transaction = self
             .client
             .transaction()
@@ -317,7 +337,7 @@ impl Store {
         // Null when there is nothing to go back to — a first deploy that never
         // served. The controller stops the workload rather than leaving it to
         // crash-loop, and nothing is deleted.
-        transaction
+        let moved = transaction
             .execute(
                 // The CASE is cast explicitly: its branches are text literals, and
                 // assigning text to an enum column is an error rather than an
@@ -327,11 +347,15 @@ impl Store {
                      status = (CASE WHEN $2::uuid IS NULL THEN 'failed' ELSE 'deploying' END)
                               ::environment_status,
                      updated_at = now()
-                 WHERE id = $1",
-                &[&work.environment_id, &previous],
+                 WHERE id = $1 AND active_revision_id = $3",
+                &[&work.environment_id, &previous, &work.revision_id],
             )
             .await
             .context("restoring the previous revision")?;
+
+        if moved == 0 {
+            return Ok(false);
+        }
 
         // Capped: Kubernetes' pull errors repeat the whole image reference three
         // times and run past nine hundred characters. A status field that long is not
@@ -354,7 +378,7 @@ impl Store {
             .await
             .context("committing the rollback")?;
 
-        Ok(())
+        Ok(true)
     }
 
     /// Appends to the deployment's log, continuing its sequence.

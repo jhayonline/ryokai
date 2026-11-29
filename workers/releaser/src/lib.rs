@@ -85,11 +85,7 @@ pub async fn confirm_or_roll_back(
                 )
                 .await?;
             store
-                .roll_back(
-                    &work,
-                    work.active_revision_id,
-                    "Superseded by a newer release.",
-                )
+                .supersede(work.deployment_id, "Superseded by a newer release.")
                 .await?;
             continue;
         }
@@ -129,10 +125,13 @@ pub async fn confirm_or_roll_back(
             ),
         };
 
+        // Moved on since it was listed. The next pass closes it as superseded.
+        if !store.roll_back(&work, previous, &reason).await? {
+            continue;
+        }
         store
             .log(work.workspace_id, work.deployment_id, &reason)
             .await?;
-        store.roll_back(&work, previous, &reason).await?;
 
         tracing::warn!(
             deployment = %work.deployment_id,
