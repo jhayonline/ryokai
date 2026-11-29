@@ -39,6 +39,8 @@ pub struct Awaiting {
     pub checking_deployment_id: Option<Uuid>,
     /// Whether its own check has a pod ready.
     pub passed: bool,
+    /// The page its check has to answer, or empty.
+    pub release_check_path: String,
 }
 
 /// A revision's variables, beside those of the environment's other revisions.
@@ -164,7 +166,7 @@ impl Store {
 
         let environment = transaction
             .query_opt(
-                "SELECT active_revision_id FROM environments
+                "SELECT active_revision_id, release_check_path FROM environments
                  WHERE id = $1 AND deleted_at IS NULL
                  FOR UPDATE",
                 &[&work.environment_id],
@@ -220,8 +222,8 @@ impl Store {
             .query_one(
                 "INSERT INTO revisions
                      (workspace_id, environment_id, artifact_id, runtime_profile_id,
-                      secret_bundle_id, version)
-                 VALUES ($1, $2, $3, $4, $5, $6)
+                      secret_bundle_id, version, release_check_path)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)
                  RETURNING id",
                 &[
                     &work.workspace_id,
@@ -230,6 +232,7 @@ impl Store {
                     &work.runtime_profile_id,
                     &secret_bundle,
                     &version,
+                    &environment.get::<_, String>("release_check_path"),
                 ],
             )
             .await
@@ -282,6 +285,7 @@ impl Store {
             .query(
                 "SELECT d.id, d.workspace_id, d.environment_id, d.revision_id,
                         r.version,
+                        r.release_check_path,
                         d.trigger = 'rollback' AS is_rollback,
                         coalesce(d.switched_at, greatest(r.created_at, d.started_at))
                             AS promoted_at,
@@ -326,6 +330,7 @@ impl Store {
                 switched: row.get("switched"),
                 checking_deployment_id: row.get("checking_deployment_id"),
                 passed: row.get("passed"),
+                release_check_path: row.get("release_check_path"),
             })
             .collect())
     }
@@ -725,7 +730,7 @@ async fn with_newest_variables(
         .query_one(
             "WITH wanted AS (
                  SELECT r.workspace_id, r.environment_id, r.artifact_id,
-                        r.runtime_profile_id,
+                        r.runtime_profile_id, r.release_check_path,
                         (SELECT b.id FROM secret_bundles b
                           WHERE b.environment_id = r.environment_id
                           ORDER BY b.version DESC LIMIT 1) AS secret_bundle_id
@@ -734,15 +739,15 @@ async fn with_newest_variables(
                  SELECT r.id, r.version
                  FROM revisions r
                  JOIN wanted w USING (environment_id, artifact_id, runtime_profile_id,
-                                      secret_bundle_id)
+                                      secret_bundle_id, release_check_path)
                  WHERE r.id <> $2
                  ORDER BY r.version DESC LIMIT 1
              ), created AS (
                  INSERT INTO revisions
                      (workspace_id, environment_id, artifact_id, runtime_profile_id,
-                      secret_bundle_id, version)
+                      secret_bundle_id, release_check_path, version)
                  SELECT w.workspace_id, w.environment_id, w.artifact_id,
-                        w.runtime_profile_id, w.secret_bundle_id,
+                        w.runtime_profile_id, w.secret_bundle_id, w.release_check_path,
                         (SELECT max(r.version) + 1 FROM revisions r
                           WHERE r.environment_id = w.environment_id)
                  FROM wanted w

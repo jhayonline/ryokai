@@ -197,7 +197,7 @@ async fn check(store: &mut Store, work: &Awaiting, deadline: chrono::Duration) -
         store
             .failure_detail(work.revision_id)
             .await?
-            .unwrap_or_else(|| format!("not ready within {} seconds", deadline.num_seconds()))
+            .unwrap_or_else(|| not_ready(work, deadline))
     };
 
     let advice = if work.is_rollback {
@@ -212,6 +212,22 @@ async fn check(store: &mut Store, work: &Awaiting, deadline: chrono::Duration) -
         tracing::warn!(deployment = %work.deployment_id, "did not pass its check");
     }
     Ok(())
+}
+
+/// Why a check that Kubernetes says nothing about did not pass.
+///
+/// Both are possible with a release check page, and Kubernetes does not say which: the
+/// page is only asked for once the app has started.
+fn not_ready(work: &Awaiting, deadline: chrono::Duration) -> String {
+    let seconds = deadline.num_seconds();
+    if work.release_check_path.is_empty() {
+        format!("not ready within {seconds} seconds")
+    } else {
+        format!(
+            "it did not start, or its release check page ({}) did not succeed, within {seconds} seconds",
+            work.release_check_path
+        )
+    }
 }
 
 /// What a customer can do about a rollback that did not start.
