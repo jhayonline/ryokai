@@ -534,6 +534,12 @@ pub const CHECKING_LABEL: &str = "ryokai.dev/checking-deployment";
 /// does not select it, so it gets no traffic, and the environment's own Deployment and
 /// the sleeper leave it alone.
 ///
+/// Except that it must also answer the revision's release check page, if it has one.
+/// Only the customer's code knows what it depends on, so a password it does not use
+/// until later is found only if that page uses it. Asked after the ordinary probe
+/// has passed, and never of pods that serve: a database that is briefly down would
+/// take every one of them out of service.
+///
 /// Only the web process. A worker has no probe to pass, and a second one would start
 /// taking jobs.
 ///
@@ -553,6 +559,23 @@ pub fn check(env: &Environment) -> Option<Deployment> {
         type_: Some("Recreate".to_owned()),
         rolling_update: None,
     });
+
+    if !release.release_check_path.is_empty() {
+        for container in &mut spec.template.spec.as_mut()?.containers {
+            container.readiness_probe = Some(Probe {
+                http_get: Some(HTTPGetAction {
+                    path: Some(release.release_check_path.clone()),
+                    port: IntOrString::Int(CONTAINER_PORT),
+                    ..HTTPGetAction::default()
+                }),
+                period_seconds: Some(5),
+                // Longer than the ordinary probe's: it asks other services.
+                timeout_seconds: Some(10),
+                failure_threshold: Some(3),
+                ..Probe::default()
+            });
+        }
+    }
 
     let process = ("ryokai.dev/process".to_owned(), naming::CHECK.to_owned());
     spec.selector
@@ -1191,6 +1214,7 @@ mod tests {
                 ("SECRET_KEY".to_owned(), "…".to_owned()),
             ])),
             variables_id: Some(VARIABLES),
+            release_check_path: String::new(),
             check: None,
             keep_awake: false,
             datastores: String::new(),
@@ -1727,6 +1751,37 @@ mod tests {
             reads(&copy).last(),
             Some(&naming::variables_secret(Uuid::from_u128(2)))
         );
+    }
+
+    #[test]
+    fn a_check_must_answer_the_revisions_own_page_and_serving_pods_need_not() {
+        let mut release = with_variables(2, 2);
+        release.release_check_path = "/ready?deep=1".to_owned();
+        let mut checked = checking(release.clone());
+        // What the environment is running has another, which is not this one's.
+        checked.release_check_path = "/other".to_owned();
+
+        let probes = |deployment: &Deployment| {
+            let container = deployment
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.template.spec.as_ref())
+                .map(|pod| pod.containers[0].clone())
+                .expect("a container");
+            let path = |probe: Option<Probe>| probe.and_then(|probe| probe.http_get?.path);
+            (
+                path(container.startup_probe),
+                path(container.readiness_probe),
+            )
+        };
+        let ordinary = probes(&released(&env(), &web()));
+
+        let copy = check(&checked).expect("a check");
+        assert_eq!(probes(&copy).0, ordinary.0, "it must still start");
+        assert_eq!(probes(&copy).1.as_deref(), Some("/ready?deep=1"));
+        // Once switched to, and what is running meanwhile.
+        assert_eq!(probes(&released(&release, &web())), ordinary);
+        assert_eq!(probes(&released(&checked, &web())), ordinary);
     }
 
     #[test]
