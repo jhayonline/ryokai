@@ -2,12 +2,14 @@ use leptos::prelude::*;
 use leptos_router::hooks::{use_params_map, use_query_map};
 
 use super::actions::{
-    DeploymentListRow, DeploymentView, Stage, load_deployment, load_deployments, watch_build,
+    DeploymentListRow, DeploymentView, ReleaseAnyway, Stage, load_deployment, load_deployments,
+    watch_build,
 };
 use super::art::Art;
 use super::copy_button::CopyButton;
 use super::kit::{EmptyState, PageHeader, Skeleton};
 use super::shell::{ConsoleSection, ConsoleShell, Status, workspace_slug};
+use super::workspace::{FormOutcome, state_of};
 
 #[component]
 pub fn DeploymentsPage() -> impl IntoView {
@@ -231,6 +233,9 @@ fn DeploymentDetail(
             {deployment.failure.clone().map(|reason| view! {
                 <p class="alert alert--fail mt-5" role="alert">{reason}</p>
             })}
+            {deployment.can_release_anyway.then(|| view! {
+                <ReleaseAnywayForm workspace=workspace.clone() id=deployment.id.clone()/>
+            })}
         </div>
 
         <dl class="facts mt-4">
@@ -266,6 +271,32 @@ fn DeploymentDetail(
             follow=deployment.in_flight
             refreshed
         />
+    }
+}
+
+/// Releases a build that breaks what is live, after saying what that means.
+#[component]
+fn ReleaseAnywayForm(workspace: String, id: String) -> impl IntoView {
+    let release = ServerAction::<ReleaseAnyway>::new();
+    let state = Signal::derive(move || state_of(release.value().get()));
+    let sent = move || state.get().notice.is_some();
+
+    view! {
+        <ActionForm action=release attr:class="mt-5">
+            <input type="hidden" name="workspace" value=workspace/>
+            <input type="hidden" name="id" value=id/>
+            <p class="max-w-prose text-sm text-ink-soft">
+                "Releasing this anyway changes your real data. Your current version may fail while the new one starts, and rolling back may not fix your site, because a rollback does not undo changes to your data. If the only problem is that your current version's release check page is already failing, it may be safe. Your name is recorded."
+            </p>
+            <button
+                type="submit"
+                class="mt-3 border border-fail bg-fail px-4 py-1.5 text-sm text-paper transition-opacity hover:opacity-90"
+                disabled=move || release.pending().get() || sent()
+            >
+                {move || if release.pending().get() { "Releasing…" } else { "Release anyway" }}
+            </button>
+            <FormOutcome state/>
+        </ActionForm>
     }
 }
 

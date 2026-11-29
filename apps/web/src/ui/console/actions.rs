@@ -928,6 +928,29 @@ pub async fn roll_back_to(
     )
 }
 
+/// Releases a build that was stopped because what is live did not work on the data it
+/// changed.
+#[server(prefix = "/_fn", endpoint = "release-anyway")]
+pub async fn release_anyway(workspace: String, id: String) -> Result<FormState, ServerFnError> {
+    use crate::backend::flows;
+
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(server::gone());
+    };
+    let Some(deployment) = server::uuid(&id) else {
+        return Ok(server::gone());
+    };
+    Ok(
+        match flows::release_anyway(&ctx, access.workspace.id, &user, deployment, request).await? {
+            Ok(_) => FormState::notice(
+                "Releasing. The new version is checked again first. It appears under Deployments.",
+            ),
+            Err(refusal) => server::refused(refusal),
+        },
+    )
+}
+
 /// Asks for a new picture of the site.
 #[server(prefix = "/_fn", endpoint = "retake-picture")]
 pub async fn retake_picture(
@@ -1080,6 +1103,8 @@ pub struct DeploymentView {
     pub image_digest: Option<String>,
     pub revision: Option<i32>,
     pub failure: Option<String>,
+    /// Whether the viewer may release it although it breaks what is live.
+    pub can_release_anyway: bool,
     pub stages: Vec<Stage>,
     /// Still on its way to live or failed: the page follows the log live.
     pub in_flight: bool,
@@ -1143,6 +1168,8 @@ pub async fn load_deployment(
         image_digest: found.image_digest.clone(),
         revision: found.revision_version,
         failure: row.failure_reason.clone(),
+        can_release_anyway: found.can_release_anyway
+            && access.can(crate::backend::auth::rbac::Capability::EnvironmentDeploy),
         in_flight,
         lines,
     }))
@@ -2922,6 +2949,9 @@ mod server {
             Refused::AlreadyServing => FormState::form_problem("That revision is already serving."),
             Refused::StillStarting => FormState::form_problem(
                 "That revision is still starting. You can try again if it does not start.",
+            ),
+            Refused::OutOfDate => FormState::form_problem(
+                "Something has changed since this was stopped, so it can no longer be released. Deploy again instead.",
             ),
             Refused::Github(problem) => FormState::form_problem(github_message(problem)),
         }

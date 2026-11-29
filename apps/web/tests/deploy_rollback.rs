@@ -909,3 +909,170 @@ async fn the_api_deploys_rolls_back_and_lists() {
         .await;
     assert_eq!(missing.status(), 404);
 }
+
+const STOPPED: Uuid = Uuid::from_u128(0x404);
+const NEW_REV: Uuid = Uuid::from_u128(0x304);
+
+/// A build of new code, stopped because revision 2, which is live, did not work on the
+/// data it changed. Nothing else is under way.
+async fn stopped() -> TestApp {
+    let app = boot().await;
+    app.owner()
+        .execute_unprepared(&format!(
+            "DELETE FROM deployments;
+             WITH artifact AS (
+                 INSERT INTO artifacts (workspace_id, project_id, image_ref, image_digest)
+                 VALUES ('{MINE}', '{WEB}', 'r/web@{d2}', '{d2}') RETURNING id
+             )
+             INSERT INTO revisions (id, workspace_id, environment_id, artifact_id, runtime_profile_id, version)
+                 SELECT '{NEW_REV}', '{MINE}', '{WEB_ENV}', artifact.id, r.runtime_profile_id, 3
+                 FROM artifact, revisions r WHERE r.id = '{REV_2}';
+             INSERT INTO deployments (id, workspace_id, environment_id, trigger, status, source_branch, source_message, framework, revision_id, failure_reason, started_at, finished_at, previous_revision_id, breaks_previous)
+                 VALUES ('{STOPPED}', '{MINE}', '{WEB_ENV}', 'push', 'failed', 'main', 'Rename orders', 'nextjs', '{NEW_REV}', 'It breaks revision 2', now(), now(), '{REV_2}', true)",
+            d2 = digest(2),
+        ))
+        .await
+        .unwrap();
+    app
+}
+
+async fn release_anyway(app: &TestApp, actor: Uuid) -> Result<deployments::Queued, Refused> {
+    deployments::release_anyway(app.app_db(), MINE, actor, STOPPED, None)
+        .await
+        .unwrap()
+}
+
+async fn offered(app: &TestApp) -> bool {
+    deployments::detail(app.app_db(), MINE, OWNER, STOPPED)
+        .await
+        .unwrap()
+        .unwrap()
+        .can_release_anyway
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_stopped_release_can_be_released_anyway_once_and_says_by_whom() {
+    let app = stopped().await;
+    assert!(offered(&app).await);
+    assert!(matches!(
+        release_anyway(&app, OBSERVER).await,
+        Err(Refused::Forbidden(_))
+    ));
+
+    let queued = release_anyway(&app, OWNER).await.unwrap();
+    // Checked first, like any release. Nothing has moved.
+    assert_eq!(
+        text(
+            &app,
+            &format!(
+                "SELECT concat_ws(' ', d.status, d.trigger, d.source_message, d.framework,
+                                  d.revision_id = '{NEW_REV}', d.switched_at IS NULL,
+                                  d.released_anyway_by_user_id = '{OWNER}',
+                                  e.checking_deployment_id = d.id,
+                                  e.active_revision_id = '{REV_2}')
+                 FROM deployments d JOIN environments e ON e.id = d.environment_id
+                 WHERE d.id = '{}'",
+                queued.deployment_id
+            )
+        )
+        .await,
+        "releasing manual Rename orders nextjs t t t t t"
+    );
+    assert_eq!(
+        text(
+            &app,
+            &format!(
+                "SELECT actor_user_id::text FROM audit_log_entries
+                 WHERE subject_id = '{}' AND after::text LIKE '%releasedAnyway%'",
+                queued.deployment_id
+            )
+        )
+        .await,
+        OWNER.to_string()
+    );
+
+    // Once, and even after that one fails.
+    for _ in 0..2 {
+        assert!(!offered(&app).await);
+        assert_eq!(release_anyway(&app, OWNER).await, Err(Refused::OutOfDate));
+        fail(&app, queued.deployment_id).await;
+    }
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_stopped_release_cannot_be_released_over_anything_newer() {
+    for (why, change) in [
+        (
+            "it failed for another reason",
+            "UPDATE deployments SET breaks_previous = false".to_owned(),
+        ),
+        (
+            "there is a newer deploy",
+            format!(
+                "INSERT INTO deployments (workspace_id, environment_id, trigger, source_branch, queued_at)
+                 VALUES ('{MINE}', '{WEB_ENV}', 'push', 'main', now() + interval '1 second')"
+            ),
+        ),
+        (
+            "a rollback is being checked",
+            format!(
+                "INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, started_at, revision_id)
+                 VALUES ('{MINE}', '{WEB_ENV}', 'rollback', 'releasing', 'main', now(), '{REV_1}')"
+            ),
+        ),
+        (
+            "other code is live",
+            format!("UPDATE environments SET active_revision_id = '{NEW_REV}' WHERE id = '{WEB_ENV}'"),
+        ),
+    ] {
+        let app = stopped().await;
+        app.owner().execute_unprepared(&change).await.unwrap();
+        assert!(!offered(&app).await, "{why}");
+        assert_eq!(
+            release_anyway(&app, OWNER).await,
+            Err(Refused::OutOfDate),
+            "{why}"
+        );
+    }
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn releasing_anyway_uses_the_newest_variables() {
+    let app = stopped().await;
+    // Replaced since, and what is live has been moved to them.
+    app.owner()
+        .execute_unprepared(&format!(
+            "WITH saved AS (
+                 INSERT INTO secret_bundles (workspace_id, environment_id, version, encrypted_values, key_count)
+                 VALUES ('{MINE}', '{WEB_ENV}', 1, decode(repeat('00', 28), 'hex'), 1) RETURNING id
+             ), live AS (
+                 INSERT INTO revisions (workspace_id, environment_id, artifact_id, runtime_profile_id, secret_bundle_id, version)
+                 SELECT r.workspace_id, r.environment_id, r.artifact_id, r.runtime_profile_id, saved.id, 4
+                 FROM saved, revisions r WHERE r.id = '{REV_2}' RETURNING id
+             )
+             UPDATE environments SET active_revision_id = live.id FROM live WHERE environments.id = '{WEB_ENV}'"
+        ))
+        .await
+        .unwrap();
+
+    let queued = release_anyway(&app, OWNER).await.unwrap();
+    assert_eq!(
+        text(
+            &app,
+            &format!(
+                "SELECT concat_ws(' ', b.version, r.artifact_id = built.artifact_id)
+                 FROM deployments d
+                 JOIN revisions r ON r.id = d.revision_id
+                 JOIN secret_bundles b ON b.id = r.secret_bundle_id
+                 JOIN revisions built ON built.id = '{NEW_REV}'
+                 WHERE d.id = '{}'",
+                queued.deployment_id
+            )
+        )
+        .await,
+        "1 t"
+    );
+}

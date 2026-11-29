@@ -52,6 +52,8 @@ pub enum Refused {
     AlreadyServing,
     /// That revision has been chosen and is being started.
     StillStarting,
+    /// What was asked for depends on something that has since changed.
+    OutOfDate,
     /// Something about GitHub stood in the way.
     Github(GithubProblem),
     /// The workspace, or the thing in it, does not exist or is not visible to the

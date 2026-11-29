@@ -347,6 +347,33 @@ pub async fn roll_back(
     ))
 }
 
+/// Releases a build that was stopped for breaking what is live.
+///
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+pub async fn release_anyway(
+    ctx: &AppContext,
+    workspace_id: Uuid,
+    actor: &CurrentUser,
+    deployment_id: Uuid,
+    request: RequestContext,
+) -> loco_rs::Result<Result<deployments::Queued, WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    Ok(refused(
+        deployments::release_anyway(
+            &ctx.db,
+            workspace_id,
+            actor.user_id,
+            deployment_id,
+            Some(request),
+        )
+        .await?,
+    ))
+}
+
 /// # Errors
 ///
 /// Returns an error for infrastructure failures only.
