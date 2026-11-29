@@ -77,6 +77,28 @@ async fn deployments(world: &World, condition: &str) -> i64 {
         .await
 }
 
+/// An earlier deployment that put revision `n` in place `ago`.
+async fn history(world: &World, n: u32, trigger: &str, status: &str, ago: &str) {
+    let reason = if status == "failed" {
+        "'It did not start'"
+    } else {
+        "NULL"
+    };
+    world
+        .run(&format!(
+            "INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, revision_id, failure_reason, started_at, finished_at)
+             VALUES ('{WORKSPACE}', '{ENVIRONMENT}', '{trigger}', '{status}', 'main', '{}', {reason}, now() - interval '{ago}', now() - interval '{ago}')",
+            revision(n)
+        ))
+        .await;
+}
+
+async fn check(store: &mut Store) {
+    confirm_or_roll_back(store, REGION, Span::minutes(5), &Metrics::default())
+        .await
+        .unwrap();
+}
+
 /// A deployment whose image is built and which has not been released.
 async fn ready(world: &World) {
     world
@@ -184,6 +206,7 @@ async fn a_rollback_to_an_old_revision_is_given_time_to_start() {
 #[tokio::test]
 async fn a_release_that_never_serves_is_still_taken_back() {
     let (world, mut store) = world().await;
+    history(&world, 2, "push", "live", "3 hours").await;
     released(&world, 3, "push", "1 hour").await;
 
     confirm_or_roll_back(&mut store, REGION, Span::minutes(5), &Metrics::default())
@@ -238,6 +261,76 @@ async fn a_replaced_release_is_closed_without_touching_the_environment() {
     assert_eq!(
         world
             .number("SELECT count(*) AS n FROM environments WHERE status = 'running'")
+            .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_rollback_that_does_not_start_stays_where_the_customer_put_it() {
+    // The middle revision, which has an older one to fall to, and the first, which
+    // has none and used to be stopped.
+    for chosen in [2, 1] {
+        let (world, mut store) = world().await;
+        history(&world, 3, "push", "live", "3 hours").await;
+        released(&world, chosen, "rollback", "1 hour").await;
+
+        for _ in 0..2 {
+            check(&mut store).await;
+            assert_eq!(active(&world).await, i64::from(chosen));
+            assert_eq!(
+                world
+                    .number("SELECT count(*) AS n FROM environments WHERE status = 'deploying'")
+                    .await,
+                1
+            );
+            assert_eq!(
+                deployments(
+                    &world,
+                    "status = 'failed' AND failure_reason LIKE '%still set to revision%'"
+                )
+                .await,
+                1
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failed_deploy_does_not_return_to_a_revision_the_customer_left() {
+    // Whether or not the revision they went back to had started by then.
+    for status in ["live", "failed"] {
+        let (world, mut store) = world().await;
+        history(&world, 1, "push", "live", "5 hours").await;
+        history(&world, 2, "push", "live", "4 hours").await;
+        history(&world, 1, "rollback", status, "2 hours").await;
+        released(&world, 3, "push", "1 hour").await;
+
+        check(&mut store).await;
+        assert_eq!(active(&world).await, 1, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_deploy_does_not_return_to_one_that_never_served() {
+    let (world, mut store) = world().await;
+    history(&world, 1, "push", "live", "5 hours").await;
+    history(&world, 2, "push", "failed", "4 hours").await;
+    released(&world, 3, "push", "1 hour").await;
+
+    check(&mut store).await;
+    assert_eq!(active(&world).await, 1);
+}
+
+#[tokio::test]
+async fn a_first_deploy_that_never_serves_is_stopped() {
+    let (world, mut store) = world().await;
+    released(&world, 1, "push", "1 hour").await;
+
+    check(&mut store).await;
+    assert_eq!(
+        world
+            .number("SELECT count(*) AS n FROM environments WHERE active_revision_id IS NULL AND status = 'failed'")
             .await,
         1
     );
