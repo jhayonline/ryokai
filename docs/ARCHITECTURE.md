@@ -293,7 +293,7 @@ What is charged, and what is not, is decided from observed state rather than int
 - a minute is charged when a replica **overlapped any part of it**, since rounding the other way would make a pod that lived entirely inside one minute free;
 - a running replica's window ends at `last_seen_at`, not now, so a controller that has stopped reconciling stops the accrual rather than billing minutes nobody confirmed;
 - `pending` is not charged — scheduled, but no container, so no compute — while a crash-looping pod is, because it is holding the capacity it was given;
-- build minutes come from the build Job's own window, not the deployment's, because the deployment's spans the release step waiting on a readiness probe.
+- build minutes come from the build Job's own window, not the deployment's, because the deployment's spans the release step waiting on a readiness probe. They stop at the Job's deadline even when its end was never recorded, and `forge` fills in a missing end from the Job itself.
 
 | Resource | Charged | While asleep |
 | --- | --- | --- |
@@ -315,7 +315,7 @@ LedgerEntry kinds: `topup` (with provider reference), `usage_debit` (referencing
 
 The invariant: **balance equals the sum of the ledger.** A scheduled reconciliation recomputes it and alerts on drift rather than trusting the cached total. A wallet whose balance has silently diverged from its history cannot be explained to a customer, and is the one class of bug that destroys trust in a prepaid product permanently.
 
-`treasury` rolls accrued ticks into debits on a short cycle. The dashboard's live figure is **balance − accrued-not-yet-debited**, which is both honest and cheap to compute.
+`treasury` rolls accrued ticks into debits on a short cycle. Each tick records when it was settled, so one written after later minutes were settled is still charged, once. The dashboard's live figure is **balance − accrued-not-yet-debited**, which is both honest and cheap to compute.
 
 Usage accrues in micropesewas and the ledger is in whole pesewas, so every settlement leaves a remainder. It is **carried on the wallet, not rounded**: a nano minute costs 0.069 pesewas, and rounding each settlement would move money on every pass in the same direction every time. Carrying means settling every minute and settling ten hours at once reach the same total. The carry and the settlement cursor are only ever read under the wallet's row lock — a stale carry is a wrong bill.
 
