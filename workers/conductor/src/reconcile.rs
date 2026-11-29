@@ -78,7 +78,11 @@ impl Reconciler {
                     "reconcile failed: {error:#}"
                 );
                 let _ = store
-                    .set_environment_status(environment.environment_id, "failed")
+                    .set_environment_status(
+                        environment.environment_id,
+                        environment.revision_id,
+                        "failed",
+                    )
                     .await;
             }
         }
@@ -495,7 +499,7 @@ impl Reconciler {
         };
 
         store
-            .set_environment_status(env.environment_id, status)
+            .set_environment_status(env.environment_id, env.revision_id, status)
             .await
     }
 

@@ -326,13 +326,30 @@ impl Store {
     /// Only status, hostname and updated_at: those are the only columns the
     /// controller's role is granted, so an attempt to write anything else here fails
     /// loudly rather than quietly overwriting something a customer set.
-    pub async fn set_environment_status(&self, environment_id: Uuid, status: &str) -> Result<()> {
+    ///
+    /// Only for the revision it was seen for. The environment may have been pointed
+    /// elsewhere since, and `running` would then say a revision that has not started is
+    /// serving, which the release step believes.
+    ///
+    /// And never over a suspension, which only the treasury lifts. A suspended
+    /// environment has no pods, which looks like one still deploying; writing that
+    /// would start it again, unpaid, until the treasury stopped it and told the
+    /// customer so once more.
+    pub async fn set_environment_status(
+        &self,
+        environment_id: Uuid,
+        revision_id: Uuid,
+        status: &str,
+    ) -> Result<()> {
         self.client
             .execute(
                 "UPDATE environments
                  SET status = $2::text::environment_status, updated_at = now()
-                 WHERE id = $1 AND status <> $2::text::environment_status",
-                &[&environment_id, &status],
+                 WHERE id = $1
+                   AND active_revision_id = $3
+                   AND status NOT IN ('suspended', 'archived')
+                   AND status <> $2::text::environment_status",
+                &[&environment_id, &status, &revision_id],
             )
             .await
             .context("updating environment status")?;
