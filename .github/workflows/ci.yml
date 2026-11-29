@@ -96,6 +96,11 @@ jobs:
       DATABASE_URL_OWNER: postgresql://ryokai:ryokai@127.0.0.1:5432/ryokai
       DATABASE_URL: postgresql://ryokai:ryokai@127.0.0.1:5432/ryokai
       REDIS_URL: redis://127.0.0.1:6379
+      # Each of the 40-odd test files links the whole app. Without debug information and
+      # symbols each is about half the size, which matters on a runner's small disk.
+      # Panics still name their file and line; backtraces lose their function names.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: symbols
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -122,7 +127,13 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: apply SeaORM migrations
         run: cargo run -p ryokai-migration -- up
+      # A full disk shows up only as the linker crashing with a bus error.
+      - name: free disk space before the tests
+        run: df -h /
       - run: cargo test -p ryokai-web-ui
+      - name: free disk space after the tests
+        if: always()
+        run: df -h /
       - run: cargo check -p ryokai-web-ui --no-default-features --features hydrate --target wasm32-unknown-unknown
       - run: cargo leptos build -p ryokai-web-ui
 
