@@ -7,7 +7,12 @@ mod support;
 use std::time::Duration;
 
 use chrono::Duration as Span;
-use ryokai_releaser::{confirm_or_roll_back, metrics::Metrics, promote_ready, store::Store};
+use ryokai_releaser::{
+    confirm_or_roll_back,
+    metrics::Metrics,
+    promote_ready,
+    store::{CheckFailure, Store},
+};
 use sea_orm_migration::sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait};
 use support::{DEPLOYMENT, ENVIRONMENT, PROJECT, WORKSPACE, World};
 
@@ -398,7 +403,7 @@ async fn a_check_replaced_by_a_rollback_neither_switches_nor_ends_the_new_one() 
     assert!(!store.switch(&listed[0]).await.unwrap());
     assert!(
         store
-            .fail_check(&listed[0], "", "late")
+            .fail_check(&listed[0], CheckFailure::DidNotStart, "", "late")
             .await
             .unwrap()
             .is_none()
@@ -1031,4 +1036,89 @@ async fn going_back_to_older_code_does_not_ask_it_for_a_newer_page() {
             .await,
         1
     );
+}
+
+/// Gives the environment a managed database, so that checks need a copy of it.
+async fn with_database(world: &World) {
+    world
+        .run(&format!(
+            "INSERT INTO datastores (workspace_id, environment_id, engine, status, name, cluster_name, database_name, role_name, available_at)
+             VALUES ('{WORKSPACE}', '{ENVIRONMENT}', 'postgres', 'available', 'main', 'tenant-shared', 'db_real', 'app_real', now())"
+        ))
+        .await;
+}
+
+/// What the steward records for the check under way.
+async fn data(world: &World, column: &str, value: &str) {
+    world
+        .run(&format!(
+            "INSERT INTO release_check_data (deployment_id, workspace_id, environment_id, region, {column})
+             SELECT checking_deployment_id, workspace_id, id, region, {value} FROM environments"
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn a_check_is_given_its_full_time_once_its_data_is_ready() {
+    let (world, mut store) = world().await;
+    with_database(&world).await;
+    ready(&world).await;
+    promote(&mut store).await;
+
+    // Past the time a check gets, but its data is still being made. Nor does a pod that
+    // cannot be using that data pass it.
+    world
+        .run("UPDATE revisions SET created_at = now() - interval '20 minutes'")
+        .await;
+    world
+        .run("UPDATE deployments SET started_at = now() - interval '20 minutes'")
+        .await;
+    check_pod(&world, Some("d.id"), "ready", false).await;
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (3, 4));
+
+    world.run("DELETE FROM replicas").await;
+    data(&world, "ready_at", "now()").await;
+    check(&mut store).await;
+    assert_eq!(checking(&world).await, 4);
+
+    check_pod(&world, Some("d.id"), "ready", false).await;
+    check(&mut store).await;
+    assert_eq!((active(&world).await, checking(&world).await), (4, 0));
+}
+
+#[tokio::test]
+async fn a_release_whose_data_cannot_be_made_never_goes_live() {
+    for never_started in [false, true] {
+        let (world, mut store) = world().await;
+        with_database(&world).await;
+        ready(&world).await;
+        promote(&mut store).await;
+        if never_started {
+            // Nothing from the steward at all.
+            time_out(&world).await;
+        } else {
+            data(&world, "failure_reason", "'its databases come to 900 MB'").await;
+        }
+        // Even so.
+        check_pod(&world, Some("d.id"), "ready", false).await;
+
+        check(&mut store).await;
+        assert_eq!((active(&world).await, checking(&world).await), (3, 0));
+        let cause = if never_started {
+            "did not finish copying"
+        } else {
+            "900 MB"
+        };
+        assert_eq!(
+            deployments(
+                &world,
+                &format!(
+                    "status = 'failed' AND failure_reason LIKE '%could not be checked%revision 3%{cause}%'"
+                )
+            )
+            .await,
+            1
+        );
+    }
 }

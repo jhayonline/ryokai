@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
+use ryokai_shared::CONNECTED_DATASTORE;
 use tokio_postgres::{Client, NoTls, Transaction};
 use uuid::Uuid;
 
@@ -41,6 +42,28 @@ pub struct Awaiting {
     pub passed: bool,
     /// The page its check has to answer, or empty.
     pub release_check_path: String,
+    /// Where the check's own data has got to.
+    pub data: CheckData,
+}
+
+/// Where a check's own data has got to. It cannot start without it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckData {
+    /// There is nothing to wait for.
+    Ready,
+    /// The steward is still making it, or has yet to start.
+    Waiting,
+    /// It cannot be made. Why, for the customer.
+    Failed(String),
+}
+
+/// Why a check failed, which decides what is said and done about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckFailure {
+    /// The release did not start, or did not answer its page.
+    DidNotStart,
+    /// Its data could not be made, so it was never started. Nor could any other be.
+    NeverRan,
 }
 
 /// A revision's variables, beside those of the environment's other revisions.
@@ -274,44 +297,55 @@ impl Store {
     /// Deployments with a revision that are being checked, or have been switched to and
     /// are waiting to serve.
     ///
-    /// Each of the two gets its full time. A check is timed from whichever came last,
-    /// the revision or the deployment. A build's
+    /// Each of the two gets its full time. A check is timed from whichever came last:
+    /// the revision, the deployment, or its data being ready. A build's
     /// revision is made once it is ready to start. A rollback's was made long before,
     /// and timed from that it would be out of time before it began, and be taken back
     /// to a revision older still.
     pub async fn awaiting(&self, region: &str) -> Result<Vec<Awaiting>> {
+        // The shared condition calls a datastore `d`, so the deployment is `p`.
+        let sql = format!(
+            "SELECT p.id, p.workspace_id, p.environment_id, p.revision_id,
+                    r.version,
+                    r.release_check_path,
+                    p.trigger = 'rollback' AS is_rollback,
+                    coalesce(p.switched_at,
+                             greatest(r.created_at, p.started_at, made.ready_at))
+                        AS promoted_at,
+                    e.status::text AS environment_status,
+                    e.active_revision_id,
+                    p.switched_at IS NOT NULL AS switched,
+                    e.checking_deployment_id,
+                    -- Its own pod, not one that an earlier check of the same
+                    -- revision left, nor one of that revision still serving.
+                    EXISTS (
+                        SELECT 1 FROM replicas c
+                         WHERE c.checking_deployment_id = p.id
+                           AND c.revision_id = p.revision_id
+                           AND c.phase = 'ready'
+                           AND c.stopped_at IS NULL
+                    ) AS passed,
+                    made.failure_reason AS data_failure,
+                    made.ready_at IS NULL AND EXISTS (
+                        SELECT 1 FROM datastores d
+                         WHERE d.environment_id = e.id AND {CONNECTED_DATASTORE}
+                    ) AS data_waiting
+             FROM deployments p
+             JOIN environments e ON e.id = p.environment_id
+             JOIN revisions    r ON r.id = p.revision_id
+             LEFT JOIN release_check_data made ON made.deployment_id = p.id
+             WHERE p.status = 'releasing'
+               AND p.revision_id IS NOT NULL
+               AND e.region = $1
+               AND e.deleted_at IS NULL
+             ORDER BY promoted_at
+             -- Enough that those waiting for their data, which can be a long time, do
+             -- not keep everyone else's from being looked at.
+             LIMIT 500"
+        );
         let rows = self
             .client
-            .query(
-                "SELECT d.id, d.workspace_id, d.environment_id, d.revision_id,
-                        r.version,
-                        r.release_check_path,
-                        d.trigger = 'rollback' AS is_rollback,
-                        coalesce(d.switched_at, greatest(r.created_at, d.started_at))
-                            AS promoted_at,
-                        e.status::text AS environment_status,
-                        e.active_revision_id,
-                        d.switched_at IS NOT NULL AS switched,
-                        e.checking_deployment_id,
-                        -- Its own pod, not one that an earlier check of the same
-                        -- revision left, nor one of that revision still serving.
-                        EXISTS (
-                            SELECT 1 FROM replicas p
-                             WHERE p.checking_deployment_id = d.id
-                               AND p.phase = 'ready'
-                               AND p.stopped_at IS NULL
-                        ) AS passed
-                 FROM deployments d
-                 JOIN environments e ON e.id = d.environment_id
-                 JOIN revisions    r ON r.id = d.revision_id
-                 WHERE d.status = 'releasing'
-                   AND d.revision_id IS NOT NULL
-                   AND e.region = $1
-                   AND e.deleted_at IS NULL
-                 ORDER BY promoted_at
-                 LIMIT 20",
-                &[&region],
-            )
+            .query(sql.as_str(), &[&region])
             .await
             .context("loading deployments awaiting readiness")?;
 
@@ -331,6 +365,13 @@ impl Store {
                 checking_deployment_id: row.get("checking_deployment_id"),
                 passed: row.get("passed"),
                 release_check_path: row.get("release_check_path"),
+                data: if let Some(reason) = row.get("data_failure") {
+                    CheckData::Failed(reason)
+                } else if row.get("data_waiting") {
+                    CheckData::Waiting
+                } else {
+                    CheckData::Ready
+                },
             })
             .collect())
     }
@@ -481,13 +522,14 @@ impl Store {
     /// with the newest, so that they do not stay in use only because this deploy
     /// failed. Once: not if this was a rollback, which is also what such a return is,
     /// and not if those have already failed together. Nor while suspended, when nothing
-    /// can be checked.
+    /// can be checked. Nor if this one could not be checked either: neither could that.
     ///
     /// Returns the reason recorded, or nothing, having changed nothing, if it is no
     /// longer this one being checked.
     pub async fn fail_check(
         &mut self,
         work: &Awaiting,
+        failure: CheckFailure,
         advice: &str,
         cause: &str,
     ) -> Result<Option<String>> {
@@ -503,7 +545,8 @@ impl Store {
 
         let mut next = None;
         let mut then = String::new();
-        if !work.is_rollback
+        if failure == CheckFailure::DidNotStart
+            && !work.is_rollback
             && !environment.suspended
             && let Some(running) =
                 last_in_use(&transaction, work, environment.active_revision_id).await?
@@ -530,8 +573,12 @@ impl Store {
         // The cause last, because a long one is cut short.
         let reason = truncate(
             &format!(
-                "Revision {} did not start, so the environment was not switched to it.{still}{then}{advice} Cause: {cause}",
-                work.revision_version
+                "Revision {} {}, so the environment was not switched to it.{still}{then}{advice} Cause: {cause}",
+                work.revision_version,
+                match failure {
+                    CheckFailure::DidNotStart => "did not start",
+                    CheckFailure::NeverRan => "could not be checked",
+                },
             ),
             400,
         );
