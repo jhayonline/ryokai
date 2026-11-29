@@ -131,6 +131,7 @@ jobs:
           k get nodes -o wide
           k get pods -A -o wide
           k get deployments,httpscaledobjects,ingress -A
+          # A failed test prints its own app's events, before later tests push them out.
           k get events -A --sort-by=.lastTimestamp | tail -60
-          k -n keda logs -l app.kubernetes.io/name=keda-add-ons-http --all-containers --tail=40 --prefix
+          k -n keda get pods --show-labels
           psql "$DATABASE_URL_OWNER" -c "SELECT e.region, e.status AS environment, d.trigger, d.status, d.switched_at IS NOT NULL AS switched, d.failure_reason FROM deployments d JOIN environments e ON e.id = d.environment_id ORDER BY d.queued_at" || true

@@ -105,8 +105,50 @@ pub struct World {
     artifact: Uuid,
     profile: Uuid,
     ca: PathBuf,
-    // Stopped when this is dropped.
-    _workers: Vec<Child>,
+    workers: Vec<Child>,
+}
+
+/// Clears up, so that one test's app does not take up the next one's room, or have its
+/// pods stopped by the next one's controller, which takes any environment it does not
+/// look after for one that is paused.
+///
+/// After a failure it first prints what the cluster made of the app. Not at the end of
+/// the run, by when the events that explain it have been pushed out by later tests'.
+impl Drop for World {
+    fn drop(&mut self) {
+        for worker in &mut self.workers {
+            let _ = worker.start_kill();
+        }
+
+        let namespace = self.namespace();
+        let kubectl = |args: &[&str]| {
+            let _ = std::process::Command::new(root().join(".bin/kubectl"))
+                .args(["--context", "k3d-ryokai"])
+                .args(args)
+                .stdin(Stdio::null())
+                .status();
+        };
+        if std::thread::panicking() {
+            println!("\n=== what the cluster made of {namespace}");
+            for what in [
+                "deployments,replicasets,pods,httpscaledobjects",
+                "resourcequota",
+            ] {
+                kubectl(&["-n", &namespace, "get", what, "-o", "wide"]);
+            }
+            kubectl(&["-n", &namespace, "describe", "resourcequota"]);
+            kubectl(&[
+                "-n",
+                &namespace,
+                "get",
+                "events",
+                "--sort-by=.lastTimestamp",
+            ]);
+            println!("===\n");
+        }
+        kubectl(&["delete", "namespace", &namespace, "--wait=false"]);
+        let _ = std::fs::remove_file(&self.ca);
+    }
 }
 
 /// The names in a list. Nothing matching is an empty list, but failing to ask is not:
@@ -214,7 +256,7 @@ impl World {
             artifact,
             profile,
             ca,
-            _workers: workers,
+            workers,
         }
     }
 
@@ -226,6 +268,25 @@ impl World {
     pub async fn get(&self, args: &[&str]) -> String {
         let namespace = self.namespace();
         read(&[&["-n", namespace.as_str()], args].concat()).await
+    }
+
+    /// What a pod has printed. Empty if it is not running yet, or has gone; anything
+    /// else that stops it being read is a failure, not a pod that printed nothing.
+    pub async fn log_of(&self, pod: &str) -> String {
+        let namespace = self.namespace();
+        let output = kubectl(&["-n", &namespace, "logs", pod]).await;
+        if output.status.success() {
+            return String::from_utf8_lossy(&output.stdout).into_owned();
+        }
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("not found")
+                || error.contains("NotFound")
+                || error.contains("waiting to start")
+                || error.contains("ContainerCreating"),
+            "reading the log of {pod}: {error}"
+        );
+        String::new()
     }
 
     /// Saves the app's variables, as the settings page does: sealed, as a new version.
