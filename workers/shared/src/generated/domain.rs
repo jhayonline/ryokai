@@ -1146,6 +1146,8 @@ pub struct Environment {
     pub sleep_blocker: SleepBlocker,
     /// The revision currently meant to be serving. Null before the first deploy. Set by a deploy or a rollback; the controller makes the cluster match it.
     pub active_revision_id: Option<Uuid>,
+    /// When a customer last retried a rollback that had not started.
+    pub restart_requested_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     /// Set when soft-deleted; excluded from every default query.

@@ -45,6 +45,7 @@ mod m0042_secret_bundles_append_only;
 mod m0043_hostnames_web_writes;
 mod m0044_settle_each_tick;
 mod m0045_build_takeovers;
+mod m0046_restart_requested;
 mod migration_support;
 pub mod postgres;
 
@@ -101,6 +102,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0043_hostnames_web_writes::Migration),
             Box::new(m0044_settle_each_tick::Migration),
             Box::new(m0045_build_takeovers::Migration),
+            Box::new(m0046_restart_requested::Migration),
         ]
     }
 }
