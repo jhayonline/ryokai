@@ -6,10 +6,11 @@
 //! depends on. The grants in migration 0010 enforce that; this module simply never
 //! asks.
 
-use crate::desired::{Environment, Process};
+use crate::desired::{Check, Datastore, Environment, Process};
 use crate::secrets;
 use anyhow::{Context, Result};
-use std::collections::HashMap;
+use ryokai_shared::{CONNECTED_DATASTORE, naming::datastore_variable};
+use std::collections::{BTreeMap, HashMap};
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
@@ -120,10 +121,68 @@ impl Store {
             })
             .collect();
         for environment in &mut environments {
-            environment.check = checks.remove(&environment.environment_id);
+            if let Some((deployment, release)) = checks.remove(&environment.environment_id) {
+                environment.check = Some(self.check(deployment, release, secret_key).await?);
+            }
         }
 
         Ok(environments)
+    }
+
+    /// A release's check, with what its copy uses in place of the real thing.
+    async fn check(
+        &self,
+        deployment_id: Uuid,
+        release: Box<Environment>,
+        secret_key: &[u8; 32],
+    ) -> Result<Check> {
+        let sql = format!(
+            "SELECT d.name, d.engine::text AS engine, d.database_name, d.role_name
+             FROM datastores d
+             WHERE d.environment_id = $1 AND {CONNECTED_DATASTORE}
+             ORDER BY d.id"
+        );
+        let datastores = self
+            .client
+            .query(sql.as_str(), &[&release.environment_id])
+            .await
+            .context("loading the datastores a check must not use")?
+            .iter()
+            .map(|row| Datastore {
+                variable: datastore_variable(row.get("name"), row.get("engine")),
+                database_name: row.get("database_name"),
+                role_name: row.get("role_name"),
+            })
+            .collect();
+
+        let row = self
+            .client
+            .query_one(
+                "SELECT EXISTS (
+                            SELECT 1 FROM release_check_data
+                             WHERE deployment_id = $1
+                               AND ready_at IS NOT NULL AND removed_at IS NULL
+                        ) AS data_ready,
+                        (SELECT encrypted_values FROM release_check_variables
+                          WHERE environment_id = $2) AS encrypted_values",
+                &[&deployment_id, &release.environment_id],
+            )
+            .await
+            .context("loading what a check uses")?;
+        let values = match row.get::<_, Option<Vec<u8>>>("encrypted_values") {
+            None => BTreeMap::new(),
+            Some(sealed) => secrets::decrypt(secret_key, &sealed).with_context(|| {
+                format!("check values for environment {}", release.environment_id)
+            })?,
+        };
+
+        Ok(Check {
+            deployment_id,
+            release,
+            datastores,
+            data_ready: row.get("data_ready"),
+            values,
+        })
     }
 
     /// Every environment as it is, or would be, with the revision `revision` selects,

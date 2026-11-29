@@ -259,7 +259,7 @@ impl Reconciler {
     async fn reconcile_check(&self, env: &Environment, namespace: &str) -> Result<()> {
         let deployments: Api<Deployment> = Api::namespaced(self.client.clone(), namespace);
 
-        let (Some((_, release)), Some(copy)) = (&env.check, objects::check(env)) else {
+        let Some((secret, copy)) = objects::check(env) else {
             return match deployments
                 .delete(naming::CHECK, &DeleteParams::default())
                 .await
@@ -271,14 +271,10 @@ impl Reconciler {
         };
 
         let apply = PatchParams::apply(FIELD_MANAGER).force();
-        if let Some(variables) = objects::variables_secret(release, None)
-            && let Some(secret) = objects::secret(release, &variables)
-        {
-            Api::<Secret>::namespaced(self.client.clone(), namespace)
-                .patch(&variables, &apply, &Patch::Apply(&secret))
-                .await
-                .context("applying the variables of the release being checked")?;
-        }
+        Api::<Secret>::namespaced(self.client.clone(), namespace)
+            .patch(&secret.name_any(), &apply, &Patch::Apply(&secret))
+            .await
+            .context("applying the variables of the release being checked")?;
         deployments
             .patch(naming::CHECK, &apply, &Patch::Apply(&copy))
             .await

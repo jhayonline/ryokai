@@ -5,17 +5,18 @@
 //! be scheduled — is testable without a cluster. The reconciler's only job is then to
 //! apply what these return.
 
-use crate::desired::{Environment, Process};
+use crate::desired::{Check, Environment, Process};
 use crate::naming;
 use crate::sizes;
 use k8s_openapi::api::apps::v1::{
     Deployment, DeploymentSpec, DeploymentStrategy, RollingUpdateDeployment,
 };
 use k8s_openapi::api::core::v1::{
-    Capabilities, Container, ContainerPort, EnvFromSource, EnvVar, HTTPGetAction, LimitRange,
-    LimitRangeItem, LimitRangeSpec, Namespace, Pod, PodSecurityContext, PodSpec, PodTemplateSpec,
-    Probe, ResourceQuota, ResourceQuotaSpec, SeccompProfile, Secret, SecretEnvSource,
-    SecurityContext, Service, ServicePort, ServiceSpec, TCPSocketAction,
+    Capabilities, Container, ContainerPort, EnvFromSource, EnvVar, EnvVarSource, HTTPGetAction,
+    LimitRange, LimitRangeItem, LimitRangeSpec, Namespace, Pod, PodSecurityContext, PodSpec,
+    PodTemplateSpec, Probe, ResourceQuota, ResourceQuotaSpec, SeccompProfile, Secret,
+    SecretEnvSource, SecretKeySelector, SecurityContext, Service, ServicePort, ServiceSpec,
+    TCPSocketAction,
 };
 use k8s_openapi::api::networking::v1::{
     HTTPIngressPath, HTTPIngressRuleValue, IPBlock, Ingress, IngressBackend, IngressRule,
@@ -175,7 +176,7 @@ pub fn resource_quota(env: &Environment) -> ResourceQuota {
     let check = env
         .check
         .iter()
-        .filter_map(|(_, release)| release.web())
+        .filter_map(|check| check.release.web())
         .chain(env.web())
         .map(|web| sizes::resolve(&web.size))
         .max_by_key(|size| size.memory_mi);
@@ -537,8 +538,8 @@ pub const CHECKING_LABEL: &str = "ryokai.dev/checking-deployment";
 
 /// A copy of the web process as a release would run it, to see whether it starts.
 ///
-/// The same image, command, variables, size and probes, and the same network policies,
-/// so that it can fail in the same ways. But its process label is its own: the Service
+/// The same image, command, size and probes, and the same network policies, so that it
+/// can fail in the same ways. Its process label is its own: the Service
 /// does not select it, so it gets no traffic, and the environment's own Deployment and
 /// the sleeper leave it alone.
 ///
@@ -551,15 +552,78 @@ pub const CHECKING_LABEL: &str = "ryokai.dev/checking-deployment";
 /// Only the web process. A worker has no probe to pass, and a second one would start
 /// taking jobs.
 ///
+/// Starting it runs the customer's code, which often changes the database. So it never
+/// gets the real datastores' connection strings, only those of its own copies, and it
+/// is not started until they are ready. Its variables are [`check_variables`]. They are
+/// in a Secret of its own, returned with it, which must be applied first.
+///
 /// One pod at a time, and a new one for each deployment, so that one check is never
 /// decided by a pod left from another. None while suspended.
 #[must_use]
-pub fn check(env: &Environment) -> Option<Deployment> {
-    let (deployment_id, release) = env.check.as_ref()?;
+pub fn check(env: &Environment) -> Option<(Secret, Deployment)> {
+    let check = env.check.as_ref()?;
+    let release = &check.release;
     let web = release.web()?;
 
-    let mut copy = deployment(release, web, variables_secret(release, None).as_deref());
+    if !check.datastores.is_empty() && !check.data_ready {
+        return None;
+    }
+
+    let name = naming::check_variables_secret(check.deployment_id, release.revision_id);
+    let (variables, copied) = check_variables(check);
+    let secret = Secret {
+        metadata: meta(release, &name),
+        string_data: Some(variables),
+        type_: Some("Opaque".to_owned()),
+        ..Secret::default()
+    };
+
+    let mut copy = deployment(release, web, Some(&name));
     copy.metadata.name = Some(naming::CHECK.to_owned());
+
+    let datastores = naming::check_datastore_secret(check.deployment_id);
+    for container in &mut copy.spec.as_mut()?.template.spec.as_mut()?.containers {
+        let sources = container.env_from.get_or_insert_default();
+        sources.retain(|source| {
+            source
+                .secret_ref
+                .as_ref()
+                .is_none_or(|secret| secret.name != naming::DATASTORE_SECRET)
+        });
+        if !check.datastores.is_empty() {
+            // First, as the real one is. Required: without it, the pod must not start.
+            sources.insert(
+                0,
+                EnvFromSource {
+                    secret_ref: Some(SecretEnvSource {
+                        name: datastores.clone(),
+                        optional: Some(false),
+                    }),
+                    ..EnvFromSource::default()
+                },
+            );
+        }
+
+        let variables = container.env.get_or_insert_default();
+        variables.push(EnvVar {
+            name: "RYOKAI_RELEASE_CHECK".to_owned(),
+            value: Some("1".to_owned()),
+            ..EnvVar::default()
+        });
+        variables.extend(copied.iter().map(|(name, key)| EnvVar {
+            name: name.clone(),
+            value_from: Some(EnvVarSource {
+                secret_key_ref: Some(SecretKeySelector {
+                    name: datastores.clone(),
+                    key: key.clone(),
+                    // One being removed has no copy. The variable is then not set.
+                    optional: Some(true),
+                }),
+                ..EnvVarSource::default()
+            }),
+            ..EnvVar::default()
+        }));
+    }
 
     let spec = copy.spec.as_mut()?;
     spec.replicas = Some(i32::from(!env.suspended));
@@ -601,10 +665,41 @@ pub fn check(env: &Environment) -> Option<Deployment> {
                 "app.kubernetes.io/name".to_owned(),
                 naming::CHECK.to_owned(),
             ),
-            (CHECKING_LABEL.to_owned(), deployment_id.to_string()),
+            (CHECKING_LABEL.to_owned(), check.deployment_id.to_string()),
         ]);
 
-    Some(copy)
+    Some((secret, copy))
+}
+
+/// A check's variables: the revision's, with the customer's values for checks in place
+/// of any with the same name. And those that must come from its own datastores instead,
+/// each with the variable it is a copy of.
+///
+/// Those are for customers who have put a real connection string in a variable of their
+/// own, because many frameworks only look for `DATABASE_URL`. It is known by the name of
+/// the database or role in it, which nothing else has. A URL is replaced by the check's
+/// own. Part of one, such as a user name, has nothing to be replaced with, so it is
+/// left out: the check fails, rather than use the real data.
+fn check_variables(check: &Check) -> (BTreeMap<String, String>, Vec<(String, String)>) {
+    let mut variables = check.release.env_vars.clone().unwrap_or_default();
+    variables.extend(check.values.clone());
+
+    let mut copied = Vec::new();
+    variables.retain(|name, value| {
+        let real = check.datastores.iter().find(|datastore| {
+            [&datastore.database_name, &datastore.role_name]
+                .into_iter()
+                .any(|real| !real.is_empty() && value.contains(real.as_str()))
+        });
+        if let Some(real) = real
+            && value.contains("://")
+            && *name != real.variable
+        {
+            copied.push((name.clone(), real.variable.clone()));
+        }
+        real.is_none()
+    });
+    (variables, copied)
 }
 
 /// Which of a namespace's Secrets are sets of variables that nothing needs any more.
@@ -1175,6 +1270,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use crate::desired::Datastore;
     use k8s_openapi::api::apps::v1::DeploymentStatus;
 
     const VARIABLES: Uuid = Uuid::from_u128(0x801);
@@ -1737,27 +1833,159 @@ mod tests {
     /// `env()`, checking `release` for deployment 9.
     fn checking(release: Environment) -> Environment {
         let mut checking = env();
-        checking.check = Some((Uuid::from_u128(9), Box::new(release)));
+        checking.check = Some(Check {
+            deployment_id: Uuid::from_u128(9),
+            release: Box::new(release),
+            datastores: Vec::new(),
+            data_ready: false,
+            values: BTreeMap::new(),
+        });
         checking
     }
 
+    fn copy(env: &Environment) -> Option<Deployment> {
+        check(env).map(|(_, copy)| copy)
+    }
+
+    /// `checking(release)`, for an application with a managed database.
+    fn checking_with_a_database(ready: bool, variables: &[(&str, &str)]) -> Environment {
+        let mut release = with_variables(2, 2);
+        release.datastores = "d".to_owned();
+        release.env_vars = Some(
+            variables
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+        );
+        let mut checked = checking(release);
+        let check = checked.check.as_mut().unwrap();
+        check.data_ready = ready;
+        check.datastores = vec![Datastore {
+            variable: "MAIN_DATABASE_URL".to_owned(),
+            database_name: "db_1a".to_owned(),
+            role_name: "app_1a".to_owned(),
+        }];
+        checked
+    }
+
     #[test]
-    fn a_check_runs_what_the_release_would() {
+    fn a_check_runs_what_the_release_would_apart_from_its_data() {
         let release = with_variables(2, 2);
-        let copy = check(&checking(release.clone())).expect("a check");
+        let (secret, copy) = check(&checking(release.clone())).expect("a check");
         let real = released(&release, &web());
         let pod = |deployment: &Deployment| {
-            deployment
+            let mut pod = deployment
                 .spec
                 .as_ref()
                 .and_then(|spec| spec.template.spec.clone())
-                .expect("a pod")
+                .expect("a pod");
+            for container in &mut pod.containers {
+                container.env_from = None;
+                container
+                    .env
+                    .get_or_insert_default()
+                    .retain(|variable| variable.name != "RYOKAI_RELEASE_CHECK");
+            }
+            pod
         };
 
         assert_eq!(pod(&copy), pod(&real));
+        assert_eq!(secret.string_data, release.env_vars);
+        // Its own Secret, and not the real datastores' even if one is added later.
+        let name = secret.metadata.name.expect("a name");
+        assert_eq!(reads(&copy), std::slice::from_ref(&name));
+        assert!(naming::is_variables_secret(&name), "or it is never removed");
+        assert_ne!(Some(name), variables_secret(&release, None));
+    }
+
+    #[test]
+    fn a_check_is_told_it_is_one_and_nothing_else_is() {
+        let told = |deployment: &Deployment| {
+            deployment
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.template.spec.as_ref())
+                .and_then(|pod| pod.containers[0].env.as_ref())
+                .is_some_and(|env| env.iter().any(|v| v.name == "RYOKAI_RELEASE_CHECK"))
+        };
+        let checked = checking(with_variables(2, 2));
+        assert!(told(&copy(&checked).expect("a check")));
+        assert!(!told(&released(&checked, &web())));
+    }
+
+    #[test]
+    fn a_check_waits_for_data_of_its_own_and_never_gets_the_real_data() {
+        assert_eq!(check(&checking_with_a_database(false, &[])), None);
+
+        let checked = checking_with_a_database(true, &[]);
+        let copy = copy(&checked).expect("a check");
+        let own = naming::check_datastore_secret(Uuid::from_u128(9));
+        assert_eq!(reads(&copy)[0], own);
+        assert!(!reads(&copy).contains(&naming::DATASTORE_SECRET.to_owned()));
+
+        // It must not start without it.
+        let sources = copy.spec.unwrap().template.spec.unwrap().containers[0]
+            .env_from
+            .clone()
+            .unwrap();
+        assert!(
+            sources
+                .iter()
+                .all(|source| source.secret_ref.as_ref().unwrap().optional == Some(false))
+        );
+    }
+
+    #[test]
+    fn a_real_connection_string_in_a_variable_is_not_used_in_a_check() {
+        let mut checked = checking_with_a_database(
+            true,
+            &[
+                ("DATABASE_URL", "postgresql://app_1a:pw@host/db_1a?x=1"),
+                ("MAIN_DATABASE_URL", "postgresql://app_1a:pw@host/db_1a"),
+                ("PGUSER", "app_1a"),
+                ("OTHER_URL", "postgresql://me:pw@example.com/mine"),
+                ("STRIPE_KEY", "live"),
+                ("KEPT", "same"),
+            ],
+        );
+        let set = checked.check.as_mut().unwrap();
+        set.values = BTreeMap::from([
+            ("STRIPE_KEY".to_owned(), "test".to_owned()),
+            // Even one given for checks.
+            (
+                "READ_URL".to_owned(),
+                "postgresql://app_1a@host/x".to_owned(),
+            ),
+        ]);
+
+        let (secret, copy) = check(&checked).expect("a check");
         assert_eq!(
-            reads(&copy).last(),
-            Some(&naming::variables_secret(Uuid::from_u128(2)))
+            secret.string_data.unwrap(),
+            BTreeMap::from(
+                [
+                    ("KEPT", "same"),
+                    ("OTHER_URL", "postgresql://me:pw@example.com/mine"),
+                    ("STRIPE_KEY", "test"),
+                ]
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            )
+        );
+
+        let own = naming::check_datastore_secret(Uuid::from_u128(9));
+        let copied: Vec<_> = copy.spec.unwrap().template.spec.unwrap().containers[0]
+            .env
+            .iter()
+            .flatten()
+            .filter_map(|variable| {
+                let key = variable.value_from.as_ref()?.secret_key_ref.as_ref()?;
+                assert_eq!(key.name, own);
+                Some((variable.name.clone(), key.key.clone()))
+            })
+            .collect();
+        assert_eq!(
+            copied,
+            ["DATABASE_URL", "READ_URL"]
+                .map(|name| (name.to_owned(), "MAIN_DATABASE_URL".to_owned()))
         );
     }
 
@@ -1784,7 +2012,7 @@ mod tests {
         };
         let ordinary = probes(&released(&env(), &web()));
 
-        let copy = check(&checked).expect("a check");
+        let copy = copy(&checked).expect("a check");
         assert_eq!(probes(&copy).0, ordinary.0, "it must still start");
         assert_eq!(probes(&copy).1.as_deref(), Some("/ready?deep=1"));
         // Once switched to, and what is running meanwhile.
@@ -1795,7 +2023,7 @@ mod tests {
     #[test]
     fn a_check_gets_no_traffic_and_is_nobody_elses_pod() {
         let checked = checking(with_variables(2, 2));
-        let copy = check(&checked).expect("a check").spec.expect("spec");
+        let copy = copy(&checked).expect("a check").spec.expect("spec");
         let labels = copy
             .template
             .metadata
@@ -1827,9 +2055,9 @@ mod tests {
     fn each_deployment_is_checked_by_a_pod_of_its_own() {
         let first = checking(with_variables(2, 2));
         let mut second = first.clone();
-        second.check.as_mut().unwrap().0 = Uuid::from_u128(10);
+        second.check.as_mut().unwrap().deployment_id = Uuid::from_u128(10);
 
-        let spec = |env: &Environment| check(env).and_then(|copy| copy.spec).expect("spec");
+        let spec = |env: &Environment| copy(env).and_then(|copy| copy.spec).expect("spec");
         assert_ne!(spec(&first).template, spec(&second).template);
         // The old one goes first, and the selector, which cannot change, does not.
         assert_eq!(
@@ -1850,7 +2078,7 @@ mod tests {
     fn nothing_is_checked_while_suspended() {
         let mut suspended = checking(with_variables(2, 2));
         suspended.suspended = true;
-        let copy = check(&suspended).and_then(|copy| copy.spec);
+        let copy = copy(&suspended).and_then(|copy| copy.spec);
         assert_eq!(copy.and_then(|spec| spec.replicas), Some(0));
     }
 

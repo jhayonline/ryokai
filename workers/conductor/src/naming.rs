@@ -18,7 +18,7 @@ const PART: usize = 16;
 /// Hex characters of environment-id digest appended to a hostname.
 const DIGEST: usize = 6;
 
-pub use ryokai_shared::naming::DATASTORE_SECRET;
+pub use ryokai_shared::naming::{DATASTORE_SECRET, check_datastore_secret};
 
 /// The Ingress carrying the names that redirect to the canonical one.
 pub const REDIRECT_INGRESS: &str = "web-redirect";
@@ -158,6 +158,22 @@ pub const SHARED_SECRET: &str = "env-vars";
 #[must_use]
 pub fn variables_secret(variables: Uuid) -> String {
     format!("{SHARED_SECRET}-{variables}")
+}
+
+/// The Secret holding the variables of a check's copy, which are not quite those of the
+/// revision it runs.
+///
+/// One for each deployment and revision, so that no copy ever reads another's. Named
+/// like any set of variables, so it is removed like one.
+#[must_use]
+pub fn check_variables_secret(deployment: Uuid, revision: Uuid) -> String {
+    let digest = Sha256::new()
+        .chain_update(deployment)
+        .chain_update(revision)
+        .finalize();
+    let mut id = [0; 16];
+    id.copy_from_slice(&digest[..16]);
+    variables_secret(Uuid::from_bytes(id))
 }
 
 /// Whether a Secret holds variables, as opposed to a certificate or a datastore's
