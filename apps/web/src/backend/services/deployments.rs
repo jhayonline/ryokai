@@ -531,7 +531,11 @@ pub async fn roll_back(
     tx.conn()
         .execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "UPDATE environments SET active_revision_id = $2, status = 'deploying' WHERE id = $1",
+            // Only the treasury lifts a suspension.
+            "UPDATE environments
+             SET active_revision_id = $2,
+                 status = CASE WHEN status = 'suspended' THEN status ELSE 'deploying' END
+             WHERE id = $1",
             [environment_id.into(), revision_id.into()],
         ))
         .await?;

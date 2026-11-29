@@ -189,7 +189,10 @@ impl Store {
         transaction
             .execute(
                 "UPDATE environments
-                 SET active_revision_id = $2, status = 'deploying', updated_at = now()
+                 SET active_revision_id = $2,
+                     -- Only the treasury lifts a suspension.
+                     status = CASE WHEN status = 'suspended' THEN status ELSE 'deploying' END,
+                     updated_at = now()
                  WHERE id = $1",
                 &[&work.environment_id, &revision_id],
             )
@@ -356,7 +359,9 @@ impl Store {
                 // implicit conversion.
                 "UPDATE environments
                  SET active_revision_id = $2,
-                     status = (CASE WHEN $2::uuid IS NULL THEN 'failed' ELSE 'deploying' END)
+                     status = (CASE WHEN status = 'suspended' THEN 'suspended'
+                                    WHEN $2::uuid IS NULL THEN 'failed'
+                                    ELSE 'deploying' END)
                               ::environment_status,
                      updated_at = now()
                  WHERE id = $1 AND active_revision_id = $3",
