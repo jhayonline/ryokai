@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod audit;
 pub mod billing;
+pub mod check_values;
 pub mod datastores;
 pub mod deployments;
 pub mod domains;

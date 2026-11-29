@@ -12,8 +12,8 @@ use crate::backend::{
     mailers::team::{self as team_mail, TeamMail, TeamMailKind},
     models::enums::MemberRole,
     services::{
-        Refused, RequestContext, deployments, environments, github as github_service, memberships,
-        projects, secrets, workspaces,
+        Refused, RequestContext, check_values, deployments, environments, github as github_service,
+        memberships, projects, secrets, workspaces,
     },
 };
 
@@ -385,6 +385,40 @@ pub fn secret_key(ctx: &AppContext) -> loco_rs::Result<[u8; 32]> {
     secrets::key_from_env(matches!(
         ctx.environment,
         loco_rs::environment::Environment::Production
+    ))
+}
+
+/// Sets one of the values used only in release checks, or removes it if there is none.
+///
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+#[allow(clippy::too_many_arguments)]
+pub async fn change_check_value(
+    ctx: &AppContext,
+    workspace_id: Uuid,
+    actor: &CurrentUser,
+    environment_id: Uuid,
+    name: &str,
+    value: Option<&str>,
+    request: RequestContext,
+) -> loco_rs::Result<Result<(), WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    let key = secret_key(ctx)?;
+    Ok(refused(
+        check_values::change(
+            &ctx.db,
+            &key,
+            workspace_id,
+            actor.user_id,
+            environment_id,
+            name,
+            value,
+            Some(request),
+        )
+        .await?,
     ))
 }
 

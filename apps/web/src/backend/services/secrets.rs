@@ -44,7 +44,12 @@ const TAG_LEN: usize = 16;
 
 /// Names Ryokai sets itself. Shadowing `PORT` makes the site listen where its
 /// Service does not point: it builds, starts, and never becomes ready.
-pub const RESERVED: [&str; 3] = ["PORT", "RYOKAI_ENVIRONMENT", "RYOKAI_REVISION"];
+pub const RESERVED: [&str; 4] = [
+    "PORT",
+    "RYOKAI_ENVIRONMENT",
+    "RYOKAI_REVISION",
+    "RYOKAI_RELEASE_CHECK",
+];
 
 /// A Kubernetes Secret holds at most 1 MB; these keep a set well inside it.
 pub const MAX_VARIABLES: usize = 100;
@@ -203,11 +208,11 @@ pub struct Saved {
     pub count: usize,
 }
 
-fn invalid(field: &'static str, message: String) -> Refused {
+pub(super) fn invalid(field: &'static str, message: String) -> Refused {
     Refused::Invalid(vec![FieldError { field, message }])
 }
 
-async fn allowed(
+pub(super) async fn allowed(
     db: &DatabaseConnection,
     workspace_id: Uuid,
     actor: Uuid,
@@ -226,7 +231,7 @@ async fn allowed(
 /// Whether the environment exists in this workspace. With `lock`, it is also held
 /// until the transaction ends, so two changes to one environment's variables happen
 /// one after the other and neither is lost.
-async fn environment_exists(
+pub(super) async fn environment_exists(
     tx: &ScopedTx,
     workspace_id: Uuid,
     environment_id: Uuid,
@@ -350,6 +355,36 @@ pub async fn reveal(
     Ok(Ok(value))
 }
 
+/// Refuses a name or a value that cannot be saved.
+pub(super) fn acceptable(name: &str, value: &str) -> Result<(), Refused> {
+    if let Some(complaint) = complaint_about(name) {
+        return Err(invalid("name", complaint));
+    }
+    if value.len() > MAX_VALUE_BYTES {
+        return Err(invalid(
+            "value",
+            format!("Values can be at most {} KB.", MAX_VALUE_BYTES / 1024),
+        ));
+    }
+    Ok(())
+}
+
+/// Adds or replaces one value in a set, unless the set is full.
+pub(super) fn insert(
+    values: &mut BTreeMap<String, String>,
+    name: &str,
+    value: &str,
+) -> Result<(), Refused> {
+    if !values.contains_key(name) && values.len() >= MAX_VARIABLES {
+        return Err(invalid(
+            "name",
+            format!("An environment can have at most {MAX_VARIABLES} variables."),
+        ));
+    }
+    values.insert(name.to_owned(), value.to_owned());
+    Ok(())
+}
+
 /// Adds a variable, or replaces its value. Writes the next version.
 ///
 /// # Errors
@@ -366,14 +401,8 @@ pub async fn set(
     value: &str,
     request: Option<RequestContext>,
 ) -> loco_rs::Result<Result<Saved, Refused>> {
-    if let Some(complaint) = complaint_about(name) {
-        return Ok(Err(invalid("name", complaint)));
-    }
-    if value.len() > MAX_VALUE_BYTES {
-        return Ok(Err(invalid(
-            "value",
-            format!("Values can be at most {} KB.", MAX_VALUE_BYTES / 1024),
-        )));
+    if let Err(refused) = acceptable(name, value) {
+        return Ok(Err(refused));
     }
     change(
         db,
@@ -382,16 +411,7 @@ pub async fn set(
         actor,
         environment_id,
         request,
-        |values| {
-            if !values.contains_key(name) && values.len() >= MAX_VARIABLES {
-                return Err(invalid(
-                    "name",
-                    format!("An environment can have at most {MAX_VARIABLES} variables."),
-                ));
-            }
-            values.insert(name.to_owned(), value.to_owned());
-            Ok(())
-        },
+        |values| insert(values, name, value),
     )
     .await
 }

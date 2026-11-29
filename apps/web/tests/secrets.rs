@@ -330,3 +330,105 @@ fn a_pasted_env_file_is_read_line_by_line() {
     assert!(problems[1].starts_with("Line 3:"));
     assert!(problems[2].contains("PORT is set by Ryokai"));
 }
+
+#[tokio::test]
+async fn values_for_checks_are_sealed_kept_apart_and_never_shown() {
+    use ryokai_web_ui::backend::services::check_values;
+
+    let app = boot().await;
+    let change = |workspace, actor, name, value| {
+        check_values::change(
+            app.app_db(),
+            &KEY,
+            workspace,
+            actor,
+            WEB_ENV,
+            name,
+            value,
+            None,
+        )
+    };
+    set(&app, OWNER, "DATABASE_URL", "real").await.unwrap();
+
+    for (name, value) in [
+        ("DATABASE_URL", "first"),
+        ("STRIPE_KEY", "test"),
+        ("DATABASE_URL", "second"),
+    ] {
+        change(MINE, OWNER, name, Some(value))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(
+        check_values::list(app.app_db(), &KEY, MINE, OBSERVER, WEB_ENV)
+            .await
+            .unwrap()
+            .unwrap(),
+        ["DATABASE_URL", "STRIPE_KEY"]
+    );
+    change(MINE, OWNER, "STRIPE_KEY", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        change(MINE, OWNER, "STRIPE_KEY", None).await.unwrap(),
+        Err(Refused::NotFound)
+    );
+
+    let sealed: Vec<u8> = app
+        .owner()
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT encrypted_values FROM release_check_variables".to_owned(),
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "encrypted_values")
+        .unwrap();
+    assert_eq!(
+        secrets::open(&KEY, &sealed).unwrap(),
+        map(&[("DATABASE_URL", "second")])
+    );
+    // What the live site uses is as it was, and no new version of it was made.
+    assert_eq!(stored(&app, 1).await, map(&[("DATABASE_URL", "real")]));
+    let listing = secrets::list(app.app_db(), &KEY, MINE, OWNER, WEB_ENV)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(listing.version, 1);
+
+    // The same people, and nobody from another workspace.
+    assert!(matches!(
+        change(MINE, OBSERVER, "A", Some("b")).await.unwrap(),
+        Err(Refused::Forbidden(_))
+    ));
+    for workspace in [MINE, THEIRS] {
+        assert_eq!(
+            change(workspace, STRANGER, "A", Some("b")).await.unwrap(),
+            Err(Refused::NotFound)
+        );
+    }
+    assert!(matches!(
+        change(MINE, OWNER, "RYOKAI_RELEASE_CHECK", Some("0"))
+            .await
+            .unwrap(),
+        Err(Refused::Invalid(_))
+    ));
+
+    let logged: String = app
+        .owner()
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT string_agg(concat(before, after), ' ') AS logged FROM audit_log_entries"
+                .to_owned(),
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "logged")
+        .unwrap();
+    assert!(logged.contains("release_check"));
+    assert!(!logged.contains("second"));
+}
