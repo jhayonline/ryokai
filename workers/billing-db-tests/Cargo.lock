@@ -3213,6 +3213,7 @@ dependencies = [
  "ryokai-forge",
  "ryokai-meter",
  "ryokai-migration",
+ "ryokai-releaser",
  "ryokai-treasury",
  "sea-orm-migration",
  "testcontainers",
@@ -3266,6 +3267,21 @@ dependencies = [
  "clap",
  "sea-orm-migration",
  "tokio",
+]
+
+[[package]]
+name = "ryokai-releaser"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "ryokai-shared",
+ "serde",
+ "tokio",
+ "tokio-postgres",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
