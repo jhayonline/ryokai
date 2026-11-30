@@ -1953,7 +1953,7 @@ html:has(.console) {
 
   .attention__text {
     margin-top: 0.3rem;
-    max-width: 68ch;
+    max-width: 58ch;
     font-size: 0.9375rem;
     text-wrap: pretty;
     color: var(--color-ink-soft);
@@ -2051,7 +2051,7 @@ html:has(.console) {
   }
 
   .state-panel__text {
-    max-width: 68ch;
+    max-width: 58ch;
     color: var(--color-ink);
   }
 
@@ -2133,7 +2133,7 @@ html:has(.console) {
 
   .outcome__text {
     margin-top: 0.25rem;
-    max-width: 68ch;
+    max-width: 58ch;
     color: var(--color-ink-soft);
     overflow-wrap: anywhere;
   }

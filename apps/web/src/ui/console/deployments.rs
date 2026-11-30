@@ -373,7 +373,7 @@ fn ReleaseAnywayForm(workspace: String, id: String) -> impl IntoView {
         <ActionForm action=release attr:class="mt-3">
             <input type="hidden" name="workspace" value=workspace/>
             <input type="hidden" name="id" value=id/>
-            <p class="max-w-prose text-sm text-ink-soft">
+            <p class="outcome__text">
                 "Releasing this anyway changes your real data. Your current version may fail while the new one starts, and rolling back may not fix your site, because a rollback does not undo changes to your data. If the only problem is that your current version's release check page is already failing, it may be safe. Your name is recorded."
             </p>
             <button
