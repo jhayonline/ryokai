@@ -56,6 +56,8 @@ pub enum Refused {
     StillStarting,
     /// What was asked for depends on something that has since changed.
     OutOfDate,
+    /// The environment is no longer set to the revision the person was shown.
+    MovedOn,
     /// Something about GitHub stood in the way.
     Github(GithubProblem),
     /// The workspace, or the thing in it, does not exist or is not visible to the

@@ -233,8 +233,11 @@ async fn roll_back(
         access.workspace.id,
         &user,
         environment,
-        body.revision_id,
-        body.variables,
+        deployments::Rollback {
+            revision_id: body.revision_id,
+            variables: body.variables,
+            replacing: deployments::Replacing::Anything,
+        },
         request_context(&headers),
     )
     .await??;

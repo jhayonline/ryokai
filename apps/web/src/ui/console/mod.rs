@@ -16,6 +16,7 @@ mod project_settings;
 mod projects;
 mod shell;
 mod workspace;
+mod versions;
 
 pub use audit::AuditPage;
 pub use databases::DatabasesPage;

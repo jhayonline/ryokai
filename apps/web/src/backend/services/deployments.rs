@@ -91,6 +91,41 @@ pub struct RevisionRow {
     /// Whether the environment's variables have changed since this was released, so
     /// that a rollback to it has to choose between them. See [`Variables`].
     pub variables_changed: bool,
+    /// When its code was built. Its number and `created_at` do not say how new the code
+    /// is: a rollback with newer variables gives old code a new revision.
+    pub built_at: DateTimeWithTimeZone,
+    /// The message of the commit it was built from, or empty.
+    pub message: String,
+    /// The newest attempt to release it that was not cancelled.
+    pub last: Option<LastRelease>,
+    /// Whether that was stopped for breaking the code the environment is still set to.
+    pub blocked: bool,
+}
+
+/// How an attempt to release a revision went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastRelease {
+    pub deployment_id: Uuid,
+    pub status: String,
+    pub failure_kind: Option<String>,
+}
+
+/// What a rollback is asked to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rollback {
+    pub revision_id: Uuid,
+    pub variables: Variables,
+    pub replacing: Replacing,
+}
+
+/// What the environment must still be set to for a rollback to go ahead.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Replacing {
+    /// Whatever it is set to now.
+    #[default]
+    Anything,
+    /// What the person was shown when they confirmed, or nothing.
+    Shown(Option<Uuid>),
 }
 
 /// Which variables a rollback runs an earlier revision's code with.
@@ -196,17 +231,18 @@ const ROW_FROM: &str = "FROM deployments d
      JOIN environments e ON e.id = d.environment_id
      JOIN projects p ON p.id = e.project_id";
 
-/// Whether deployment `d` of environment `e` may be released anyway.
-///
-/// It was stopped for breaking what was live, and that is still what it would replace:
-/// the same code is live, though perhaps with newer variables, nobody has deployed
-/// anything since, and nothing is being checked.
-const RELEASABLE_ANYWAY: &str = "(d.status = 'failed' AND d.breaks_previous
+/// Whether deployment `d` of environment `e` was stopped for breaking what was live, and
+/// that is still what it would replace: the same code, though perhaps with newer
+/// variables.
+const STILL_BREAKS: &str = "(d.status = 'failed' AND d.breaks_previous
      AND EXISTS (SELECT 1 FROM revisions live
                    JOIN revisions broken ON broken.artifact_id = live.artifact_id
                   WHERE live.id = e.active_revision_id
-                    AND broken.id = d.previous_revision_id)
-     AND NOT EXISTS (SELECT 1 FROM deployments newer
+                    AND broken.id = d.previous_revision_id))";
+
+/// Whether deployment `d` of environment `e`, which [`STILL_BREAKS`] what is live, may be
+/// released anyway: nobody has deployed anything since, and nothing is being checked.
+const NOTHING_SINCE: &str = "(NOT EXISTS (SELECT 1 FROM deployments newer
                       WHERE newer.environment_id = d.environment_id
                         AND newer.trigger <> 'rollback' AND newer.status <> 'cancelled'
                         AND (newer.queued_at, newer.id) > (d.queued_at, d.id))
@@ -324,7 +360,7 @@ pub async fn detail(
                 "SELECT {ROW_COLUMNS}, d.started_at, d.build_started_at, d.build_finished_at,
                         r.version AS revision_version, g.repository_full_name, a.image_digest,
                         d.failure_kind::text AS failure_kind,
-                        {RELEASABLE_ANYWAY} AS can_release_anyway
+                        ({STILL_BREAKS} AND {NOTHING_SINCE}) AS can_release_anyway
                  {ROW_FROM}
                  LEFT JOIN revisions r ON r.id = d.revision_id
                  LEFT JOIN git_sources g ON g.project_id = p.id
@@ -420,17 +456,40 @@ pub async fn revisions(
         .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             format!(
+                // The current one is always listed, however many are newer.
                 "SELECT r.id, r.version, a.source_commit, a.image_digest, r.created_at,
                         (e.active_revision_id = r.id) IS TRUE AS current,
                         r.secret_bundle_id IS DISTINCT FROM {NEWEST_VARIABLES}
                             AS variables_changed,
+                        a.created_at AS built_at,
+                        coalesce((SELECT built.source_message FROM deployments built
+                                   WHERE built.artifact_id = a.id
+                                     AND built.environment_id = e.id
+                                     AND built.source_message <> ''
+                                   ORDER BY built.queued_at LIMIT 1), '') AS message,
+                        last.id AS last_id, last.status AS last_status,
+                        last.failure_kind AS last_failure_kind,
+                        coalesce(last.still_breaks, false) AS blocked,
                         {REVISION_STATE}
                  FROM revisions r
                  JOIN artifacts a ON a.id = r.artifact_id
                  JOIN environments e ON e.id = r.environment_id
+                 LEFT JOIN LATERAL (
+                     SELECT d.id, d.status::text AS status,
+                            d.failure_kind::text AS failure_kind,
+                            {STILL_BREAKS} AS still_breaks
+                     FROM deployments d
+                     WHERE d.environment_id = e.id AND d.revision_id = r.id
+                       AND d.status <> 'cancelled'
+                     ORDER BY d.queued_at DESC, d.id DESC
+                     LIMIT 1
+                 ) last ON true
                  WHERE r.environment_id = $1 AND r.workspace_id = $2
-                 ORDER BY r.version DESC
-                 LIMIT 50"
+                   AND (r.id = e.active_revision_id
+                        OR r.id IN (SELECT newest.id FROM revisions newest
+                                     WHERE newest.environment_id = $1
+                                     ORDER BY newest.version DESC LIMIT 50))
+                 ORDER BY r.version DESC"
             ),
             [environment_id.into(), workspace_id.into()],
         ))
@@ -448,6 +507,17 @@ pub async fn revisions(
                 current: revision.try_get("", "current")?,
                 state: RevisionState::read(revision)?,
                 variables_changed: revision.try_get("", "variables_changed")?,
+                built_at: revision.try_get("", "built_at")?,
+                message: revision.try_get("", "message")?,
+                last: match revision.try_get::<Option<Uuid>>("", "last_id")? {
+                    Some(deployment_id) => Some(LastRelease {
+                        deployment_id,
+                        status: revision.try_get("", "last_status")?,
+                        failure_kind: revision.try_get("", "last_failure_kind")?,
+                    }),
+                    None => None,
+                },
+                blocked: revision.try_get("", "blocked")?,
             })
         })
         .collect::<loco_rs::Result<_>>()?;
@@ -463,6 +533,8 @@ pub struct Queued {
     /// For a rollback, the number of the revision being started. Not the one asked for
     /// when that one's code is run with newer variables.
     pub revision: Option<i32>,
+    /// For a rollback, whether it was switched to at once, without a check first.
+    pub at_once: bool,
 }
 
 /// What a new deploy cancels. A deployment already `releasing` is left to finish: it
@@ -589,6 +661,7 @@ pub async fn deploy(
         deployment_id,
         superseded,
         revision: None,
+        at_once: false,
     }))
 }
 
@@ -740,6 +813,9 @@ async fn with_newest_variables(
 /// to be replaced: Kubernetes waits longer and longer between attempts to start the old
 /// ones. Whatever is serving keeps doing so.
 ///
+/// Someone who confirmed it was shown what it would replace. If that has changed since,
+/// nothing is done (see [`Replacing`]).
+///
 /// # Errors
 ///
 /// Returns the database error if a query fails.
@@ -748,10 +824,14 @@ pub async fn roll_back(
     workspace_id: Uuid,
     actor: Uuid,
     environment_id: Uuid,
-    revision_id: Uuid,
-    variables: Variables,
+    rollback: Rollback,
     request: Option<RequestContext>,
 ) -> loco_rs::Result<Result<Queued, Refused>> {
+    let Rollback {
+        revision_id,
+        variables,
+        replacing,
+    } = rollback;
     let (tx, environment) = match deployer(db, workspace_id, actor, environment_id).await? {
         Ok(found) => found,
         Err(refused) => return Ok(Err(refused)),
@@ -762,6 +842,11 @@ pub async fn roll_back(
         return Ok(Err(Refused::NotFound));
     };
     let current: Option<Uuid> = environment.try_get("", "active_revision_id")?;
+    if let Replacing::Shown(shown) = replacing
+        && shown != current
+    {
+        return Ok(Err(Refused::MovedOn));
+    }
     if let Some(refused) = not_again(current, &asked) {
         return Ok(Err(refused));
     }
@@ -866,6 +951,7 @@ pub async fn roll_back(
         deployment_id,
         superseded,
         revision: Some(revision.version),
+        at_once,
     }))
 }
 
@@ -901,7 +987,8 @@ pub async fn release_anyway(
             DbBackend::Postgres,
             format!(
                 "SELECT d.revision_id {ROW_FROM}
-                 WHERE d.id = $1 AND d.environment_id = $2 AND {RELEASABLE_ANYWAY}"
+                 WHERE d.id = $1 AND d.environment_id = $2
+                   AND {STILL_BREAKS} AND {NOTHING_SINCE}"
             ),
             [stopped.into(), environment_id.into()],
         ))
@@ -973,6 +1060,7 @@ pub async fn release_anyway(
         deployment_id,
         superseded: 0,
         revision: None,
+        at_once: false,
     }))
 }
 

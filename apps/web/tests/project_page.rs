@@ -78,7 +78,9 @@ async fn seed(app: &TestApp, workspace: Uuid, with_picture: bool) {
              UPDATE environments SET active_revision_id = '{REV_2}' WHERE id = '{WEB_ENV}';
              INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, source_commit,
                                       source_message, framework, started_at, finished_at)
-                 VALUES ('{workspace}', '{WEB_ENV}', 'push', 'live', 'main', '{c1}', 'Ship the hero', 'nextjs', now(), now());",
+                 VALUES ('{workspace}', '{WEB_ENV}', 'push', 'live', 'main', '{c1}', 'Ship the hero', 'nextjs', now(), now());
+             UPDATE deployments d SET revision_id = r.id, artifact_id = r.artifact_id
+                 FROM revisions r WHERE r.id = '{REV_2}';",
             d1 = digest(1),
             c1 = commit('a'),
         ))
@@ -282,6 +284,7 @@ async fn deploy_roll_back_and_retake_answer_in_words() {
             ("workspace", "ama-studio".into()),
             ("environment_id", env.clone()),
             ("revision_id", REV_2.to_string()),
+            ("shown", REV_2.to_string()),
         ],
     )
     .await;
@@ -289,16 +292,86 @@ async fn deploy_roll_back_and_retake_answer_in_words() {
         serving.problem("").as_deref(),
         Some("That revision is already serving.")
     );
+    // Opening the confirmation does nothing: the form that does is inside it, and says
+    // what it does, to which version, and that data is not brought back.
+    let html = app
+        .get_as("/ama-studio/projects/web", &ama.req())
+        .await
+        .text()
+        .to_owned();
+    let opens = html.find("name=\"change-version\"").unwrap();
+    let confirm = &html[opens..opens + html[opens..].find("</details>").unwrap()];
+    for expected in [
+        "Roll back to revision 1?",
+        "This brings back code, not data. It won't undo database changes.",
+        "Current version",
+        "Revision 2",
+        "Ship the hero",
+        "Last attempt: Went live.",
+        "Change to",
+        "It uses your current variables.",
+        "Cancel",
+    ] {
+        let escaped = expected.replace('\'', "&#x27;");
+        assert!(
+            confirm.contains(expected) || confirm.contains(&escaped),
+            "missing {expected:?} in {confirm}"
+        );
+    }
+    assert!(confirm.find("</summary>") < confirm.find("<form"));
+    assert_eq!(
+        html.matches("/_fn/roll-back").count(),
+        1,
+        "no other way to do it"
+    );
+
+    // Nor is it done to something other than what was shown, or without saying what was.
+    let rollback_over = |shown: &'static str| {
+        submit(
+            "roll-back",
+            vec![
+                ("workspace", "ama-studio".into()),
+                ("environment_id", env.clone()),
+                ("revision_id", REV_1.to_string()),
+                ("shown", shown.into()),
+            ],
+        )
+    };
+    assert!(
+        rollback_over("")
+            .await
+            .problem("")
+            .unwrap()
+            .starts_with("Nothing was changed.")
+    );
+    let unsaid = app
+        .post_form(
+            "/_fn/roll-back",
+            &[
+                ("workspace", "ama-studio"),
+                ("environment_id", &env),
+                ("revision_id", &REV_1.to_string()),
+            ],
+            &ama.req(),
+            false,
+        )
+        .await;
+    assert_ne!(unsaid.status(), 200);
+
     let rolled = submit(
         "roll-back",
         vec![
             ("workspace", "ama-studio".into()),
             ("environment_id", env.clone()),
             ("revision_id", REV_1.to_string()),
+            ("shown", REV_2.to_string()),
         ],
     )
     .await;
-    assert!(rolled.notice.unwrap().starts_with("Rolling back"));
+    assert_eq!(
+        rolled.notice.as_deref(),
+        Some("Revision 1 is being checked. Your site switches to it if it passes.")
+    );
 
     // While it starts there is no button; once it has failed, there is.
     let page = || async {
@@ -314,6 +387,7 @@ async fn deploy_roll_back_and_retake_answer_in_words() {
                 ("workspace", "ama-studio".into()),
                 ("environment_id", env.clone()),
                 ("revision_id", REV_1.to_string()),
+                ("shown", REV_2.to_string()),
             ],
         )
     };
@@ -336,7 +410,7 @@ async fn deploy_roll_back_and_retake_answer_in_words() {
         .unwrap();
     let html = page().await;
     assert!(html.contains(">not started<") && html.contains("Try again"));
-    assert!(retry().await.notice.unwrap().starts_with("Rolling back"));
+    assert!(retry().await.notice.unwrap().contains("is being checked"));
 
     // It passes, and the release step switches to it.
     app.owner()
@@ -351,7 +425,7 @@ async fn deploy_roll_back_and_retake_answer_in_words() {
         .unwrap();
 
     // Once the variables change there are two ways to do it, and a warning.
-    assert!(!page().await.contains("with current variables"));
+    assert!(!page().await.contains("Which variables should it use?"));
     app.owner()
         .execute_unprepared(&format!(
             "INSERT INTO secret_bundles (workspace_id, environment_id, version, encrypted_values, key_count)
@@ -362,8 +436,10 @@ async fn deploy_roll_back_and_retake_answer_in_words() {
         .unwrap();
     let html = page().await;
     for expected in [
-        "Roll back with current variables",
-        "Roll back with its old variables",
+        "Which variables should it use?",
+        "Its old variables",
+        // Revision 2 is newer than what is now live, so this is not going back.
+        "Switch to revision 2?",
         "replaced because they leaked",
     ] {
         assert!(html.contains(expected), "missing {expected:?}");
@@ -377,6 +453,7 @@ async fn deploy_roll_back_and_retake_answer_in_words() {
                 ("workspace", "ama-studio".into()),
                 ("environment_id", env.clone()),
                 ("revision_id", REV_2.to_string()),
+                ("shown", REV_1.to_string()),
                 ("variables", variables.into()),
             ],
         )
@@ -384,9 +461,7 @@ async fn deploy_roll_back_and_retake_answer_in_words() {
     assert!(rollback("oldest").await.notice.is_none());
     assert_eq!(
         rollback("original").await.notice.as_deref(),
-        Some(
-            "Rolling back. Revision 2 is being checked, and your site switches to it once it starts."
-        )
+        Some("Revision 2 is being checked. Your site switches to it if it passes.")
     );
 
     let first = submit(

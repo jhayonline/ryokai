@@ -641,7 +641,7 @@ pub struct ProjectPage {
     /// "3 minutes ago", "Nov 22".
     pub published: Option<String>,
     pub picture: Picture,
-    pub revisions: Vec<RevisionLine>,
+    pub versions: Vec<super::versions::Version>,
     pub builds: Vec<BuildLine>,
     pub can_deploy: bool,
     /// One per open pull request.
@@ -676,21 +676,6 @@ pub enum Picture {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RevisionLine {
-    pub id: String,
-    pub version: i32,
-    /// Short commit and digest, `4b1df28 · sha256:918ce8733c9a`.
-    pub source: String,
-    /// `serving`, `starting`, `not started`, or empty.
-    pub state: String,
-    /// What the button does, `Roll back` or `Try again`; empty for no button, as it is
-    /// for anyone who may not deploy.
-    pub action: String,
-    /// Whether the variables have changed since, so there are two ways to do it.
-    pub variables_changed: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildLine {
     pub id: String,
     pub status: String,
@@ -706,7 +691,6 @@ pub async fn load_project(
     workspace: String,
     project: String,
 ) -> Result<Option<ProjectPage>, ServerFnError> {
-    use crate::backend::services::deployments::RevisionState;
     use crate::backend::{
         auth::rbac::Capability,
         integrations::storage::Storage,
@@ -802,37 +786,12 @@ pub async fn load_project(
         active_version: found.active_version,
         published: found.published_at.map(|at| server::when(at, now)),
         picture,
-        revisions: revisions
-            .into_iter()
-            .take(10)
-            .map(|revision| RevisionLine {
-                id: revision.id.to_string(),
-                version: revision.version,
-                source: format!(
-                    "{} · {}",
-                    revision
-                        .commit
-                        .as_deref()
-                        .map_or("—", |commit| &commit[..commit.len().min(7)]),
-                    &revision.image_digest[..revision.image_digest.len().min(19)]
-                ),
-                variables_changed: revision.variables_changed,
-                state: match revision.state {
-                    RevisionState::Serving => "serving",
-                    RevisionState::Starting => "starting",
-                    RevisionState::NotStarted => "not started",
-                    RevisionState::Idle => "",
-                }
-                .to_owned(),
-                action: match (revision.current, revision.state) {
-                    _ if !access.can(Capability::EnvironmentDeploy) => "",
-                    (_, RevisionState::NotStarted) => "Try again",
-                    (false, RevisionState::Starting) | (true, _) => "",
-                    (false, _) => "Roll back",
-                }
-                .to_owned(),
-            })
-            .collect(),
+        versions: super::versions::words::versions(
+            &revisions,
+            &access.workspace.slug,
+            access.can(Capability::EnvironmentDeploy),
+            now,
+        ),
         builds: builds
             .into_iter()
             .take(5)
@@ -882,14 +841,20 @@ pub async fn deploy_environment(
 
 /// Puts an earlier revision back into service, without a build. `variables` is
 /// `original` for the ones it was released with; left out, it is the current ones.
+/// `shown` is the revision the person was told is the current one, or empty for none.
+/// It is required: without it, what they confirmed could be done to something else.
 #[server(prefix = "/_fn", endpoint = "roll-back")]
 pub async fn roll_back_to(
     workspace: String,
     environment_id: String,
     revision_id: String,
+    shown: String,
     #[server(default)] variables: String,
 ) -> Result<FormState, ServerFnError> {
-    use crate::backend::{flows, services::deployments::Variables};
+    use crate::backend::{
+        flows,
+        services::deployments::{Replacing, Rollback, Variables},
+    };
 
     let (ctx, request) = crate::ui::auth::actions::server::context()?;
     let Some((user, access)) = server::viewer_in(&workspace).await? else {
@@ -906,23 +871,34 @@ pub async fn roll_back_to(
         // Never guessed: the wrong one could bring back a leaked key.
         _ => return Ok(server::gone()),
     };
+    let shown = match shown.as_str() {
+        "" => None,
+        id => match server::uuid(id) {
+            Some(id) => Some(id),
+            None => return Ok(server::gone()),
+        },
+    };
     Ok(
         match flows::roll_back(
             &ctx,
             access.workspace.id,
             &user,
             environment,
-            revision,
-            variables,
+            Rollback {
+                revision_id: revision,
+                variables,
+                replacing: Replacing::Shown(shown),
+            },
             request,
         )
         .await?
         {
             Ok(queued) => FormState::notice(match queued.revision {
+                Some(version) if queued.at_once => format!("Revision {version} is starting."),
                 Some(version) => format!(
-                    "Rolling back. Revision {version} is being checked, and your site switches to it once it starts."
+                    "Revision {version} is being checked. Your site switches to it if it passes."
                 ),
-                None => "Rolling back.".to_owned(),
+                None => "It is being checked.".to_owned(),
             }),
             Err(refusal) => server::refused(refusal),
         },
@@ -2111,7 +2087,6 @@ pub async fn load_databases(
             .collect(),
         can_add: access.can(Capability::EnvironmentCreate),
         can_remove: access.can(Capability::EnvironmentDelete),
-    }))
         postgres_price: server::datastore_price("postgres"),
         valkey_price: server::datastore_price("valkey"),
 }

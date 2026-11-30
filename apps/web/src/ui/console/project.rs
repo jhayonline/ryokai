@@ -3,8 +3,8 @@ use leptos_meta::Title;
 use leptos_router::hooks::use_params_map;
 
 use super::actions::{
-    BuildLine, DeployEnvironment, Picture, PreviewLine, ProjectPage, RetakePicture, RevisionLine,
-    RollBackTo, load_deployments, load_project, watch_logs,
+    BuildLine, DeployEnvironment, Picture, PreviewLine, ProjectPage, RetakePicture, RollBackTo,
+    load_deployments, load_project, watch_logs,
 };
 use super::app_state::{Freshness, StateLines, one_app};
 use super::art::Art;
@@ -16,6 +16,8 @@ use super::kit::{EmptyState, LoadProblem, Skeleton};
 use super::preview::Fallback;
 use super::project_settings::SettingsTab;
 use super::shell::{ConsoleSection, ConsoleShell, Status};
+use super::versions::Versions;
+use super::workspace::{FormOutcome, state_of};
 use crate::ui::auth::actions::FormState;
 
 /// What a form's last submission said, as one line of text.
@@ -97,9 +99,7 @@ pub fn ProjectDetailPage(tab: ProjectTab) -> impl IntoView {
         |(workspace, project, ..)| load_project(workspace, project),
     );
     let said = Signal::derive(move || {
-        outcome(deploy.value().get())
-            .or_else(|| outcome(roll_back.value().get()))
-            .or_else(|| outcome(retake.value().get()))
+        outcome(deploy.value().get()).or_else(|| outcome(retake.value().get()))
     });
 
     view! {
@@ -179,10 +179,9 @@ fn ProjectView(
     said: Signal<Option<(bool, String)>>,
 ) -> impl IntoView {
     let environment_id = project.environment_id.clone();
-    let revisions = project.revisions.clone();
+    let versions = project.versions.clone();
     let builds = project.builds.clone();
     let previews = project.previews.clone();
-    let can_deploy = project.can_deploy;
     let slug = project.slug.clone();
 
     let title = if tab == ProjectTab::Overview {
@@ -221,11 +220,13 @@ fn ProjectView(
                         <div class="section-head">
                             <h2>"Revisions"</h2>
                         </div>
-                        <Revisions
+                        // Beside what was pressed: on a phone, the top of the page is
+                        // far from here.
+                        <FormOutcome state=Signal::derive(move || state_of(roll_back.value().get()))/>
+                        <Versions
                             workspace=workspace.clone()
                             environment_id=environment_id.clone()
-                            revisions
-                            can_deploy
+                            versions
                             roll_back
                         />
                     </section>
@@ -527,103 +528,6 @@ fn SitePicture(name: String, url: Option<String>, picture: Picture) -> impl Into
         }
         .into_any(),
         None => view! { <div class=frame>{body}</div> }.into_any(),
-    }
-}
-
-#[component]
-fn Revisions(
-    workspace: String,
-    environment_id: String,
-    revisions: Vec<RevisionLine>,
-    can_deploy: bool,
-    roll_back: ServerAction<RollBackTo>,
-) -> impl IntoView {
-    if revisions.is_empty() {
-        return view! {
-            <div class="mt-4">
-                <EmptyState
-                    compact=true
-                    art=Art::Projects
-                    title="No revisions yet"
-                    text="Each successful build becomes one, and you can roll back to any of them without rebuilding."
-                />
-            </div>
-        }
-        .into_any();
-    }
-    let choose_variables = can_deploy
-        && revisions
-            .iter()
-            .any(|revision| revision.variables_changed && !revision.action.is_empty());
-    view! {
-        {choose_variables.then(|| view! {
-            <p class="mt-4 max-w-prose text-sm text-ink-soft">
-                "Your variables have changed since some of these were released. Old variables can include passwords and keys you have replaced, even ones replaced because they leaked. Use them only if a change to your variables is what went wrong."
-            </p>
-        })}
-        <ul class="mt-4 divide-y divide-rule border-t border-rule">
-            {revisions.into_iter().map(|revision| {
-                let workspace = workspace.clone();
-                let environment_id = environment_id.clone();
-                view! {
-                    <li class="flex flex-wrap items-baseline gap-x-6 gap-y-1 py-3">
-                        <span class="min-w-[7rem] text-base tabular-nums">
-                            {format!("revision {}", revision.version)}
-                            {(!revision.state.is_empty()).then(|| {
-                                let tone = if revision.state == "serving" { "text-cedi" } else { "text-ink-soft" };
-                                view! { <span class=format!("ml-2 text-sm {tone}")>{revision.state.clone()}</span> }
-                            })}
-                        </span>
-                        <span class="min-w-[14rem] flex-1 font-mono text-sm text-ink-faint">{revision.source}</span>
-                        {(can_deploy && !revision.action.is_empty()).then(|| {
-                            let action = revision.action;
-                            let choices = if revision.variables_changed {
-                                vec![
-                                    ("current", format!("{action} with current variables")),
-                                    ("original", format!("{action} with its old variables")),
-                                ]
-                            } else {
-                                vec![("current", action)]
-                            };
-                            choices.into_iter().map(|(variables, label)| view! {
-                                <RollBackButton
-                                    workspace=workspace.clone()
-                                    environment_id=environment_id.clone()
-                                    revision_id=revision.id.clone()
-                                    variables
-                                    label
-                                    roll_back
-                                />
-                            }).collect_view()
-                        })}
-                    </li>
-                }
-            }).collect_view()}
-        </ul>
-    }
-    .into_any()
-}
-
-/// Rolls back to a revision with one choice of variables, `current` or `original`.
-#[component]
-fn RollBackButton(
-    workspace: String,
-    environment_id: String,
-    revision_id: String,
-    variables: &'static str,
-    label: String,
-    roll_back: ServerAction<RollBackTo>,
-) -> impl IntoView {
-    view! {
-        <ActionForm action=roll_back attr:class="inline">
-            <input type="hidden" name="workspace" value=workspace/>
-            <input type="hidden" name="environment_id" value=environment_id/>
-            <input type="hidden" name="revision_id" value=revision_id/>
-            <input type="hidden" name="variables" value=variables/>
-            <button type="submit" class="text-base text-ink-soft underline decoration-rule hover:text-ink">
-                {label}
-            </button>
-        </ActionForm>
     }
 }
 

@@ -6,7 +6,7 @@ use ryokai_web_ui::backend::{
     auth::rbac::Capability,
     services::{
         Refused,
-        deployments::{self, RevisionState, Variables},
+        deployments::{self, Replacing, RevisionState, Rollback, Variables},
     },
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, prelude::Uuid};
@@ -25,6 +25,14 @@ const OTHER_REV: Uuid = Uuid::from_u128(0x303);
 const QUEUED: Uuid = Uuid::from_u128(0x401);
 const BUILDING: Uuid = Uuid::from_u128(0x402);
 const RELEASING: Uuid = Uuid::from_u128(0x403);
+
+fn to(revision_id: Uuid, variables: Variables) -> Rollback {
+    Rollback {
+        revision_id,
+        variables,
+        replacing: Replacing::Anything,
+    }
+}
 
 fn digest(n: u8) -> String {
     format!("sha256:{}", format!("{n:x}").repeat(64))
@@ -158,8 +166,7 @@ async fn an_observer_can_neither_deploy_nor_roll_back() {
             MINE,
             OBSERVER,
             WEB_ENV,
-            REV_1,
-            Variables::Current,
+            to(REV_1, Variables::Current),
             None
         )
         .await
@@ -179,8 +186,7 @@ async fn a_rollback_is_checked_without_a_build_before_anything_moves() {
         MINE,
         OWNER,
         WEB_ENV,
-        REV_1,
-        Variables::Current,
+        to(REV_1, Variables::Current),
         None,
     )
     .await
@@ -233,8 +239,7 @@ async fn a_rollback_leaves_a_deployment_that_was_already_released() {
         MINE,
         OWNER,
         WEB_ENV,
-        REV_1,
-        Variables::Current,
+        to(REV_1, Variables::Current),
         None,
     )
     .await
@@ -302,8 +307,7 @@ async fn retry(app: &TestApp) -> Result<deployments::Queued, Refused> {
         MINE,
         OWNER,
         WEB_ENV,
-        REV_1,
-        Variables::Current,
+        to(REV_1, Variables::Current),
         None,
     )
     .await
@@ -349,8 +353,7 @@ async fn roll_back_with(
         MINE,
         OWNER,
         WEB_ENV,
-        revision,
-        variables,
+        to(revision, variables),
         None,
     )
     .await
@@ -805,8 +808,7 @@ async fn the_serving_revision_and_another_environments_revision_are_refused() {
             MINE,
             OWNER,
             WEB_ENV,
-            REV_2,
-            Variables::Current,
+            to(REV_2, Variables::Current),
             None
         )
         .await
@@ -820,8 +822,7 @@ async fn the_serving_revision_and_another_environments_revision_are_refused() {
             MINE,
             OWNER,
             WEB_ENV,
-            OTHER_REV,
-            Variables::Current,
+            to(OTHER_REV, Variables::Current),
             None
         )
         .await
@@ -934,6 +935,105 @@ async fn stopped() -> TestApp {
         .await
         .unwrap();
     app
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_rollback_confirmed_over_something_else_changes_nothing() {
+    let app = boot().await;
+    let over = |shown: Option<Uuid>| {
+        deployments::roll_back(
+            app.app_db(),
+            MINE,
+            OWNER,
+            WEB_ENV,
+            Rollback {
+                replacing: Replacing::Shown(shown),
+                ..to(REV_1, Variables::Current)
+            },
+            None,
+        )
+    };
+    for wrong in [None, Some(REV_1), Some(OTHER_REV)] {
+        assert_eq!(over(wrong).await.unwrap(), Err(Refused::MovedOn));
+    }
+    assert_eq!(status_of(&app, QUEUED).await, "queued");
+
+    let queued = over(Some(REV_2)).await.unwrap().unwrap();
+    assert!(!queued.at_once, "it is checked first");
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn the_list_says_how_each_release_went_and_which_still_breaks_what_is_live() {
+    let app = stopped().await;
+    let list = || async {
+        deployments::revisions(app.app_db(), MINE, OWNER, WEB_ENV)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    app.owner()
+        .execute_unprepared(&format!(
+            "UPDATE deployments SET failure_kind = 'previous',
+                    artifact_id = (SELECT artifact_id FROM revisions WHERE id = '{NEW_REV}');
+             UPDATE artifacts SET created_at = now() - interval '1 day' WHERE image_digest = '{}'",
+            digest(1)
+        ))
+        .await
+        .unwrap();
+    let found = list().await;
+    let newest = &found[0];
+    assert_eq!((newest.version, newest.blocked), (3, true));
+    assert_eq!(newest.message, "Rename orders");
+    let last = newest.last.as_ref().unwrap();
+    assert_eq!(last.deployment_id, STOPPED);
+    assert_eq!(last.status, "failed");
+    assert_eq!(last.failure_kind.as_deref(), Some("previous"));
+    // Two revisions of the same code are as old as each other.
+    assert!(newest.built_at > found[1].built_at);
+    assert_eq!(found[1].built_at, found[2].built_at);
+    assert!(found[1].last.is_none() && !found[1].blocked);
+
+    // Once other code is live, that is not what it was stopped for.
+    let other = Uuid::from_u128(0x305);
+    app.owner()
+        .execute_unprepared(&format!(
+            "WITH artifact AS (
+                 INSERT INTO artifacts (workspace_id, project_id, image_ref, image_digest)
+                 VALUES ('{MINE}', '{WEB}', 'r/web@{d3}', '{d3}') RETURNING id
+             )
+             INSERT INTO revisions (id, workspace_id, environment_id, artifact_id, runtime_profile_id, version)
+                 SELECT '{other}', '{MINE}', '{WEB_ENV}', artifact.id, r.runtime_profile_id, 4
+                 FROM artifact, revisions r WHERE r.id = '{REV_2}';
+             UPDATE environments SET active_revision_id = '{other}' WHERE id = '{WEB_ENV}'",
+            d3 = digest(3)
+        ))
+        .await
+        .unwrap();
+    let found = list().await;
+    assert_eq!((found[0].version, found[0].current), (4, true));
+    assert_eq!((found[1].version, found[1].blocked), (3, false));
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn the_current_revision_is_listed_however_old_it_is() {
+    let app = boot().await;
+    app.owner()
+        .execute_unprepared(&format!(
+            "INSERT INTO revisions (workspace_id, environment_id, artifact_id, runtime_profile_id, version)
+             SELECT workspace_id, environment_id, artifact_id, runtime_profile_id, n
+             FROM revisions, generate_series(3, 60) AS n WHERE id = '{REV_2}'"
+        ))
+        .await
+        .unwrap();
+    let found = deployments::revisions(app.app_db(), MINE, OWNER, WEB_ENV)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.len(), 51);
+    assert!(found[50].current && found[50].version == 2);
 }
 
 async fn release_anyway(app: &TestApp, actor: Uuid) -> Result<deployments::Queued, Refused> {
