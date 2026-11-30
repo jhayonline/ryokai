@@ -106,6 +106,16 @@ navigation item's edge and icon and every focus ring (`--rx-coffee-bright`).
 
 Rules the console keeps:
 
+- The overview opens with whether the apps are working, then what needs attention, then
+  one row per app. The greeting and the globe come last.
+- What is live and what happened to the latest deploy are always shown apart, so a
+  failed deploy never makes a working app look broken. The words are made in one place,
+  `app_state.rs`. Colour only ever repeats them: `cedi` running, `fail` not running or
+  failed, `work` in progress, `charge` not confirmed.
+- A failed deployment says what it means for the app, then what went wrong, then what to
+  do. It offers only what can help, and never a rollback when what is live was not
+  affected.
+- A page that cannot be loaded says so. It never looks empty, or as if all is well.
 - Sentence case everywhere. No tracked-out capitals for navigation, buttons or titles.
 - JetBrains Mono only for what the machine knows: commits, branches, addresses,
   variable names. Never for labels.
