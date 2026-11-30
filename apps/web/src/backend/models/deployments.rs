@@ -1,6 +1,8 @@
 use sea_orm::entity::prelude::*;
 
-use super::enums::{Builder, DeploymentStatus, DeploymentTrigger, Framework};
+use super::enums::{
+    Builder, DeploymentFailureKind, DeploymentStatus, DeploymentTrigger, Framework,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "deployments")]
@@ -33,6 +35,8 @@ pub struct Model {
     pub previous_tested_at: Option<DateTimeWithTimeZone>,
     pub breaks_previous: bool,
     pub released_anyway_by_user_id: Option<Uuid>,
+    pub failure_kind: Option<DeploymentFailureKind>,
+    pub automatic: bool,
     pub created_at: DateTimeWithTimeZone,
     pub updated_at: DateTimeWithTimeZone,
 }

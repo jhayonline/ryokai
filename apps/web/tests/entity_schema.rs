@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use ryokai_web_ui::backend::models::{
     artifacts, audit_log_entries, deployment_log_lines, deployments, email_verification_tokens,
     enums::{
-        Builder, DeploymentStatus, DeploymentTrigger, EnvironmentKind, EnvironmentStatus,
-        Framework, GitProvider, LogStream, MemberRole, SleepBlocker,
+        Builder, DeploymentFailureKind, DeploymentStatus, DeploymentTrigger, EnvironmentKind,
+        EnvironmentStatus, Framework, GitProvider, LogStream, MemberRole, SleepBlocker,
     },
     environments, git_sources, github_installations, members, password_reset_tokens, projects,
     refresh_tokens, revisions, sessions, user_credentials, users, wallets, workspaces,
@@ -145,6 +145,7 @@ async fn enums_match_the_migrated_schema() {
     assert_enum::<EnvironmentKind>(db).await;
     assert_enum::<EnvironmentStatus>(db).await;
     assert_enum::<DeploymentTrigger>(db).await;
+    assert_enum::<DeploymentFailureKind>(db).await;
     assert_enum::<DeploymentStatus>(db).await;
     assert_enum::<Builder>(db).await;
     assert_enum::<Framework>(db).await;

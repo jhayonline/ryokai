@@ -207,6 +207,39 @@ impl DeploymentTrigger {
     }
 }
 
+/// What a deployment failed at.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum, Serialize, Deserialize,
+)]
+#[sea_orm(
+    rs_type = "String",
+    db_type = "Enum",
+    enum_name = "deployment_failure_kind"
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DeploymentFailureKind {
+    #[sea_orm(string_value = "detecting")]
+    Detecting,
+    #[sea_orm(string_value = "building")]
+    Building,
+    #[sea_orm(string_value = "publishing")]
+    Publishing,
+    #[sea_orm(string_value = "copying")]
+    Copying,
+    #[sea_orm(string_value = "copy_refused")]
+    CopyRefused,
+    #[sea_orm(string_value = "checking")]
+    Checking,
+    #[sea_orm(string_value = "previous")]
+    Previous,
+    #[sea_orm(string_value = "starting")]
+    Starting,
+    #[sea_orm(string_value = "suspended")]
+    Suspended,
+    #[sea_orm(string_value = "superseded")]
+    Superseded,
+}
+
 /// Where a deployment has got to, in pipeline order.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, EnumIter, DeriveActiveEnum, Serialize, Deserialize,

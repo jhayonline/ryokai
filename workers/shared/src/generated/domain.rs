@@ -265,6 +265,22 @@ impl std::fmt::Display for DeploymentStatus {
     }
 }
 
+/// What a deployment failed at. It decides what the customer is told to do next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeploymentFailureKind {
+    Detecting,
+    Building,
+    Publishing,
+    Copying,
+    CopyRefused,
+    Checking,
+    Previous,
+    Starting,
+    Suspended,
+    Superseded,
+}
+
 /// What caused this attempt. Kept because 'why did this deploy at 3am' is a question support gets.
 /// - `push`: A commit arrived on the environment's branch.
 /// - `manual`: Someone pressed deploy.
@@ -1427,6 +1443,8 @@ pub struct ReleaseCheckData {
     pub ready_at: Option<DateTime<Utc>>,
     /// Why the copies could not be made, in words a customer can act on.
     pub failure_reason: Option<String>,
+    /// With `failure_reason`: the data can never be copied as it is, so trying again cannot help.
+    pub refused: bool,
     /// When everything made for it had been deleted.
     pub removed_at: Option<DateTime<Utc>>,
 }
@@ -1573,6 +1591,10 @@ pub struct Deployment {
     pub breaks_previous: bool,
     /// Who chose to release this although it had broken the previous revision. That is then not tried.
     pub released_anyway_by_user_id: Option<Uuid>,
+    /// What it failed at. Null for one that has not failed, or that failed before this was recorded.
+    pub failure_kind: Option<DeploymentFailureKind>,
+    /// Started by the release step itself, to run earlier code with newer variables. It going live does not mean that a release that failed has been fixed.
+    pub automatic: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

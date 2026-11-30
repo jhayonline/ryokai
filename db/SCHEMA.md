@@ -93,6 +93,23 @@ Where an attempt to deploy has reached. This is the state a developer watches, s
 | `failed` | — |
 | `cancelled` | Stopped by a person, or superseded by a newer commit. |
 
+### `deployment_failure_kind`
+
+What a deployment failed at. It decides what the customer is told to do next.
+
+| Value | Meaning |
+| --- | --- |
+| `detecting` | Reading the repository. |
+| `building` | — |
+| `publishing` | Pushing the image to the registry. |
+| `copying` | Copying the data for its check. Trying again may help. |
+| `copy_refused` | That data can never be copied as it is, such as when it is too large. Trying again cannot help. |
+| `checking` | It did not start, or did not answer its release check page, before anything was switched to it. |
+| `previous` | It passed, but what was live did not work on the data it changed. |
+| `starting` | It did not start after the environment was switched to it. |
+| `suspended` | The environment was suspended before it could be checked. |
+| `superseded` | Something newer replaced it. There is nothing to fix. |
+
 ### `deployment_trigger`
 
 What caused this attempt. Kept because 'why did this deploy at 3am' is a question support gets.
@@ -644,6 +661,7 @@ The temporary databases and caches a release is checked with, in place of the re
 | `started_at` | `timestamptz` | no | — |
 | `ready_at` | `timestamptz` | yes | When the check could start. Its time is counted from here. |
 | `failure_reason` | `text` | yes | Why the copies could not be made, in words a customer can act on. The check never starts. |
+| `refused` | `boolean` | no | With `failure_reason`: the data can never be copied as it is, so trying again cannot help. |
 | `removed_at` | `timestamptz` | yes | When everything made for it had been deleted. |
 
 ### `release_check_variables`
@@ -745,6 +763,8 @@ One attempt to make an environment run new code, and the thing a developer watch
 | `previous_tested_at` | `timestamptz` | yes | When trying `previous_revision_id` began. Its time is counted from here. |
 | `breaks_previous` | `boolean` | no | Failed because `previous_revision_id` did not work on the data this changed, so a rollback might not either. It may be released anyway. |
 | `released_anyway_by_user_id` | `uuid` | yes | Who chose to release this although it had broken the previous revision. That is then not tried. |
+| `failure_kind` | `deployment_failure_kind` | yes | What it failed at. Null for one that has not failed, or that failed before this was recorded. |
+| `automatic` | `boolean` | no | Started by the release step itself, to run earlier code with newer variables. It going live does not mean that a release that failed has been fixed. |
 | `created_at` | `timestamptz` | no | — |
 | `updated_at` | `timestamptz` | no | — |
 
