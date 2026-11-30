@@ -1089,7 +1089,7 @@ async fn a_check_is_given_its_full_time_once_its_data_is_ready() {
 
 #[tokio::test]
 async fn a_release_whose_data_cannot_be_made_never_goes_live() {
-    for never_started in [false, true] {
+    for (never_started, refused) in [(false, true), (false, false), (true, false)] {
         let (world, mut store) = world().await;
         with_database(&world).await;
         ready(&world).await;
@@ -1099,7 +1099,14 @@ async fn a_release_whose_data_cannot_be_made_never_goes_live() {
             time_out(&world).await;
         } else {
             data(&world, "failure_reason", "'its databases come to 900 MB'").await;
+            world
+                .run(&format!(
+                    "UPDATE release_check_data SET refused = {refused}"
+                ))
+                .await;
         }
+        // Whether the customer is told that trying again can help.
+        let kind = if refused { "copy_refused" } else { "copying" };
         // Even so.
         check_pod(&world, Some("d.id"), "ready", false).await;
 
@@ -1114,7 +1121,7 @@ async fn a_release_whose_data_cannot_be_made_never_goes_live() {
             deployments(
                 &world,
                 &format!(
-                    "status = 'failed' AND failure_reason LIKE '%could not be checked%revision 3%{cause}%'"
+                    "status = 'failed' AND failure_kind = '{kind}' AND failure_reason LIKE '%could not be checked%revision 3%{cause}%'"
                 )
             )
             .await,
@@ -1306,4 +1313,82 @@ async fn replaced_variables_go_out_of_use_even_when_the_release_breaks_what_is_l
     // Revision 3's code with the new variables, which is revision 5.
     assert_eq!((active(&world).await, checking(&world).await), (3, 5));
     assert_eq!(deployments(&world, "breaks_previous").await, 1);
+}
+
+#[tokio::test]
+async fn a_failure_says_what_it_failed_at() {
+    // Its check.
+    let (world, mut store) = world().await;
+    ready(&world).await;
+    promote(&mut store).await;
+    time_out(&world).await;
+    check(&mut store).await;
+    assert_eq!(deployments(&world, "failure_kind = 'checking'").await, 1);
+
+    // The version that was live.
+    let (world, mut store) = passed_on_a_copy().await;
+    pass(&world, &mut store).await;
+    for sql in [
+        "UPDATE deployments SET previous_tested_at = now() - interval '1 hour' WHERE previous_revision_id IS NOT NULL",
+        "UPDATE release_check_data SET ready_at = now() - interval '1 hour'",
+    ] {
+        world.run(sql).await;
+    }
+    time_out(&world).await;
+    check(&mut store).await;
+    assert_eq!(deployments(&world, "failure_kind = 'previous'").await, 1);
+
+    // The environment being suspended part way.
+    let (world, mut store) = self::world().await;
+    ready(&world).await;
+    promote(&mut store).await;
+    world
+        .run("UPDATE environments SET status = 'suspended'")
+        .await;
+    check(&mut store).await;
+    assert_eq!(deployments(&world, "failure_kind = 'suspended'").await, 1);
+
+    // Being replaced while it is checked, which is nothing to fix.
+    let (world, mut store) = self::world().await;
+    ready(&world).await;
+    promote(&mut store).await;
+    world
+        .run("UPDATE environments SET checking_deployment_id = NULL")
+        .await;
+    check(&mut store).await;
+    assert_eq!(deployments(&world, "failure_kind = 'superseded'").await, 1);
+
+    // And once switched to, whoever chose it. Or being replaced then.
+    for (trigger, replaced, kind) in [
+        ("push", false, "starting"),
+        ("rollback", false, "starting"),
+        ("push", true, "superseded"),
+    ] {
+        let (world, mut store) = self::world().await;
+        history(&world, 2, "push", "live", "1 day").await;
+        released(&world, 3, trigger, "1 hour").await;
+        if replaced {
+            point(&world, 2, "running").await;
+        }
+        check(&mut store).await;
+        assert_eq!(
+            deployments(&world, &format!("failure_kind = '{kind}'")).await,
+            1,
+            "{trigger} {replaced}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_what_the_release_step_starts_itself_is_automatic() {
+    let (world, mut store) = failing_after_a_change().await;
+    check(&mut store).await;
+    assert_eq!(
+        deployments(&world, "automatic AND trigger = 'rollback'").await,
+        1
+    );
+    assert_eq!(
+        deployments(&world, "automatic AND status <> 'releasing'").await,
+        0
+    );
 }

@@ -340,6 +340,8 @@ impl Store {
             .execute(
                 "UPDATE deployments
                  SET status = 'failed',
+                     -- What it was doing: this reads the status it had.
+                     failure_kind = status::text::deployment_failure_kind,
                      failure_reason = 'The build was interrupted before it finished. Deploy again to retry.',
                      finished_at = coalesce(finished_at, now()),
                      updated_at = now()
@@ -772,6 +774,8 @@ impl Store {
             .execute(
                 "UPDATE deployments
                  SET status = 'failed',
+                     -- What it was doing: this reads the status it had.
+                     failure_kind = status::text::deployment_failure_kind,
                      failure_reason = $2,
                      finished_at = coalesce(finished_at, now()),
                      updated_at = now()

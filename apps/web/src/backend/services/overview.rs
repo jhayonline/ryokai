@@ -1,4 +1,4 @@
-//! The workspace's home: real counts, and how far the workspace has got.
+//! How far a workspace has got. What its apps are doing is in [`super::health`].
 
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, prelude::Uuid};
 
@@ -8,15 +8,9 @@ use crate::backend::{
     db::{Scope, scope},
 };
 
-/// Everything the overview counts, read in one statement.
+/// The getting-started checklist, read in one statement.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Summary {
-    pub projects: i64,
-    /// Production environments with a revision serving.
-    pub live: i64,
-    /// Deployments queued in the last seven days, whatever happened to them.
-    pub deploys_this_week: i64,
-    pub failed_this_week: i64,
     /// The getting-started checklist, from what has actually happened.
     pub github_connected: bool,
     pub has_gone_live: bool,
@@ -24,7 +18,7 @@ pub struct Summary {
     pub has_teammate: bool,
 }
 
-/// The workspace's counts, for anyone who can see its projects.
+/// How far the workspace has got, for anyone who can see its projects.
 ///
 /// # Errors
 ///
@@ -46,16 +40,6 @@ pub async fn summary(
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "SELECT
-                 (SELECT count(*) FROM projects
-                   WHERE workspace_id = $1 AND deleted_at IS NULL) AS projects,
-                 (SELECT count(*) FROM environments
-                   WHERE workspace_id = $1 AND kind = 'production' AND deleted_at IS NULL
-                     AND active_revision_id IS NOT NULL) AS live,
-                 (SELECT count(*) FROM deployments
-                   WHERE workspace_id = $1 AND queued_at > now() - interval '7 days') AS deploys,
-                 (SELECT count(*) FROM deployments
-                   WHERE workspace_id = $1 AND status = 'failed'
-                     AND queued_at > now() - interval '7 days') AS failed,
                  EXISTS (SELECT 1 FROM github_installations
                    WHERE workspace_id = $1 AND removed_at IS NULL) AS github,
                  EXISTS (SELECT 1 FROM deployments
@@ -72,10 +56,6 @@ pub async fn summary(
         return Ok(Ok(Summary::default()));
     };
     Ok(Ok(Summary {
-        projects: row.try_get("", "projects")?,
-        live: row.try_get("", "live")?,
-        deploys_this_week: row.try_get("", "deploys")?,
-        failed_this_week: row.try_get("", "failed")?,
         github_connected: row.try_get("", "github")?,
         has_gone_live: row.try_get("", "gone_live")?,
         has_variable: row.try_get("", "variable")?,

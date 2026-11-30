@@ -56,6 +56,8 @@ pub struct DeploymentDetail {
     pub repository: Option<String>,
     /// The built image's digest, once the build has published one.
     pub image_digest: Option<String>,
+    /// What it failed at, if it failed since that has been recorded.
+    pub failure_kind: Option<String>,
     /// Whether it was stopped for breaking what is live, and may be released anyway.
     pub can_release_anyway: bool,
 }
@@ -321,6 +323,7 @@ pub async fn detail(
             format!(
                 "SELECT {ROW_COLUMNS}, d.started_at, d.build_started_at, d.build_finished_at,
                         r.version AS revision_version, g.repository_full_name, a.image_digest,
+                        d.failure_kind::text AS failure_kind,
                         {RELEASABLE_ANYWAY} AS can_release_anyway
                  {ROW_FROM}
                  LEFT JOIN revisions r ON r.id = d.revision_id
@@ -343,6 +346,7 @@ pub async fn detail(
         revision_version: found.try_get("", "revision_version")?,
         repository: found.try_get("", "repository_full_name")?,
         image_digest: found.try_get("", "image_digest")?,
+        failure_kind: found.try_get("", "failure_kind")?,
         can_release_anyway: found.try_get("", "can_release_anyway")?,
     }))
 }

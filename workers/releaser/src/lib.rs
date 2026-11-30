@@ -7,7 +7,7 @@ pub mod store;
 
 use anyhow::Result;
 use chrono::Utc;
-use store::{Awaiting, CheckData, CheckFailure, Previous, Promoted, Store, Variables};
+use store::{Awaiting, CheckData, CheckFailure, FailureKind, Previous, Promoted, Store, Variables};
 
 /// The longest a check waits for its data. Longer than one copy may take, because it may
 /// have to wait for others. Past this, the steward is not running or cannot finish.
@@ -103,7 +103,11 @@ pub async fn confirm_or_roll_back(
                 )
                 .await?;
             store
-                .fail_in_place(work.deployment_id, "Superseded by a newer release.")
+                .fail_in_place(
+                    work.deployment_id,
+                    FailureKind::Superseded,
+                    "Superseded by a newer release.",
+                )
                 .await?;
             continue;
         }
@@ -143,7 +147,9 @@ pub async fn confirm_or_roll_back(
                  Cause: {cause}",
                 version = work.revision_version,
             );
-            store.fail_in_place(work.deployment_id, &reason).await?;
+            store
+                .fail_in_place(work.deployment_id, FailureKind::Starting, &reason)
+                .await?;
             store
                 .log(work.workspace_id, work.deployment_id, &reason)
                 .await?;
@@ -173,22 +179,25 @@ async fn check(store: &mut Store, work: &Awaiting, deadline: chrono::Duration) -
         store
             .log(work.workspace_id, work.deployment_id, reason)
             .await?;
-        return store.fail_in_place(work.deployment_id, reason).await;
+        return store
+            .fail_in_place(work.deployment_id, FailureKind::Superseded, reason)
+            .await;
     }
 
     let mut failure = CheckFailure::DidNotStart;
     let cause = if work.environment_status == "suspended" {
         // Its pods are stopped, so it can neither pass nor be given longer.
+        failure = CheckFailure::Suspended;
         "the environment was suspended before this could be checked".to_owned()
-    } else if let CheckData::Failed(reason) = &work.data {
-        failure = CheckFailure::NeverRan;
+    } else if let CheckData::Failed { reason, refused } = &work.data {
+        failure = CheckFailure::NeverRan { refused: *refused };
         reason.clone()
     } else if work.data == CheckData::Waiting {
         // Even with a pod ready: that one is not using the data it should.
         if Utc::now() - work.promoted_at < DATA_DEADLINE {
             return Ok(());
         }
-        failure = CheckFailure::NeverRan;
+        failure = CheckFailure::NeverRan { refused: false };
         format!(
             "Ryokai did not finish copying its databases within {} minutes",
             DATA_DEADLINE.num_minutes()
@@ -246,7 +255,9 @@ async fn check(store: &mut Store, work: &Awaiting, deadline: chrono::Duration) -
              versions work with, or choose Release anyway."
                 .to_owned()
         }
-        CheckFailure::DidNotStart | CheckFailure::NeverRan => String::new(),
+        CheckFailure::DidNotStart | CheckFailure::NeverRan { .. } | CheckFailure::Suspended => {
+            String::new()
+        }
     };
     if let Some(reason) = store.fail_check(work, failure, &advice, &cause).await? {
         store

@@ -172,10 +172,11 @@ async fn the_overview_lists_real_projects_or_says_there_are_none() {
     assert!(page.contains("One project,"), "{page}");
     assert!(page.contains(&format!("href=\"/{}/projects/storefront\"", ama.slug)));
     assert!(!page.contains("No projects yet"));
-    // The card: its address, its newest build in flight, and that build's commit.
+    // The card: its address, that nothing is live, and its newest build and commit.
     assert!(page.contains("storefront.ryokai.app"));
-    assert!(page.contains("badge--working") && page.contains(">building<"));
-    assert!(page.contains(">bbbbbbb<") && page.contains("Tidy the checkout"));
+    assert!(page.contains("Not live"));
+    assert!(page.contains("state__words--wait") && page.contains(">Building<"));
+    assert!(page.contains("bbbbbbb Tidy the checkout"));
 }
 
 #[tokio::test]

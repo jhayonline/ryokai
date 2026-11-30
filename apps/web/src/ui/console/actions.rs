@@ -251,22 +251,12 @@ pub struct ProjectLine {
     pub slug: String,
     /// Where its picture is served, when it has one.
     pub picture: Option<String>,
-    /// What a badge says: a build in flight wins over the environment's own state.
-    pub status: String,
+    /// Nothing, if it has no production environment.
+    pub state: Option<super::app_state::AppState>,
     /// `latest-react-portfolio.ryokai.app`, once it has one.
     pub address: Option<String>,
     pub repository: Option<String>,
     pub branch: Option<String>,
-    pub last: Option<LastDeployLine>,
-}
-
-/// The newest deployment, as a project card shows it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LastDeployLine {
-    /// Seven characters, or empty before the commit is known.
-    pub commit: String,
-    pub message: String,
-    pub when: String,
 }
 
 #[server(prefix = "/_fn", endpoint = "load-projects")]
@@ -277,16 +267,25 @@ pub async fn load_projects(workspace: String) -> Result<Option<Vec<ProjectLine>>
     let Some((user, access)) = server::viewer_in(&workspace).await? else {
         return Ok(None);
     };
+    let states = server::app_states(&workspace)
+        .await?
+        .map(|states| states.apps)
+        .unwrap_or_default();
     Ok(projects::list(&ctx.db, access.workspace.id, user.user_id)
         .await?
         .ok()
         .map(|projects| {
             let storage =
                 crate::backend::integrations::storage::Storage::from_context(&ctx).is_some();
-            let now = chrono::Utc::now();
             projects
                 .into_iter()
-                .map(|project| server::project_line(&access.workspace.slug, project, storage, now))
+                .map(|project| {
+                    let state = states
+                        .iter()
+                        .find(|state| state.project == project.slug)
+                        .cloned();
+                    server::project_line(&access.workspace.slug, project, state, storage)
+                })
                 .collect()
         }))
 }
@@ -635,9 +634,8 @@ pub struct ProjectPage {
     pub branch: String,
     pub region: String,
     pub environment_id: String,
-    /// The environment's status, as the status dot names it: `live`, `sleeping`,
-    /// `failed`, `releasing` or `not deployed yet`.
-    pub status: String,
+    /// Its state, and when that is from.
+    pub state: (super::app_state::AppState, String),
     pub url: Option<String>,
     pub active_version: Option<i32>,
     /// "3 minutes ago", "Nov 22".
@@ -789,8 +787,11 @@ pub async fn load_project(
             .map_or(Picture::None, |reason| Picture::Failed { reason }),
     };
 
+    let Some(state) = server::app_state(&workspace, &found.slug).await? else {
+        return Ok(None);
+    };
     Ok(Some(ProjectPage {
-        status: server::environment_status(&found.status, found.public_url.is_some()),
+        state,
         name: found.name,
         slug: found.slug,
         repository: found.repository,
@@ -1103,6 +1104,10 @@ pub struct DeploymentView {
     pub image_digest: Option<String>,
     pub revision: Option<i32>,
     pub failure: Option<String>,
+    /// What a failure means and what to do about it.
+    pub outcome: Option<super::app_state::Outcome>,
+    /// When `outcome` is from.
+    pub updated: String,
     /// Whether the viewer may release it although it breaks what is live.
     pub can_release_anyway: bool,
     pub stages: Vec<Stage>,
@@ -1127,6 +1132,7 @@ pub async fn load_deployment(
     workspace: String,
     id: String,
 ) -> Result<Option<DeploymentView>, ServerFnError> {
+    use super::app_state::words;
     use crate::backend::services::deployments;
 
     let (ctx, _) = crate::ui::auth::actions::server::context()?;
@@ -1152,7 +1158,10 @@ pub async fn load_deployment(
         row.status.as_str(),
         "queued" | "detecting" | "building" | "publishing" | "releasing"
     );
+    let outcome = server::outcome(&ctx, &user, &access, &found, now).await?;
     Ok(Some(DeploymentView {
+        outcome,
+        updated: words::clock(now, now),
         stages: server::stages(&found, now),
         id: row.id.to_string(),
         project_name: row.project_name.clone(),
@@ -2324,15 +2333,10 @@ pub async fn remove_database(
 pub struct OverviewView {
     /// "Good morning, Jhay", in Accra time.
     pub greeting: String,
-    pub projects: i64,
-    pub live: i64,
-    pub deploys_this_week: i64,
-    pub failed_this_week: i64,
+    pub states: super::app_state::AppStates,
     /// The getting-started steps, each with whether it is done. Empty once all are.
     pub checklist: Vec<ChecklistStep>,
     pub recent: Vec<DeploymentListRow>,
-    /// The first six, as cards.
-    pub cards: Vec<ProjectLine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2346,13 +2350,13 @@ pub struct ChecklistStep {
 pub async fn load_overview(workspace: String) -> Result<Option<OverviewView>, ServerFnError> {
     use chrono::Timelike as _;
 
-    use crate::backend::{
-        integrations::storage::Storage,
-        services::{deployments, overview, projects},
-    };
+    use crate::backend::services::{deployments, overview};
 
     let (ctx, _) = crate::ui::auth::actions::server::context()?;
     let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let Some(states) = server::app_states(&workspace).await? else {
         return Ok(None);
     };
     let ws = access.workspace.id;
@@ -2368,15 +2372,7 @@ pub async fn load_overview(workspace: String) -> Result<Option<OverviewView>, Se
         .take(5)
         .map(|row| server::deployment_line(row, now))
         .collect();
-    let storage = Storage::from_context(&ctx).is_some();
     let slug = access.workspace.slug.clone();
-    let cards = projects::list(&ctx.db, ws, user.user_id)
-        .await?
-        .unwrap_or_default()
-        .into_iter()
-        .take(6)
-        .map(|project| server::project_line(&slug, project, storage, now))
-        .collect();
 
     // Ghana keeps UTC all year, so the server's clock is Accra's.
     let part = match now.hour() {
@@ -2433,18 +2429,58 @@ pub async fn load_overview(workspace: String) -> Result<Option<OverviewView>, Se
 
     Ok(Some(OverviewView {
         greeting,
-        projects: summary.projects,
-        live: summary.live,
-        deploys_this_week: summary.deploys_this_week,
-        failed_this_week: summary.failed_this_week,
+        states,
         checklist,
         recent,
-        cards,
     }))
 }
 
+/// Every app's state, for a page that is already open.
+#[server(prefix = "/_fn", endpoint = "load-app-states")]
+pub async fn load_app_states(
+    workspace: String,
+) -> Result<Option<super::app_state::AppStates>, ServerFnError> {
+    server::app_states(&workspace).await
+}
+
+/// One app's state, and when it is from, for a page that is already open.
+#[server(prefix = "/_fn", endpoint = "load-app-state")]
+pub async fn load_one_app_state(
+    workspace: String,
+    project: String,
+) -> Result<Option<(super::app_state::AppState, String)>, ServerFnError> {
+    server::app_state(&workspace, &project).await
+}
+
+/// What a failed deployment means now, and when that is from, for a page that is already
+/// open. Apart from the rest of the deployment, whose log can be long.
+#[server(prefix = "/_fn", endpoint = "load-outcome")]
+pub async fn load_outcome(
+    workspace: String,
+    id: String,
+) -> Result<Option<(super::app_state::Outcome, String)>, ServerFnError> {
+    use super::app_state::words;
+    use crate::backend::services::deployments;
+
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    let Some(id) = server::uuid(&id) else {
+        return Ok(None);
+    };
+    let Ok(found) = deployments::detail(&ctx.db, access.workspace.id, user.user_id, id).await?
+    else {
+        return Ok(None);
+    };
+    let now = chrono::Utc::now();
+    Ok(server::outcome(&ctx, &user, &access, &found, now)
+        .await?
+        .map(|outcome| (outcome, words::clock(now, now))))
+}
+
 #[cfg(feature = "ssr")]
-mod server {
+pub(super) mod server {
     use leptos::prelude::*;
     use sea_orm::prelude::Uuid;
 
@@ -2743,42 +2779,20 @@ mod server {
     pub(super) fn project_line(
         workspace: &str,
         project: crate::backend::services::projects::ProjectSummary,
+        state: Option<crate::ui::console::app_state::AppState>,
         storage: bool,
-        now: chrono::DateTime<chrono::Utc>,
     ) -> super::ProjectLine {
-        let in_flight = project
-            .last_deployment
-            .as_ref()
-            .map(|last| last.status.as_str())
-            .filter(|status| {
-                matches!(
-                    *status,
-                    "queued" | "detecting" | "building" | "publishing" | "releasing"
-                )
-            });
-        let status = match in_flight {
-            Some(status) => status.to_owned(),
-            None => environment_status(
-                project.environment_status.as_deref().unwrap_or_default(),
-                project.hostname.is_some(),
-            ),
-        };
         super::ProjectLine {
             picture: project
                 .preview_id
                 .filter(|_| storage)
                 .map(|id| format!("/{workspace}/projects/{}/preview.webp?v={id}", project.slug)),
-            status,
+            state,
             address: project
                 .hostname
                 .map(|host| crate::backend::services::projects::site_address(&host)),
             repository: project.repository,
             branch: project.branch,
-            last: project.last_deployment.map(|last| super::LastDeployLine {
-                commit: last.commit.chars().take(7).collect(),
-                message: last.message,
-                when: when(last.queued_at, now),
-            }),
             name: project.name,
             slug: project.slug,
         }
@@ -2799,7 +2813,96 @@ mod server {
 
     /// "just now", "5 minutes ago", "3 hours ago", "yesterday", "Nov 22",
     /// "Nov 22, 2025".
-    pub(super) fn when(
+    /// What the viewer may use of what a page offers to do about an app.
+    pub(super) fn can(access: &WorkspaceAccess) -> crate::ui::console::app_state::words::Can {
+        use crate::backend::auth::rbac::Capability;
+        crate::ui::console::app_state::words::Can {
+            deploy: access.can(Capability::EnvironmentDeploy),
+            see_billing: access.can(Capability::BillingView),
+        }
+    }
+
+    /// What a deployment means, if it failed and is of a project's production
+    /// environment.
+    pub(super) async fn outcome(
+        ctx: &loco_rs::app::AppContext,
+        user: &CurrentUser,
+        access: &WorkspaceAccess,
+        found: &crate::backend::services::deployments::DeploymentDetail,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Option<crate::ui::console::app_state::Outcome>, ServerFnError> {
+        use crate::{backend::services::health, ui::console::app_state::words};
+
+        let row = &found.row;
+        if row.status != "failed" {
+            return Ok(None);
+        }
+        let ws = &access.workspace;
+        Ok(
+            health::list(&ctx.db, ws.id, user.user_id, Some(&row.project_slug))
+                .await?
+                .unwrap_or_default()
+                .into_iter()
+                .find(|app| app.environment_id == row.environment_id)
+                .map(|app| {
+                    words::outcome(
+                        &words::Failed {
+                            id: row.id.to_string(),
+                            kind: found.failure_kind.as_deref(),
+                            reason: row.failure_reason.as_deref().unwrap_or_default(),
+                            is_rollback: row.trigger == "rollback",
+                            can_release_anyway: found.can_release_anyway,
+                        },
+                        &app,
+                        &ws.slug,
+                        can(access),
+                        now,
+                    )
+                }),
+        )
+    }
+
+    pub(super) async fn app_states(
+        workspace: &str,
+    ) -> Result<Option<crate::ui::console::app_state::AppStates>, ServerFnError> {
+        use crate::{backend::services::health, ui::console::app_state::words};
+
+        let (ctx, _) = crate::ui::auth::actions::server::context()?;
+        let Some((user, access)) = viewer_in(workspace).await? else {
+            return Ok(None);
+        };
+        let ws = &access.workspace;
+        Ok(health::list(&ctx.db, ws.id, user.user_id, None)
+            .await?
+            .ok()
+            .map(|all| words::apps(&all, &ws.slug, can(&access), chrono::Utc::now())))
+    }
+
+    pub(super) async fn app_state(
+        workspace: &str,
+        project: &str,
+    ) -> Result<Option<(crate::ui::console::app_state::AppState, String)>, ServerFnError> {
+        use crate::{backend::services::health, ui::console::app_state::words};
+
+        let (ctx, _) = crate::ui::auth::actions::server::context()?;
+        let Some((user, access)) = viewer_in(workspace).await? else {
+            return Ok(None);
+        };
+        let ws = &access.workspace;
+        let now = chrono::Utc::now();
+        Ok(health::list(&ctx.db, ws.id, user.user_id, Some(project))
+            .await?
+            .ok()
+            .and_then(|all| all.into_iter().next())
+            .map(|app| {
+                (
+                    words::app(&app, &ws.slug, can(&access), now),
+                    words::clock(now, now),
+                )
+            }))
+    }
+
+    pub(in crate::ui::console) fn when(
         at: chrono::DateTime<chrono::FixedOffset>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> String {
@@ -2865,12 +2968,20 @@ mod server {
                 None
             },
         ];
-        // How far it got. A failure is placed after the last step that has a time.
+        // How far it got. A failure's is recorded, never worked out from the times:
+        // those cannot tell them apart. One whose is not known is not shown at all.
         let reached = match status {
-            "failed" | "cancelled" => times.iter().rposition(Option::is_some).unwrap_or(0),
+            "failed" => match found.failure_kind.as_deref() {
+                Some("detecting") => 1,
+                Some("building") => 2,
+                Some("publishing") => 3,
+                Some("copying" | "copy_refused" | "checking" | "previous" | "starting") => 4,
+                _ => return Vec::new(),
+            },
+            "cancelled" => return Vec::new(),
             status => ORDER.iter().position(|stage| *stage == status).unwrap_or(0),
         };
-        let stopped = matches!(status, "failed" | "cancelled");
+        let stopped = status == "failed";
         ORDER
             .iter()
             .enumerate()

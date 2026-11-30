@@ -289,7 +289,10 @@ async fn a_checks_data_is_tracked_until_it_is_deleted() {
 
     steward.check_ready(deployment).await.unwrap();
     // What came first stands.
-    steward.check_failed(deployment, "too late").await.unwrap();
+    steward
+        .check_failed(deployment, "too late", true)
+        .await
+        .unwrap();
     assert!(steward.waiting_checks("accra-1").await.unwrap().is_empty());
     assert_eq!(
         world

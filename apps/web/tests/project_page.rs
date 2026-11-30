@@ -123,8 +123,10 @@ async fn the_header_shows_the_real_project_and_its_picture() {
         "Visit site",
         "Deploys from",
         "ama/web",
-        "Published",
-        "revision 2",
+        "Last went live",
+        "Live version",
+        "Latest deploy",
+        "Revision 2",
         "serving",
         "Roll back",
         "Ship the hero",
@@ -161,7 +163,7 @@ async fn the_header_shows_the_real_project_and_its_picture() {
         );
     }
 
-    let listed = app.get_as("/ama-studio", &ama.req()).await;
+    let listed = app.get_as("/ama-studio/projects", &ama.req()).await;
     assert!(
         listed.text().contains(&format!("preview.webp?v={PICTURE}")),
         "the list shows the thumbnail"
