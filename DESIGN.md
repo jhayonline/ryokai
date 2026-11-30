@@ -64,6 +64,9 @@ and an instrument panel want different things from colour.
 - The drawn stroke (`.rx-stroke`) goes under the one word in a heading that carries
   the sentence, once per section and never twice. It is the only hand-made mark on
   the page.
+- The build log on the landing page is a real one, photographed in the console at two
+  sizes. Retake it when the console's log changes, and never draw one or make one up.
+- The landing page says only what Ryokai does now (`tests/hero.rs`).
 - Every figure quoted to a visitor is read from the table the meter charges from
   (`lib/money.ts`) or the one the warden measures into (`server/sleep.ts`). The
   landing page holds no hard-coded prices and no hard-coded latencies.

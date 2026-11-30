@@ -27,6 +27,7 @@ It succeeds when a solo developer can do that quickly without knowing how server
 - Prices and bills are in Ghana cedis.
 - The wallet is paid in advance, so the balance limits what can be spent. Top-ups offer MTN Mobile Money, Telecel Cash and AT Money.
 - Web apps that are set up to sleep use no compute while idle. Their databases still cost money. Always say both together.
+- **No app can sleep yet.** It is built, but `forge` always keeps one copy running and sleep is off by default, with no setting to change either. Say that a running app is charged even when nobody is using it, until this changes.
 - Storage and bandwidth have prices but are not charged yet. Neither are the copies that check a release; what is live is charged as usual.
 
 Two other commitments support it: apps hosted in Accra with support in Ghana's timezone, and deploying without having to configure servers.
