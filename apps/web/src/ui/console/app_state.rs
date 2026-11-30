@@ -61,6 +61,8 @@ pub struct AppState {
 }
 
 /// Every app in a workspace.
+    /// What still costs money although the app is not running, if it is not.
+    pub cost: Option<String>,
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppStates {
     /// "All working", "2 apps need attention".
@@ -524,6 +526,13 @@ pub(super) mod words {
             summary,
             counts,
             updated: clock(now, now),
+            // Both halves together: one without the other misleads.
+            cost: match health.live {
+                Live::Asleep { .. } => Some("While it is asleep, its compute is not charged. Any databases still cost money."),
+                Live::Paused => Some("While it is paused, its compute is not charged. Any databases still cost money."),
+                _ => None,
+            }
+            .map(str::to_owned),
             apps,
         }
     }

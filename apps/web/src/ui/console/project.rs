@@ -408,6 +408,7 @@ fn ProjectHeader(
                         view! {
                             <StateLines live=app.live latest=app.latest workspace=lines_workspace.clone()/>
                             {app.problem.map(|problem| view! { <p class="state-panel__text">{problem.text}</p> })}
+                            {app.cost.map(|cost| view! { <p class="state-panel__text">{cost}</p> })}
                         }
                     }}
                     <Freshness state=app updated=Signal::derive(move || app.value.with(|(_, updated)| updated.clone()))/>
