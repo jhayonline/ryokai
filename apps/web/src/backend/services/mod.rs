@@ -10,6 +10,7 @@ pub mod deployments;
 pub mod domains;
 pub mod environments;
 pub mod github;
+pub mod health;
 pub mod log_streams;
 pub mod memberships;
 pub mod overview;
