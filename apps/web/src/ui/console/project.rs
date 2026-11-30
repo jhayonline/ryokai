@@ -209,13 +209,8 @@ fn ProjectView(
             ProjectTab::Overview => view! {
                 <Previews previews/>
                 <div class="grid gap-8 xl:grid-cols-2">
-                    <section class="min-w-0">
-                        <div class="section-head">
-                            <h2>"Recent builds"</h2>
-                            <a href=format!("/{workspace}/projects/{slug}/deployments") class="section-head__link">"All of them"</a>
-                        </div>
-                        <RecentBuilds workspace=workspace.clone() builds/>
-                    </section>
+                    // First, because rolling back is the urgent one: on a phone, the
+                    // second section is a long way down.
                     <section class="min-w-0">
                         <div class="section-head">
                             <h2>"Revisions"</h2>
@@ -229,6 +224,13 @@ fn ProjectView(
                             versions
                             roll_back
                         />
+                    </section>
+                    <section class="min-w-0">
+                        <div class="section-head">
+                            <h2>"Recent builds"</h2>
+                            <a href=format!("/{workspace}/projects/{slug}/deployments") class="section-head__link">"All of them"</a>
+                        </div>
+                        <RecentBuilds workspace=workspace.clone() builds/>
                     </section>
                 </div>
             }.into_any(),
