@@ -153,6 +153,9 @@ Rules the console keeps:
   the first two. A link within a page is `rel="external"`, so that the browser moves the
   focus as well.
 - What is chosen is coffee, never `cedi`, which means live. Buttons are always `btn`.
+- People are round and workspaces are rounded squares, with a picture or a first letter
+  (`Avatar`). A photo fills its square, and a logo is kept whole, on white. The browser
+  makes each a 256px PNG before it is sent, and the server keeps nothing else.
 - Removing something always asks first, in the row it is in.
 - A form field never has the name of a function the app calls on its form, such as
   `remove`: it would hide it and stop the app (`tests/form_fields.rs`).

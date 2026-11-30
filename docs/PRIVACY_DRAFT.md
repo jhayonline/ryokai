@@ -14,6 +14,10 @@ hello@ryokai.gh. [Data Protection Commission registration number, if registered.
 - **Your account:** your name, email address and a protected form of your password, to
   sign you in. For each session we also keep its IP address and browser details, for
   security.
+- **Your picture, and your workspace's logo,** if you add them. People who have joined
+  the workspace can see them. The site makes them small in your browser, which leaves out
+  details such as where a photo was taken. You can remove your picture at any time, and
+  owners and maintainers can remove the logo.
 - **Your team:** who belongs to a workspace, their roles, and a record of changes made in
   it, some with an IP address.
 - **Your projects:** the GitHub account and repositories you connect, build settings,
