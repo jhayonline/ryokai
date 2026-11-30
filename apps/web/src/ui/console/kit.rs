@@ -154,3 +154,18 @@ pub fn SearchField(
 pub fn Skeleton(#[prop(into)] class: String) -> impl IntoView {
     view! { <span aria-hidden="true" class=format!("skeleton {class}")></span> }
 }
+
+/// A page that could not be loaded. Not an empty one, which would say that there is
+/// nothing there.
+#[component]
+pub fn LoadProblem(#[prop(into)] retry: Callback<()>) -> impl IntoView {
+    view! {
+        <div class="alert alert--fail" role="alert">
+            <p class="font-semibold">"This page could not be loaded."</p>
+            <p class="mt-1">"This says nothing about your apps. Check your connection, then try again."</p>
+            <button type="button" class="btn btn--ghost mt-4 h-11 px-4" on:click=move |_| retry.run(())>
+                "Try again"
+            </button>
+        </div>
+    }
+}

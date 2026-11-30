@@ -1,16 +1,18 @@
 use leptos::prelude::*;
+use leptos_meta::Title;
 use leptos_router::hooks::use_params_map;
 
 use super::actions::{
     BuildLine, DeployEnvironment, Picture, PreviewLine, ProjectPage, RetakePicture, RevisionLine,
     RollBackTo, load_deployments, load_project, watch_logs,
 };
+use super::app_state::{Freshness, StateLines, one_app};
 use super::art::Art;
 use super::copy_button::CopyButton;
 use super::databases::DatabasesTab;
 use super::deployments::DayGroups;
 use super::domains::DomainsTab;
-use super::kit::{EmptyState, Skeleton};
+use super::kit::{EmptyState, LoadProblem, Skeleton};
 use super::preview::Fallback;
 use super::project_settings::SettingsTab;
 use super::shell::{ConsoleSection, ConsoleShell, Status};
@@ -110,8 +112,18 @@ pub fn ProjectDetailPage(tab: ProjectTab) -> impl IntoView {
                 <Transition fallback=|| view! { <Skeleton class="h-72 w-full rounded-2xl"/> }>
                     {move || Suspend::new(async move {
                         let workspace_slug = workspace.get_untracked();
-                        match page.await.ok().flatten() {
+                        let found = match page.await {
+                            Ok(found) => found,
+                            Err(_) => return view! {
+                                <Title text="Project · Ryokai"/>
+                                <h1 class="sr-only">"Project"</h1>
+                                <LoadProblem retry=move |()| page.refetch()/>
+                            }.into_any(),
+                        };
+                        match found {
                             None => view! {
+                                <Title text="Project · Ryokai"/>
+                                <h1 class="sr-only">"Project"</h1>
                                 <EmptyState
                                     title="This project is not available."
                                     text="It may belong to another workspace, or the link is mistyped."
@@ -173,7 +185,14 @@ fn ProjectView(
     let can_deploy = project.can_deploy;
     let slug = project.slug.clone();
 
+    let title = if tab == ProjectTab::Overview {
+        format!("{} · Ryokai", project.name)
+    } else {
+        format!("{} · {} · Ryokai", tab.label(), project.name)
+    };
+
     view! {
+        <Title text=title/>
         <ProjectHeader workspace=workspace.clone() project deploy retake/>
 
         {move || said.get().map(|(fine, text)| view! {
@@ -193,14 +212,14 @@ fn ProjectView(
                 <div class="grid gap-8 xl:grid-cols-2">
                     <section class="min-w-0">
                         <div class="section-head">
-                            <h3>"Recent builds"</h3>
+                            <h2>"Recent builds"</h2>
                             <a href=format!("/{workspace}/projects/{slug}/deployments") class="section-head__link">"All of them"</a>
                         </div>
                         <RecentBuilds workspace=workspace.clone() builds/>
                     </section>
                     <section class="min-w-0">
                         <div class="section-head">
-                            <h3>"Revisions"</h3>
+                            <h2>"Revisions"</h2>
                         </div>
                         <Revisions
                             workspace=workspace.clone()
@@ -304,8 +323,8 @@ fn ProjectDeployments(workspace: String, slug: String) -> impl IntoView {
     }
 }
 
-/// The card at the top: a picture of the site, what it is and where it lives, and
-/// the actions people reach for most.
+/// The card at the top: what is live and what happened to its latest deploy, what to
+/// do, then a picture of the site and where it comes from.
 #[component]
 fn ProjectHeader(
     workspace: String,
@@ -320,9 +339,8 @@ fn ProjectHeader(
         branch,
         region,
         environment_id,
-        status,
+        state,
         url,
-        active_version,
         published,
         picture,
         can_deploy,
@@ -342,11 +360,92 @@ fn ProjectHeader(
     let retake_ws = workspace.clone();
     let settings_href = format!("/{workspace}/projects/{slug}/settings");
 
+    let picture_url = url.clone().filter(|_| state.0.visitable);
+    let app = one_app(workspace.clone(), state);
+    let (lines_workspace, address, visit) = (workspace.clone(), url.clone(), url);
+
     view! {
         <div class="plate bg-paper">
-            <div class="flex flex-col gap-6 p-5 md:flex-row md:p-6">
-                <div class="w-full shrink-0 md:w-[22rem]">
-                    <SitePicture name=name.clone() url=url.clone() picture/>
+            <div class="p-5 md:p-6">
+                <h1 class="truncate text-2xl font-semibold">{name.clone()}</h1>
+                {match address {
+                    Some(address) => view! {
+                        <div class="mt-2 flex min-w-0 items-center gap-2">
+                            {
+                                let address = address.clone();
+                                move || {
+                                    let shown = address.trim_start_matches("https://").to_owned();
+                                    if app.value.with(|(app, _)| app.visitable) {
+                                        view! {
+                                            <a
+                                                href=address.clone()
+                                                target="_blank"
+                                                rel="noopener"
+                                                class="truncate font-mono text-[0.9375rem] text-ink-soft underline decoration-rule hover:text-ink hover:decoration-ink"
+                                            >
+                                                {shown}
+                                            </a>
+                                        }.into_any()
+                                    } else {
+                                        view! { <span class="truncate font-mono text-[0.9375rem] text-ink-faint">{shown}</span> }.into_any()
+                                    }
+                                }
+                            }
+                            <CopyButton text=address.clone() label="Copy the address"/>
+                        </div>
+                    }.into_any(),
+                    None => view! {
+                        <p class="mt-2 text-[0.9375rem] text-ink-faint">
+                            "No address yet. It appears once the first deploy goes live."
+                        </p>
+                    }.into_any(),
+                }}
+
+                <div class="state-panel">
+                    {move || {
+                        let app = app.value.with(|(app, _)| app.clone());
+                        view! {
+                            <StateLines live=app.live latest=app.latest workspace=lines_workspace.clone()/>
+                            {app.problem.map(|problem| view! { <p class="state-panel__text">{problem.text}</p> })}
+                        }
+                    }}
+                    <Freshness state=app updated=Signal::derive(move || app.value.with(|(_, updated)| updated.clone()))/>
+                </div>
+
+                <div class="mt-5 flex flex-wrap items-center gap-3">
+                    {move || {
+                        let app = app.value.with(|(app, _)| app.clone());
+                        let visit = visit.clone().filter(|_| app.visitable);
+                        // What to do is the main action only when there is nothing to visit.
+                        let action_class = if visit.is_some() { "btn btn--ghost" } else { "btn btn--solid" };
+                        // This page is where that one leads.
+                        let action = app
+                            .problem
+                            .and_then(|problem| problem.action)
+                            .filter(|(label, _)| label != "Open project");
+                        view! {
+                            {visit.map(|address| view! {
+                                <a href=address target="_blank" rel="noopener" class="btn btn--solid">"Visit site"</a>
+                            })}
+                            {action.map(|(label, href)| view! { <a href=href class=action_class>{label}</a> })}
+                        }
+                    }}
+                    {can_deploy.then(|| view! {
+                        <ActionForm action=deploy attr:class="inline">
+                            <input type="hidden" name="workspace" value=workspace.clone()/>
+                            <input type="hidden" name="environment_id" value=environment_id.clone()/>
+                            <button type="submit" class="btn btn--ghost" disabled=move || deploy.pending().get()>
+                                {move || if deploy.pending().get() { "Deploying…" } else { "Deploy" }}
+                            </button>
+                        </ActionForm>
+                    })}
+                    <a href=settings_href class="btn btn--ghost">"Settings"</a>
+                </div>
+            </div>
+
+            <div class="flex flex-col gap-5 border-t border-rule p-5 sm:flex-row md:p-6">
+                <div class="w-full shrink-0 sm:w-56">
+                    <SitePicture name=name.clone() url=picture_url picture/>
                     {picture_note.map(|note| view! {
                         <p class="mt-2 text-[0.8125rem] text-ink-faint" role="status">{note}</p>
                     })}
@@ -354,105 +453,48 @@ fn ProjectHeader(
                         <ActionForm action=retake attr:class="mt-1">
                             <input type="hidden" name="workspace" value=retake_ws/>
                             <input type="hidden" name="environment_id" value=retake_env/>
-                            <button type="submit" class="text-[0.8125rem] text-ink-faint underline decoration-rule hover:text-ink">
+                            <button type="submit" class="py-1 text-[0.8125rem] text-ink-faint underline decoration-rule hover:text-ink">
                                 "Take a new picture"
                             </button>
                         </ActionForm>
                     })}
                 </div>
-
-                <div class="min-w-0 flex-1">
-                    <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-                        <h2 class="truncate text-2xl font-semibold">{name}</h2>
-                        <Status status/>
+                <dl class="min-w-0 flex-1 space-y-1.5 text-[0.9375rem] text-ink-soft">
+                    <div>
+                        <dt class="sr-only">"Source"</dt>
+                        <dd>
+                            {match repository {
+                                Some(repository) => view! {
+                                    "Deploys from "<b class="font-semibold text-ink">"GitHub"</b>
+                                    " · "
+                                    <a
+                                        href=format!("https://github.com/{repository}")
+                                        target="_blank"
+                                        rel="noopener"
+                                        class="break-words font-mono text-[0.875rem] underline decoration-rule hover:decoration-ink"
+                                    >
+                                        {repository.clone()}
+                                    </a>
+                                    " · "
+                                    <span class="font-mono text-[0.875rem]">{branch}</span>
+                                }.into_any(),
+                                None => view! { "No repository connected" }.into_any(),
+                            }}
+                        </dd>
                     </div>
-
-                    {match url.clone() {
-                        Some(address) => view! {
-                            <div class="mt-3 flex min-w-0 items-center gap-2">
-                                <a
-                                    href=address.clone()
-                                    target="_blank"
-                                    rel="noopener"
-                                    class="truncate font-mono text-[0.9375rem] text-cedi underline decoration-cedi/30 hover:decoration-cedi"
-                                >
-                                    {address.trim_start_matches("https://").to_owned()}
-                                </a>
-                                <CopyButton text=address.clone() label="Copy the address"/>
-                            </div>
-                        }.into_any(),
-                        None => view! {
-                            <p class="mt-3 text-[0.9375rem] text-ink-faint">
-                                "No address yet. It appears once the first deploy goes live."
-                            </p>
-                        }.into_any(),
-                    }}
-
-                    <dl class="mt-4 space-y-1.5 text-[0.9375rem] text-ink-soft">
-                        <div>
-                            <dt class="sr-only">"Source"</dt>
-                            <dd>
-                                {match repository {
-                                    Some(repository) => view! {
-                                        "Deploys from "<b class="font-semibold text-ink">"GitHub"</b>
-                                        " · "
-                                        <a
-                                            href=format!("https://github.com/{repository}")
-                                            target="_blank"
-                                            rel="noopener"
-                                            class="font-mono text-[0.875rem] underline decoration-rule hover:text-ink"
-                                        >
-                                            {repository.clone()}
-                                        </a>
-                                        " · "
-                                        <span class="font-mono text-[0.875rem]">{branch}</span>
-                                    }.into_any(),
-                                    None => view! { "No repository connected" }.into_any(),
-                                }}
-                            </dd>
-                        </div>
-                        <div>
-                            <dt class="sr-only">"Published"</dt>
-                            <dd>
-                                {match published {
-                                    Some(when) => view! {
-                                        "Published "<b class="font-semibold text-ink">{when}</b>
-                                    }.into_any(),
-                                    None => view! { "Not published yet" }.into_any(),
-                                }}
-                                {active_version.map(|version| format!(" · revision {version}"))}
-                                {format!(" · {region}")}
-                            </dd>
-                        </div>
-                    </dl>
-
-                    <div class="mt-5 flex flex-wrap items-center gap-3">
-                        {url.map(|address| view! {
-                            <a href=address target="_blank" rel="noopener" class="btn btn--solid">
-                                "Visit site"
-                            </a>
-                        })}
-                        {can_deploy.then(|| view! {
-                            <ActionForm action=deploy attr:class="inline">
-                                <input type="hidden" name="workspace" value=workspace.clone()/>
-                                <input type="hidden" name="environment_id" value=environment_id.clone()/>
-                                <button
-                                    type="submit"
-                                    class="border border-ink px-5 py-2.5 text-base transition-colors hover:bg-ink hover:text-paper disabled:opacity-50"
-                                    disabled=move || deploy.pending().get()
-                                >
-                                    {move || if deploy.pending().get() { "Deploying…" } else { "Deploy" }}
-                                </button>
-                            </ActionForm>
-                        })}
-                        <a
-                            href=settings_href
-                            class="border border-rule px-5 py-2.5 text-base text-ink-soft transition-colors hover:border-ink hover:text-ink"
-                        >
-                            "Settings"
-                        </a>
+                    <div>
+                        <dt class="sr-only">"Published"</dt>
+                        <dd>
+                            {match published {
+                                Some(when) => view! {
+                                    "Last went live "<b class="font-semibold text-ink">{when}</b>
+                                }.into_any(),
+                                None => view! { "Not published yet" }.into_any(),
+                            }}
+                            {format!(" · {region}")}
+                        </dd>
                     </div>
-                </div>
+                </dl>
             </div>
         </div>
     }

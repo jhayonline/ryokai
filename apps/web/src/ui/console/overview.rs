@@ -1,13 +1,18 @@
 //! The workspace's home: what is live, what happened, and what to do next.
 
 use leptos::prelude::*;
+use leptos_meta::Title;
 
 use super::actions::{ChecklistStep, DeploymentListRow, OverviewView, load_overview};
+use super::app_state::{AppState, AppStates, Freshness, StateLines, all_apps};
 use super::art::Art;
-use super::kit::{EmptyState, Skeleton, StatTile};
-use super::projects::ProjectCard;
+use super::kit::{EmptyState, LoadProblem, Skeleton};
 use super::shell::{ConsoleSection, ConsoleShell, Status, workspace_slug};
 use crate::hero::Globe;
+
+/// How many apps are listed here. All of them are on the Projects page, and every one
+/// that needs attention is always listed.
+const SHOWN: usize = 8;
 
 #[component]
 pub fn OverviewPage() -> impl IntoView {
@@ -15,16 +20,22 @@ pub fn OverviewPage() -> impl IntoView {
     let overview = Resource::new_blocking(move || slug.get(), load_overview);
 
     view! {
+        <Title text="Overview · Ryokai"/>
         <ConsoleShell active=ConsoleSection::Overview>
             <div class="console__body pt-8">
                 <Suspense fallback=|| view! { <OverviewLoading/> }>
                     {move || Suspend::new(async move {
                         let slug = slug.get_untracked();
-                        match overview.await.ok().flatten() {
-                            None => view! {
+                        match overview.await {
+                            Err(_) => view! {
+                                <h1 class="sr-only">"Overview"</h1>
+                                <LoadProblem retry=move |()| overview.refetch()/>
+                            }.into_any(),
+                            Ok(None) => view! {
+                                <h1 class="sr-only">"Overview"</h1>
                                 <p class="text-ink-soft">"This workspace is not available."</p>
                             }.into_any(),
-                            Some(overview) => view! { <Overview workspace=slug overview/> }.into_any(),
+                            Ok(Some(overview)) => view! { <Overview workspace=slug overview/> }.into_any(),
                         }
                     })}
                 </Suspense>
@@ -37,61 +48,39 @@ pub fn OverviewPage() -> impl IntoView {
 fn Overview(workspace: String, overview: OverviewView) -> impl IntoView {
     let OverviewView {
         greeting,
-        projects,
-        live,
-        deploys_this_week,
-        failed_this_week,
+        states,
         checklist,
         recent,
-        cards,
     } = overview;
-    let summary = match (projects, live) {
-        (0, _) => {
-            "Nothing is online yet. Connect a repository and its first deploy starts straight away."
-                .to_owned()
-        }
-        (_, 0) => {
-            "Nothing is live yet. Your projects appear here as soon as their first deploy finishes."
-                .to_owned()
-        }
-        (_, 1) => "One site is live, served from Accra.".to_owned(),
-        (_, n) => format!("{n} sites are live, served from Accra."),
-    };
     let to = |path: &str| format!("/{workspace}{path}");
     let columns = if checklist.is_empty() {
-        "mt-10"
+        "mt-12"
     } else {
-        "mt-10 grid gap-8 xl:grid-cols-[minmax(0,1fr)_20rem]"
+        "mt-12 grid gap-8 xl:grid-cols-[minmax(0,1fr)_20rem]"
     };
-    let live_tone = if live > 0 { "cedi" } else { "" };
-    let failed_tone = if failed_this_week > 0 { "fail" } else { "" };
 
     view! {
-        <section class="overview-hero">
-            <div class="relative z-[1] min-w-0 flex-1">
-                <h2 class="overview-hero__greeting">{greeting}</h2>
-                <p class="overview-hero__summary">{summary}</p>
-            </div>
-            <div class="overview-hero__globe" aria-hidden="true"><Globe compact=true/></div>
-        </section>
-
-        <div class="mt-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
-            <StatTile label="Projects" value=projects.to_string() href=to("/projects")/>
-            <StatTile label="Live sites" value=live.to_string() href=to("/projects") tone=live_tone/>
-            <StatTile label="Deploys this week" value=deploys_this_week.to_string() href=to("/deployments")/>
-            <StatTile
-                label="Failed this week"
-                value=failed_this_week.to_string()
-                href=to("/deployments")
-                tone=failed_tone
-                note=if failed_this_week == 0 { "Nothing has broken".to_owned() } else { "Open the deployments to see why".to_owned() }
-            />
-        </div>
+        {if states.apps.is_empty() {
+            view! {
+                <div class="board__head">
+                    <h1 class="board__summary">"Nothing is online yet"</h1>
+                </div>
+                <EmptyState
+                    art=Art::Projects
+                    title="No projects yet"
+                    text="A project is one repository. Connect it and its first deploy starts straight away."
+                    action_href=to("/new")
+                    action_label="Add your first project"
+                />
+            }.into_any()
+        } else {
+            view! { <Board workspace=workspace.clone() states/> }.into_any()
+        }}
 
         <div class=columns>
             <section class="min-w-0">
                 <div class="section-head">
-                    <h3>"Recent deployments"</h3>
+                    <h2>"Recent deployments"</h2>
                     <a href=to("/deployments") class="section-head__link">"All deployments"</a>
                 </div>
                 {if recent.is_empty() {
@@ -114,29 +103,113 @@ fn Overview(workspace: String, overview: OverviewView) -> impl IntoView {
             {(!checklist.is_empty()).then(|| view! { <Checklist steps=checklist/> })}
         </div>
 
+        <section class="overview-hero mt-12">
+            <div class="relative z-[1] min-w-0 flex-1">
+                <p class="overview-hero__greeting">{greeting}</p>
+                <p class="overview-hero__summary">"Hosted in Accra."</p>
+            </div>
+            <div class="overview-hero__globe" aria-hidden="true"><Globe compact=true/></div>
+        </section>
+    }
+}
+
+/// Whether the apps are working, what needs doing, then each of them.
+#[component]
+fn Board(workspace: String, states: AppStates) -> impl IntoView {
+    let board = all_apps(workspace.clone(), states);
+    let (attention_workspace, list_workspace) = (workspace.clone(), workspace);
+
+    view! {
+        <div class="board__head">
+            <div class="min-w-0">
+                <h1 class="board__summary">{move || board.value.with(|states| states.summary.clone())}</h1>
+                <p class="board__counts">{move || board.value.with(|states| states.counts.clone())}</p>
+            </div>
+            <Freshness state=board updated=Signal::derive(move || board.value.with(|states| states.updated.clone()))/>
+        </div>
+
+        {move || {
+            let mut apps: Vec<_> = board
+                .value
+                .with(|states| states.apps.clone())
+                .into_iter()
+                .filter_map(|app| app.problem.map(|problem| (app.name, app.project, problem)))
+                .collect();
+            // Those just as serious stay in order of name.
+            apps.sort_by_key(|(_, _, problem)| problem.rank);
+            let workspace = attention_workspace.clone();
+            (!apps.is_empty()).then(|| view! {
+                <section class="mt-6" aria-labelledby="needs-attention">
+                    <h2 id="needs-attention" class="sr-only">"Needs attention"</h2>
+                    <ul class="attention">
+                        {apps.into_iter().map(|(name, project, problem)| {
+                            let about = format!(": {name}");
+                            view! {
+                                <li class="attention__item">
+                                    <div class="min-w-0">
+                                        <h3 class="attention__title">
+                                            <a href=format!("/{workspace}/projects/{project}")>{name}</a>
+                                            <span class=format!("attention__what attention__what--{}", problem.tone)>{problem.title}</span>
+                                        </h3>
+                                        <p class="attention__text">{problem.text}</p>
+                                    </div>
+                                    {problem.action.map(|(label, href)| view! {
+                                        <a href=href class="btn btn--ghost attention__action">
+                                            {label}<span class="sr-only">{about}</span>
+                                        </a>
+                                    })}
+                                </li>
+                            }
+                        }).collect_view()}
+                    </ul>
+                </section>
+            })
+        }}
+
         <section class="mt-10">
             <div class="section-head">
-                <h3>"Projects"</h3>
-                <a href=to("/projects") class="section-head__link">"All projects"</a>
+                <h2>"Apps"</h2>
+                {
+                    let workspace = list_workspace.clone();
+                    move || {
+                        let count = board.value.with(|states| states.apps.len());
+                        let label = if count > SHOWN {
+                            format!("All {count} projects")
+                        } else {
+                            "Projects".to_owned()
+                        };
+                        view! { <a href=format!("/{workspace}/projects") class="section-head__link">{label}</a> }
+                    }
+                }
             </div>
-            {if cards.is_empty() {
-                view! {
-                    <EmptyState
-                        art=Art::Projects
-                        title="No projects yet"
-                        text="A project is one repository. Connect it and every push builds, deploys, and gets its own address."
-                        action_href=to("/new")
-                        action_label="Add your first project"
-                    />
-                }.into_any()
-            } else {
-                view! {
-                    <div class="project-grid">
-                        {cards.into_iter().map(|project| view! { <ProjectCard workspace=workspace.clone() project/> }).collect_view()}
-                    </div>
-                }.into_any()
-            }}
+            <div class="app-rows__head" aria-hidden="true">
+                <span>"App"</span><span>"Live version"</span><span>"Latest deploy"</span>
+            </div>
+            <ul class="row-list app-rows">
+                {move || {
+                    let workspace = list_workspace.clone();
+                    board
+                        .value
+                        .with(|states| states.apps.clone())
+                        .into_iter()
+                        .take(SHOWN)
+                        .map(|app| view! { <AppRow workspace=workspace.clone() app/> })
+                        .collect_view()
+                }}
+            </ul>
         </section>
+    }
+}
+
+#[component]
+fn AppRow(workspace: String, app: AppState) -> impl IntoView {
+    view! {
+        <li>
+            <a href=format!("/{workspace}/projects/{}", app.project) class="app-row">
+                <span class="app-row__name">{app.name}</span>
+                <StateLines live=app.live latest=app.latest/>
+            </a>
+        </li>
     }
 }
 
@@ -166,7 +239,7 @@ fn Checklist(steps: Vec<ChecklistStep>) -> impl IntoView {
     let total = steps.len();
     view! {
         <section class="checklist">
-            <h3 class="text-[1.0625rem] font-semibold">"Getting started"</h3>
+            <h2 class="text-[1.0625rem] font-semibold">"Getting started"</h2>
             <p class="mt-1 text-[0.875rem] text-ink-faint">{format!("{done} of {total} done")}</p>
             <div class="checklist__bar" aria-hidden="true">
                 <span style=format!("width: {}%", done * 100 / total.max(1))></span>
@@ -196,9 +269,10 @@ fn Checklist(steps: Vec<ChecklistStep>) -> impl IntoView {
 #[component]
 fn OverviewLoading() -> impl IntoView {
     view! {
-        <Skeleton class="h-44 w-full rounded-2xl"/>
-        <div class="mt-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
-            {(0..4).map(|_| view! { <Skeleton class="h-28 w-full rounded-xl"/> }).collect_view()}
+        <Skeleton class="h-9 w-72 max-w-full"/>
+        <Skeleton class="mt-3 h-5 w-48"/>
+        <div class="mt-10 flex flex-col gap-2">
+            {(0..3).map(|_| view! { <Skeleton class="h-20 w-full rounded-xl"/> }).collect_view()}
         </div>
     }
 }

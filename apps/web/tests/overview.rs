@@ -56,6 +56,9 @@ async fn seed(app: &TestApp, workspace: Uuid) {
              )
              UPDATE environments SET active_revision_id = (SELECT id FROM revision), status = 'running'
               WHERE id = '{WEB_ENV}';
+             INSERT INTO replicas (workspace_id, environment_id, revision_id, pod_uid, namespace, pod_name, process_type, phase, started_at, last_seen_at)
+                 SELECT '{workspace}', id, active_revision_id, 'pod', 'ns', 'pod', 'web', 'ready', now(), now()
+                 FROM environments WHERE id = '{WEB_ENV}';
              INSERT INTO deployments (workspace_id, environment_id, trigger, status, source_branch, started_at, finished_at, failure_reason, queued_at)
                  VALUES ('{workspace}', '{WEB_ENV}', 'push', 'live', 'main', now(), now(), NULL, now() - interval '1 day'),
                         ('{workspace}', '{API_ENV}', 'push', 'failed', 'main', now(), now(), 'The build failed.', now() - interval '2 days'),
@@ -68,7 +71,7 @@ async fn seed(app: &TestApp, workspace: Uuid) {
 
 #[tokio::test]
 #[serial_test::file_serial]
-async fn the_counts_are_real_and_stay_in_their_workspace() {
+async fn the_checklist_is_real_and_stays_in_its_workspace() {
     let app = TestApp::boot_with_valkey().await;
     let (_, mine, ama) = sign_up(&app, "Ama Mensah", "ama@example.com", "Ama Studio").await;
     let (_, theirs, kojo) = sign_up(&app, "Kojo", "kojo@example.com", "Kojo Labs").await;
@@ -78,15 +81,6 @@ async fn the_counts_are_real_and_stay_in_their_workspace() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        (
-            summary.projects,
-            summary.live,
-            summary.deploys_this_week,
-            summary.failed_this_week
-        ),
-        (2, 1, 3, 2)
-    );
     assert!(summary.has_gone_live);
     assert!(!summary.github_connected && !summary.has_variable && !summary.has_teammate);
 
@@ -94,10 +88,7 @@ async fn the_counts_are_real_and_stay_in_their_workspace() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        (empty.projects, empty.live, empty.deploys_this_week),
-        (0, 0, 0)
-    );
+    assert_eq!(empty, overview::Summary::default());
     // Kojo cannot read Ama's workspace at all.
     assert!(
         overview::summary(app.app_db(), mine, kojo)
@@ -109,24 +100,28 @@ async fn the_counts_are_real_and_stay_in_their_workspace() {
 
 #[tokio::test]
 #[serial_test::file_serial]
-async fn the_page_greets_counts_links_and_lists_what_to_do_next() {
+async fn the_page_opens_with_the_apps_and_what_needs_doing() {
     let app = TestApp::boot_with_valkey().await;
     let (req, mine, _) = sign_up(&app, "Ama Mensah", "ama@example.com", "Ama Studio").await;
     seed(&app, mine).await;
 
     let html = app.get_as("/ama-studio", &req).await.text().to_owned();
     assert!(html.contains(", Ama."), "the greeting uses the first name");
-    assert!(html.contains("One site is live, served from Accra."));
-    for (label, href) in [
-        ("Projects", "/ama-studio/projects"),
-        ("Live sites", "/ama-studio/projects"),
-        ("Deploys this week", "/ama-studio/deployments"),
-        ("Failed this week", "/ama-studio/deployments"),
-    ] {
-        assert!(html.contains(label), "missing tile {label}");
-        assert!(html.contains(&format!("href=\"{href}\"")));
-    }
-    assert!(html.contains("text-fail"), "failures are counted in red");
+    // Whether the apps are working comes first, then the greeting.
+    let place = |text: &str| {
+        html.find(text)
+            .unwrap_or_else(|| panic!("the page does not say {text:?}"))
+    };
+    assert!(place("1 app needs attention") < place("1 running, 1 not live"));
+    assert!(place("1 running, 1 not live") < place("See what went wrong"));
+    assert!(place("See what went wrong") < place("Recent deployments"));
+    assert!(place("Recent deployments") < place(", Ama."));
+    // `web` has nothing wrong with it. `api` never went live, and that is what is said.
+    assert!(html.contains("Revision 1, checked at "));
+    assert!(html.contains("Nothing is live."));
+    assert!(!html.contains("The change that failed is not live."));
+    assert!(html.contains("<title>Overview · Ryokai</title>"));
+    assert_eq!(html.matches("<h1").count(), 1);
     // The checklist: going live is done; the rest are still to do.
     assert!(html.contains("Getting started") && html.contains("1 of 4 done"));
     assert!(html.contains("Put a project online") && html.contains("(done)"));
@@ -135,8 +130,8 @@ async fn the_page_greets_counts_links_and_lists_what_to_do_next() {
     assert!(html.contains("Recent deployments"));
     assert_eq!(
         html.matches("href=\"/ama-studio/deployments/").count(),
-        4,
-        "one row per deployment"
+        5,
+        "one row per deployment, and the one to fix"
     );
     assert!(html.contains("href=\"/ama-studio/projects/web\""));
     for fixture in ["Storefront", "northstar", "payments-api"] {
@@ -150,7 +145,7 @@ async fn a_new_workspace_says_nothing_is_online_and_the_checklist_starts_empty()
     let app = TestApp::boot_with_valkey().await;
     let (req, _, _) = sign_up(&app, "Kojo", "kojo@example.com", "Kojo Labs").await;
     let html = app.get_as("/kojo-labs", &req).await.text().to_owned();
-    assert!(html.contains("Nothing is online yet."));
+    assert!(html.contains("Nothing is online yet") && !html.contains("All working"));
     assert!(html.contains("0 of 4 done"));
     assert!(html.contains("No deployments yet") && html.contains("No projects yet"));
 }

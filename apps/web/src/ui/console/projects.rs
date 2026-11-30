@@ -2,10 +2,11 @@ use leptos::prelude::*;
 use leptos_router::components::Redirect;
 
 use super::actions::{ProjectLine, home_path, load_projects};
+use super::app_state::StateLines;
 use super::art::Art;
-use super::kit::{EmptyState, PageHeader, SearchField, Skeleton};
+use super::kit::{EmptyState, LoadProblem, PageHeader, SearchField, Skeleton};
 use super::preview::Fallback;
-use super::shell::{ConsoleSection, ConsoleShell, Status, workspace_slug};
+use super::shell::{ConsoleSection, ConsoleShell, workspace_slug};
 
 /// `/dashboard` is not a page of its own: it sends the viewer to their first
 /// workspace, or to the page for someone with none.
@@ -40,7 +41,12 @@ pub fn ProjectsPage() -> impl IntoView {
             <div class="console__body pt-8">
                 <Suspense fallback=|| view! { <CardsLoading/> }>
                     {move || Suspend::new(async move {
-                        let projects = projects.await.ok().flatten().unwrap_or_default();
+                        let Ok(found) = projects.await else {
+                            return view! { <LoadProblem retry=move |()| projects.refetch()/> }.into_any();
+                        };
+                        let Some(projects) = found else {
+                            return view! { <p class="text-ink-soft">"This workspace is not available."</p> }.into_any();
+                        };
                         let slug = slug.get_untracked();
                         let new_project = format!("/{slug}/new");
                         if projects.is_empty() {
@@ -121,7 +127,7 @@ fn CardsLoading() -> impl IntoView {
     }
 }
 
-/// A project at a glance: its site, its state, its address, and what last happened.
+/// A project at a glance: its site, its address, what is live and its latest deploy.
 #[component]
 pub(super) fn ProjectCard(workspace: String, project: ProjectLine) -> impl IntoView {
     let href = format!("/{workspace}/projects/{}", project.slug);
@@ -131,30 +137,15 @@ pub(super) fn ProjectCard(workspace: String, project: ProjectLine) -> impl IntoV
         }.into_any(),
         None => view! { <Fallback name=project.name.clone()/> }.into_any(),
     };
-    let last = project.last.map(|last| {
-        view! {
-            <p class="project-card__last">
-                {(!last.commit.is_empty()).then(|| view! { <code class="project-card__commit">{last.commit}</code> })}
-                <span class="min-w-0 flex-1 truncate">
-                    {if last.message.is_empty() { "Deploy".to_owned() } else { last.message }}
-                </span>
-                <span class="shrink-0 text-ink-faint">{last.when}</span>
-            </p>
-        }
-    });
-
     view! {
         <a href=href class="project-card">
             <span class="project-card__picture" aria-hidden="true">{picture}</span>
             <span class="project-card__body">
-                <span class="flex items-center gap-3">
-                    <span class="min-w-0 flex-1 truncate text-[1.0625rem] font-semibold text-ink">{project.name}</span>
-                    <Status status=project.status/>
-                </span>
+                <span class="truncate text-[1.0625rem] font-semibold text-ink">{project.name}</span>
                 <span class="project-card__address">
                     {project.address.unwrap_or_else(|| "Gets an address on its first deploy".to_owned())}
                 </span>
-                {last}
+                {project.state.map(|state| view! { <StateLines live=state.live latest=state.latest/> })}
             </span>
         </a>
     }

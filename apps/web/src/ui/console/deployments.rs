@@ -1,13 +1,15 @@
 use leptos::prelude::*;
+use leptos_meta::Title;
 use leptos_router::hooks::{use_params_map, use_query_map};
 
 use super::actions::{
-    DeploymentListRow, DeploymentView, ReleaseAnyway, Stage, load_deployment, load_deployments,
-    watch_build,
+    DeployEnvironment, DeploymentListRow, DeploymentView, ReleaseAnyway, Stage, load_deployment,
+    load_deployments, watch_build,
 };
+use super::app_state::{Freshness, Outcome, one_outcome};
 use super::art::Art;
 use super::copy_button::CopyButton;
-use super::kit::{EmptyState, PageHeader, Skeleton};
+use super::kit::{EmptyState, LoadProblem, PageHeader, Skeleton};
 use super::shell::{ConsoleSection, ConsoleShell, Status, workspace_slug};
 use super::workspace::{FormOutcome, state_of};
 
@@ -173,8 +175,18 @@ pub fn DeploymentDetailPage() -> impl IntoView {
                 <Transition fallback=|| view! { <Skeleton class="h-72 w-full rounded-xl"/> }>
                     {move || Suspend::new(async move {
                         let slug = slug.get_untracked();
-                        match page.await.ok().flatten() {
+                        let found = match page.await {
+                            Ok(found) => found,
+                            Err(_) => return view! {
+                                <Title text="Deployment · Ryokai"/>
+                                <h1 class="sr-only">"Deployment"</h1>
+                                <LoadProblem retry=move |()| page.refetch()/>
+                            }.into_any(),
+                        };
+                        match found {
                             None => view! {
+                                <Title text="Deployment · Ryokai"/>
+                                <h1 class="sr-only">"Deployment"</h1>
                                 <a href=format!("/{slug}/deployments") class="flow-back">"← All deployments"</a>
                                 <EmptyState
                                     title="This deployment is not available."
@@ -206,14 +218,20 @@ fn DeploymentDetail(
     let project_href = format!("/{workspace}/projects/{}", deployment.project_slug);
     let context = log_context(&deployment);
 
+    let state = match deployment.status.as_str() {
+        "failed" => "Failed deploy",
+        _ => "Deploy",
+    };
+
     view! {
+        <Title text=format!("{state} · {} · Ryokai", deployment.project_name)/>
         <a href=format!("/{workspace}/deployments") class="flow-back">"← All deployments"</a>
         <header class="detail-head">
             <div class="min-w-0 flex-1">
-                <h2 class="detail-head__title">
+                <h1 class="detail-head__title">
                     <a href=project_href.clone() class="detail-head__link">{deployment.project_name.clone()}</a>
                     <span class="text-ink-faint">{format!(" / {}", deployment.environment)}</span>
-                </h2>
+                </h1>
                 <p class="mt-2 flex min-w-0 items-center gap-2 text-ink-soft">
                     {if deployment.commit.is_empty() {
                         view! { <span class="text-ink-faint">"The commit is resolved when the build starts"</span> }.into_any()
@@ -228,15 +246,29 @@ fn DeploymentDetail(
             <Status status=deployment.status.clone()/>
         </header>
 
-        <div class="panel mt-6">
-            <Stages stages=deployment.stages.clone()/>
-            {deployment.failure.clone().map(|reason| view! {
-                <p class="alert alert--fail mt-5" role="alert">{reason}</p>
-            })}
-            {deployment.can_release_anyway.then(|| view! {
+        {match deployment.outcome.clone() {
+            Some(outcome) => view! {
+                <OutcomePanel
+                    workspace=workspace.clone()
+                    id=deployment.id.clone()
+                    outcome=(outcome, deployment.updated.clone())
+                />
+            }.into_any(),
+            // A preview's, which has no live version to say anything about.
+            None => deployment.failure.clone().map(|reason| view! {
+                <p class="alert alert--fail mt-6" role="alert">{reason}</p>
+            }).into_any(),
+        }}
+        {deployment.can_release_anyway.then(|| view! {
+            <section class="panel mt-4" aria-labelledby="release-anyway">
+                <h2 id="release-anyway" class="text-[1.0625rem] font-semibold">"Release it anyway"</h2>
                 <ReleaseAnywayForm workspace=workspace.clone() id=deployment.id.clone()/>
-            })}
-        </div>
+            </section>
+        })}
+
+        {(!deployment.stages.is_empty()).then(|| view! {
+            <div class="panel mt-4"><Stages stages=deployment.stages.clone()/></div>
+        })}
 
         <dl class="facts mt-4">
             <Fact term="Project">
@@ -274,6 +306,62 @@ fn DeploymentDetail(
     }
 }
 
+/// What a failed deployment means for the app, why it failed, and what to do next, in
+/// that order.
+#[component]
+fn OutcomePanel(workspace: String, id: String, outcome: (Outcome, String)) -> impl IntoView {
+    let shown = one_outcome(workspace.clone(), id, outcome);
+    let deploy = ServerAction::<DeployEnvironment>::new();
+    let deployed = Signal::derive(move || state_of(deploy.value().get()));
+    let sent = move || deployed.get().notice.is_some();
+
+    view! {
+        <section class="panel outcome mt-6">
+            {move || {
+                let Outcome { meaning, what, cause, advice, links, deploy: again } =
+                    shown.value.with(|(outcome, _)| outcome.clone());
+                let workspace = workspace.clone();
+                view! {
+                    <p class="outcome__meaning">{meaning}</p>
+                    {(!cause.is_empty()).then(|| view! {
+                        <h2 class="outcome__title">"What went wrong"</h2>
+                        <p class="outcome__text"><strong class="outcome__what">{what}". "</strong>{cause}</p>
+                    })}
+                    {(!advice.is_empty()).then(|| view! {
+                        <h2 class="outcome__title">"What to do next"</h2>
+                        <p class="outcome__text">{advice}</p>
+                    })}
+                    <div class="outcome__actions">
+                        {again.map(|(environment, branch)| view! {
+                            <ActionForm action=deploy attr:class="inline">
+                                <input type="hidden" name="workspace" value=workspace/>
+                                <input type="hidden" name="environment_id" value=environment/>
+                                <button
+                                    type="submit"
+                                    class="btn btn--solid"
+                                    aria-describedby="deploy-latest"
+                                    disabled=move || deploy.pending().get() || sent()
+                                >
+                                    {move || if deploy.pending().get() { "Deploying…" } else { "Deploy latest commit" }}
+                                </button>
+                            </ActionForm>
+                            <p id="deploy-latest" class="outcome__note">
+                                "Deploys the newest code on "<code class="font-mono">{branch}</code>
+                                ", which may not be the code that failed."
+                            </p>
+                        })}
+                        {links.into_iter().map(|(label, href)| view! {
+                            <a href=href class="btn btn--ghost">{label}</a>
+                        }).collect_view()}
+                    </div>
+                }
+            }}
+            <FormOutcome state=deployed/>
+            <Freshness state=shown updated=Signal::derive(move || shown.value.with(|(_, updated)| updated.clone()))/>
+        </section>
+    }
+}
+
 /// Releases a build that breaks what is live, after saying what that means.
 #[component]
 fn ReleaseAnywayForm(workspace: String, id: String) -> impl IntoView {
@@ -282,7 +370,7 @@ fn ReleaseAnywayForm(workspace: String, id: String) -> impl IntoView {
     let sent = move || state.get().notice.is_some();
 
     view! {
-        <ActionForm action=release attr:class="mt-5">
+        <ActionForm action=release attr:class="mt-3">
             <input type="hidden" name="workspace" value=workspace/>
             <input type="hidden" name="id" value=id/>
             <p class="max-w-prose text-sm text-ink-soft">
@@ -290,7 +378,7 @@ fn ReleaseAnywayForm(workspace: String, id: String) -> impl IntoView {
             </p>
             <button
                 type="submit"
-                class="mt-3 border border-fail bg-fail px-4 py-1.5 text-sm text-paper transition-opacity hover:opacity-90"
+                class="btn btn--danger mt-4"
                 disabled=move || release.pending().get() || sent()
             >
                 {move || if release.pending().get() { "Releasing…" } else { "Release anyway" }}
@@ -429,7 +517,7 @@ fn BuildLog(
 
     view! {
         <div class="section-head mt-10">
-            <h3>"Build log"</h3>
+            <h2>"Build log"</h2>
             {move || lines.with(|shown| !shown.is_empty()).then(|| view! {
                 <CopyButton text=copied label="Copy the build log, with what it is of" caption="Copy log"/>
             })}
