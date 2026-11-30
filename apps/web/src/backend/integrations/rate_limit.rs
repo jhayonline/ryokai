@@ -44,6 +44,8 @@ pub enum Policy {
     /// Keyed by the inviting user's id. Every invitation sends mail to an address
     /// the inviter chose, so this caps how much of that one account can send.
     Invitation,
+    /// Keyed by client IP. Anyone may ask, and each request adds a row.
+    PriceAlert,
 }
 
 impl Policy {
@@ -57,6 +59,7 @@ impl Policy {
             Self::Refresh => "refresh",
             Self::Mutation => "mutation",
             Self::Invitation => "invitation",
+            Self::PriceAlert => "price_alert",
         }
     }
 
@@ -65,7 +68,7 @@ impl Policy {
     pub const fn limit(self) -> u64 {
         match self {
             Self::SignIn => 8,
-            Self::SignUp | Self::EmailVerification => 5,
+            Self::SignUp | Self::EmailVerification | Self::PriceAlert => 5,
             Self::PasswordReset => 4,
             Self::Refresh => 120,
             Self::Mutation => 300,
@@ -81,7 +84,8 @@ impl Policy {
             | Self::PasswordReset
             | Self::EmailVerification
             | Self::Refresh
-            | Self::Invitation => 60 * 60,
+            | Self::Invitation
+            | Self::PriceAlert => 60 * 60,
             Self::Mutation => 60,
         }
     }

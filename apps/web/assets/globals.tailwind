@@ -5747,6 +5747,18 @@ html:has(.console) {
   color: var(--rx-on-light-faint);
 }
 
+/* What became of the price form: shown when the address ends with its name. */
+.rx-footer__said {
+  display: none;
+  scroll-margin-top: 10rem;
+  font-weight: 600;
+  color: var(--rx-on-light);
+}
+
+.rx-footer__said:target {
+  display: block;
+}
+
 .rx-footer__social {
   display: flex;
   gap: 1.1rem;

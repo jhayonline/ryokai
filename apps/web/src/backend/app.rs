@@ -89,6 +89,7 @@ impl Hooks for RyokaiApp {
             .add_route(controllers::workspaces::routes())
             .add_route(controllers::github_webhook::routes())
             .add_route(controllers::payment_webhook::routes())
+            .add_route(controllers::price_alerts::routes())
             .add_route(controllers::github::routes())
             .add_route(controllers::deployments::routes())
     }
