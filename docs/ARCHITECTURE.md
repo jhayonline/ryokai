@@ -121,7 +121,7 @@ Process sizes are named, not numeric, so pricing can be stated as a table in ced
   │  conductor  Revision → Kubernetes objects; reconcile       │
   │  forge      source → build Job → Artifact by digest        │
   │  warden     idle detection, sleep, wake, wake accounting   │
-  │  meter      pod lifetime + storage → UsageTick             │
+  │  meter      pods, builds, databases → UsageTick            │
   │  treasury   UsageTick → LedgerEntry, limits, notifications │
   │  relay      pod logs + metrics → storage, live tail        │
   └──────────────────────────┬───────────────────────────────┘
@@ -349,12 +349,12 @@ What is charged, and what is not, is decided from observed state rather than int
 | Resource | Charged | While asleep |
 | --- | --- | --- |
 | Process compute (per size, per minute) | while a replica is running | **not charged** |
-| Persistent volume (per GB-month, prorated) | always | charged |
+| Persistent volume (per GB-month, prorated) | **not yet**: priced, not metered | not charged yet |
 | Managed database (per size, per minute) | while provisioned | charged |
-| Egress bandwidth (per GB) | on use | n/a |
+| Egress bandwidth (per GB) | **not yet**: priced, not metered | n/a |
 | Build minutes | while a build Job runs | n/a |
 | Reserved capacity / always-warm | always | charged |
-| Static hosting | storage + egress only | no compute |
+| Static hosting | nothing yet, apart from its builds | no compute |
 
 Minute resolution is the deliberate choice: it is finer than any sleep threshold a customer can observe, and it keeps row volume manageable. Per-second accrual would be defensible and is not worth the cost at this scale.
 
@@ -389,7 +389,7 @@ Enforcement lives in `treasury`, not the API, because it must happen whether or 
 
 Never delete a customer's data on a first payment lapse. Mobile money balances run dry for ordinary reasons, and instant deletion converts a recoverable support interaction into a permanent loss of a customer.
 
-**The interaction worth designing for now:** persistent storage keeps charging while compute sleeps, so a sleeping environment can drain a wallet to zero with no traffic at all. That path must be explicit in the pricing disclosure and in the notification copy, or it will be received as a hidden charge.
+**The interaction worth designing for now:** databases keep charging while compute sleeps, so a sleeping environment can drain a wallet to zero with no traffic at all. Storage will too, once it is charged. That path must be explicit in the pricing disclosure and in the notification copy, or it will be received as a hidden charge.
 
 ### Disclosure before deploy
 
@@ -557,7 +557,7 @@ types live in `workers/shared`; the remaining backend replacement will be Rust.
 | Control plane and tenant workloads competing for the same small capacity | Separate node pools from day one; do the arithmetic before fixing sizes. Section 9 |
 | A metering or ledger bug bills the wrong amount | Append-only ticks with a unique minute key, rate captured at accrual, scheduled balance-versus-ledger reconciliation with alerting. Section 7 |
 | MoMo settlement delay while an environment sits suspended | Decide the pending-top-up experience before building the wallet. Section 7 |
-| A wallet drains to zero from storage alone while asleep | Explicit in pricing disclosure and notification copy; defined retention schedule with no silent deletion. Sections 6, 7 |
+| A wallet drains to zero from databases alone while asleep | Explicit in pricing disclosure and notification copy; defined retention schedule with no silent deletion. Sections 6, 7 |
 | Framework detection gets a popular stack wrong | Detection is shown and editable before deploy; `Dockerfile` always wins; log every misdetection as a product bug. Section 4 |
 | Laravel's build is the fiddliest of the detected frameworks (php-fpm, nginx, queue workers, scheduler) | Treat Laravel as a first-class target with its own integration test, given it is both the inspiration and a common local stack. Section 4 |
 | Learning Kubernetes, Rust and scale-to-zero concurrently | Phase order in ROADMAP.md isolates one unknown per phase |
