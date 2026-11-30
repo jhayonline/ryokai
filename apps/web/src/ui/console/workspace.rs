@@ -348,18 +348,18 @@ fn BillingBody(
                         <ul class="row-list">
                             {top_ups.into_iter().map(|top_up| {
                                 let tone = if top_up.pending {
-                                    "text-sm text-work"
+                                    "money-row__status text-work"
                                 } else if top_up.failed {
-                                    "text-sm text-fail"
+                                    "money-row__status text-fail"
                                 } else {
-                                    "text-sm text-cedi"
+                                    "money-row__status text-cedi"
                                 };
                                 view! {
-                                <li class="row flex-wrap">
-                                    <span class="w-24 shrink-0 font-mono text-ink">{top_up.amount}</span>
-                                    <span class="min-w-0 flex-1 text-ink-soft">{top_up.channel}</span>
+                                <li class="row money-row">
+                                    <span class="money-row__what text-ink-soft">{top_up.channel}</span>
+                                    <span class="money-row__amount">{top_up.amount}</span>
                                     <span class=tone>{top_up.status}</span>
-                                    <span class="w-24 shrink-0 text-right text-sm text-ink-faint">{top_up.when}</span>
+                                    <span class="money-row__when">{top_up.when}</span>
                                 </li>
                                 }
                             }).collect_view()}
@@ -375,11 +375,11 @@ fn BillingBody(
                     view! {
                         <ul class="row-list">
                             {statement.into_iter().map(|(when, what, amount, after)| view! {
-                                <li class="row flex-wrap">
-                                    <span class="min-w-0 flex-1 text-ink">{what}</span>
-                                    <span class="font-mono text-ink">{amount}</span>
-                                    <span class="w-24 shrink-0 text-right font-mono text-sm text-ink-faint">{after}</span>
-                                    <span class="w-24 shrink-0 text-right text-sm text-ink-faint">{when}</span>
+                                <li class="row money-row money-row--statement">
+                                    <span class="money-row__what text-ink">{what}</span>
+                                    <span class="money-row__amount">{amount}</span>
+                                    <span class="money-row__after"><span class="sm:sr-only">"Balance "</span>{after}</span>
+                                    <span class="money-row__when">{when}</span>
                                 </li>
                             }).collect_view()}
                         </ul>
@@ -766,17 +766,17 @@ fn Member(
     };
     view! {
         <li class="bg-paper">
-            <div class="member">
+            <div class="member member--person">
                 <span class="member__glyph" aria-hidden="true">{initial}</span>
-                <span class="min-w-0 flex-1">
-                    <span class="flex items-center gap-2">
-                        <span class="truncate font-semibold text-ink">{name}</span>
+                <span class="member__who">
+                    <span class="flex flex-wrap items-center gap-x-2 sm:flex-nowrap">
+                        <span class="clip font-semibold text-ink">{name}</span>
                         {you.then(|| view! { <span class="text-[0.8125rem] text-ink-faint">"you"</span> })}
                         {pending.then(|| view! { <span class="badge badge--working">"invitation sent"</span> })}
                     </span>
-                    <span class="block truncate text-[0.875rem] text-ink-faint">{email}</span>
+                    <span class="clip block text-[0.875rem] text-ink-faint">{email}</span>
                 </span>
-                <span class="shrink-0">{role_cell}</span>
+                <span class="member__role">{role_cell}</span>
                 <span class="flex w-20 shrink-0 justify-end">{action_cell}</span>
             </div>
             {move || confirming.get().then(|| {

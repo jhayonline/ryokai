@@ -3604,6 +3604,69 @@ html:has(.console) {
     }
   }
 
+  /* A payment or a line of the statement: what and how much, then the rest. */
+  .money-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.25rem 1rem;
+  }
+
+  .money-row__amount {
+    text-align: right;
+    font-family: var(--font-mono);
+    color: var(--color-ink);
+  }
+
+  .money-row__status,
+  .money-row__after,
+  .money-row__when {
+    font-size: 0.875rem;
+  }
+
+  .money-row__after,
+  .money-row__when {
+    color: var(--color-ink-faint);
+  }
+
+  .money-row__after {
+    order: 1;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .money-row:not(.money-row--statement) .money-row__when {
+    text-align: right;
+  }
+
+  @media (min-width: 40rem) {
+    .money-row {
+      grid-template-columns: minmax(0, 1fr) 7rem 5rem 6rem;
+    }
+
+    .money-row--statement {
+      grid-template-columns: minmax(0, 1fr) auto 6rem 6rem;
+    }
+
+    .money-row__after {
+      order: 0;
+      font-family: var(--font-mono);
+    }
+
+    .money-row__status,
+    .money-row .money-row__when {
+      text-align: right;
+    }
+  }
+
+  .member__who {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .member__role {
+    flex: none;
+  }
+
   @media (max-width: 47.99rem) {
     /* The page's own heading says where you are. */
     .crumbs {
@@ -3671,6 +3734,28 @@ html:has(.console) {
 
     .page-header__actions {
       margin-left: 0;
+    }
+
+    /* Who it is, then what can be done about them. */
+    .member--person {
+      flex-wrap: wrap;
+    }
+
+    .member--person .member__glyph {
+      align-self: flex-start;
+    }
+
+    .member--person .member__who {
+      flex: 1 1 calc(100% - 3.2rem);
+    }
+
+    .member--person .member__role {
+      margin-left: 3.15rem;
+    }
+
+    .member--person > :last-child {
+      width: auto;
+      margin-left: auto;
     }
   }
 
