@@ -63,10 +63,12 @@ async fn seed(app: &TestApp) {
                          '{LIVE}', now() - interval '10 minutes', now() - interval '9 minutes',
                          now() - interval '9 minutes', now() - interval '7 minutes', now() - interval '6 minutes');
              INSERT INTO deployments (id, workspace_id, environment_id, trigger, status, source_branch, source_commit,
-                                      source_message, failure_reason, queued_at, started_at, build_started_at, finished_at)
+                                      source_message, failure_reason, failure_kind, queued_at, started_at, build_started_at, build_finished_at, finished_at)
                  VALUES ('{FAILED}', '{workspace}', '{WEB_ENV}', 'push', 'failed', 'main', '{commit}', 'Break the build',
-                         'The build command exited with status 1.', now() - interval '5 minutes',
-                         now() - interval '5 minutes', now() - interval '4 minutes', now() - interval '3 minutes');
+                         -- A build that fails has a time it finished, as one that works does.
+                         'The build command exited with status 1.', 'building', now() - interval '5 minutes',
+                         now() - interval '5 minutes', now() - interval '4 minutes', now() - interval '3 minutes',
+                         now() - interval '3 minutes');
              INSERT INTO deployments (id, workspace_id, environment_id, trigger, source_branch, queued_at)
                  VALUES ('{QUEUED}', '{workspace}', '{WEB_ENV}', 'manual', 'main', now() - interval '1 minute'),
                         ('{API_DEPLOY}', '{workspace}', '{API_ENV}', 'manual', 'main', now());
@@ -185,6 +187,30 @@ async fn a_failed_deployment_says_where_and_why() {
         2,
         "queued and detecting finished"
     );
+    // What it means, then why, then what to do.
+    let place = |text: &str| {
+        html.find(text)
+            .unwrap_or_else(|| panic!("the page does not say {text:?}"))
+    };
+    assert!(place("Nothing is live.") < place("What went wrong"));
+    assert!(place("What went wrong") < place("What to do next"));
+    assert!(place("What to do next") < place("Deploy latest commit"));
+    assert!(html.contains("Build failed"));
+
+    // One from before that was recorded shows no stage rather than a guess.
+    app.owner()
+        .execute_unprepared(&format!(
+            "UPDATE deployments SET failure_kind = NULL WHERE id = '{FAILED}'"
+        ))
+        .await
+        .unwrap();
+    let html = app
+        .get_as(&format!("/ama-studio/deployments/{FAILED}"), &ama)
+        .await
+        .text()
+        .to_owned();
+    assert!(html.contains("The build command exited with status 1."));
+    assert!(!html.contains("(failed)") && !html.contains("stage__node"));
 }
 
 #[tokio::test]
