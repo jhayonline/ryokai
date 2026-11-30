@@ -19,12 +19,14 @@
 //! takes minutes, and a steward blocked inside one is a steward not provisioning
 //! anybody else's database.
 
-use anyhow::{Context, Result};
+use crate::{checks, cluster, naming, provision, secrets, store::PendingRestore};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use k8s_openapi::api::batch::v1::Job;
 use kube::api::{Api, DeleteParams, Patch, PatchParams};
 use kube::core::{ApiResource, DynamicObject, GroupVersionKind};
 use serde_json::json;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// Where a restore has got to.
@@ -166,63 +168,105 @@ pub async fn recovery_ready(
     Ok(ready > 0)
 }
 
-/// Starts the copy from the recovered database into the live one.
+/// Makes the role that reads the recovered database, as that cluster's superuser.
 ///
-/// A Job rather than work done inside this process. It needs `pg_dump` and `psql`,
-/// which the steward's own image has no business carrying, and it needs to stream a
-/// database between two clusters without that traffic passing through a worker whose
-/// restart would abandon it half-written.
-pub async fn ensure_copy_job(
-    client: &kube::Client,
-    namespace: &str,
-    restore_id: Uuid,
-    source_database: &str,
-    target_cluster: &str,
-    target_database: &str,
-    target_role: &str,
-) -> Result<()> {
-    let name = copy_job_name(restore_id);
-    let api: Api<Job> = Api::namespaced(client.clone(), namespace);
-
-    if api
-        .get_opt(&name)
-        .await
-        .context("reading the copy job")?
-        .is_some()
-    {
-        return Ok(());
-    }
-
-    let recovered = recovery_cluster_name(restore_id);
-
-    // `--no-owner` and `--no-acl`: the dump came from a cluster where the database was
-    // owned by a role that does not exist on the live one, and restoring ownership
-    // would fail every statement. The target's own role owns everything instead,
-    // which is also what the customer wants — the restored database is theirs.
-    //
-    // `--role` is what makes that true. `--no-owner` alone leaves every object owned
-    // by whoever ran the restore, which is the superuser: the application could read
-    // and write its tables through grants but not alter or drop them, so its next
-    // migration failed on the restored database. The schema is handed over first, so
-    // the role can create in it.
-    let script = format!(
+/// Run apart from the copy, which must never have that password: the recovered cluster
+/// holds every customer's data. It connects only to `postgres`, which no customer can,
+/// so nothing a customer wrote can run.
+///
+/// The customer's role is first made an ordinary one. If it had been made a superuser
+/// before the moment recovered to, it would be one here too, and so would the reader.
+#[must_use]
+pub fn reader_script(host: &str, reader: &str, source_role: &str) -> String {
+    format!(
         r#"set -eu
-export PGPASSWORD="$SOURCE_PASSWORD"
+psql -X -v ON_ERROR_STOP=1 -h {host} -U postgres -d postgres <<'SQL'
+\getenv password READER_PASSWORD
+ALTER ROLE {source_role} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+DROP ROLE IF EXISTS {reader};
+CREATE ROLE {reader} LOGIN PASSWORD :'password' NOSUPERUSER NOCREATEDB NOCREATEROLE
+  NOREPLICATION BYPASSRLS;
+ALTER ROLE {reader} SET default_transaction_read_only = on;
+GRANT {source_role} TO {reader};
+SQL
+"#
+    )
+}
+
+/// Copies a recovered database into the live one, as two ordinary roles.
+///
+/// Never as a superuser. A database holds functions its customer wrote, and restoring
+/// it can run them. `--role` does not contain one, because it can reset the role and be
+/// whoever logged in. Here that is a role with no more than the customer already has.
+///
+/// `--no-owner` and `--no-acl`: the database was owned by a role that the target does
+/// not belong to. `--role` is the target's own, so that the application owns its tables
+/// and can alter and drop them. It already owns the schema, from when the target was
+/// made.
+#[must_use]
+pub fn copy_script(
+    (source_host, source_database, reader): (&str, &str, &str),
+    (target_host, target_database, writer): (&str, &str, &str),
+    target_role: &str,
+) -> String {
+    format!(
+        r#"set -eu
+export PGPASSWORD="$READER_PASSWORD"
 pg_dump --no-owner --no-acl --format=custom \
-  -h {recovered}-rw -U postgres -d {source_database} -f /tmp/dump.pgc
+  -h {source_host} -U {reader} -d {source_database} -f /tmp/dump.pgc
 
-export PGPASSWORD="$TARGET_PASSWORD"
-psql -h {target_cluster}-rw -U postgres -d {target_database} \
-  -c 'ALTER SCHEMA public OWNER TO {target_role}' \
-  -c 'GRANT ALL ON SCHEMA public TO {target_role}'
-
+export PGPASSWORD="$WRITER_PASSWORD"
 pg_restore --no-owner --no-acl --exit-on-error --role={target_role} \
-  -h {target_cluster}-rw -U postgres -d {target_database} /tmp/dump.pgc
+  -h {target_host} -U {writer} -d {target_database} /tmp/dump.pgc
 echo "restored {source_database} into {target_database}"
 "#
-    );
+    )
+}
 
-    let job: Job = serde_json::from_value(json!({
+/// The Job that copies a restored database, in two steps that do not share a password.
+fn copy_job(namespace: &str, restore: &PendingRestore) -> Result<Job> {
+    let name = copy_job_name(restore.id);
+    let reader = naming::restore_reader(restore.id);
+    let writer = naming::restore_writer(restore.id);
+    let logins = naming::restore_passwords(restore.id);
+    let recovered = recovery_cluster_name(restore.id);
+    let source_host = format!("{recovered}-rw");
+    let setup = reader_script(&source_host, &reader, &restore.source_role);
+    let script = copy_script(
+        (&source_host, &restore.source_database, &reader),
+        (
+            &format!("{}-rw", restore.target_cluster),
+            &restore.target_database,
+            &writer,
+        ),
+        &restore.target_role,
+    );
+    let restore_id = restore.id;
+    let password = |variable: &str, secret: &str, key: &str| {
+        json!({
+            "name": variable,
+            "valueFrom": { "secretKeyRef": { "name": secret, "key": key } }
+        })
+    };
+    let container = |name: &str, script: &str, env: serde_json::Value| {
+        json!({
+            "name": name,
+            "image": "postgres:18-alpine",
+            "command": ["sh", "-ec"],
+            "args": [script],
+            "env": env,
+            "securityContext": {
+                "allowPrivilegeEscalation": false,
+                "capabilities": { "drop": ["ALL"] }
+            },
+            "resources": {
+                "requests": { "cpu": "100m", "memory": "128Mi" },
+                "limits": { "memory": "512Mi" }
+            }
+        })
+    };
+
+    serde_json::from_value(json!({
         "apiVersion": "batch/v1",
         "kind": "Job",
         "metadata": {
@@ -251,46 +295,85 @@ echo "restored {source_database} into {target_database}"
                         "runAsGroup": 70,
                         "seccompProfile": { "type": "RuntimeDefault" }
                     },
-                    "containers": [{
-                        "name": "copy",
-                        "image": "postgres:18-alpine",
-                        "command": ["sh", "-ec"],
-                        "args": [script],
-                        "env": [
-                            {
-                                "name": "SOURCE_PASSWORD",
-                                "valueFrom": {
-                                    "secretKeyRef": {
-                                        "name": format!("{recovered}-superuser"),
-                                        "key": "password"
-                                    }
-                                }
-                            },
-                            {
-                                "name": "TARGET_PASSWORD",
-                                "valueFrom": {
-                                    "secretKeyRef": {
-                                        "name": format!("{target_cluster}-superuser"),
-                                        "key": "password"
-                                    }
-                                }
-                            }
-                        ],
-                        "securityContext": {
-                            "allowPrivilegeEscalation": false,
-                            "capabilities": { "drop": ["ALL"] }
-                        },
-                        "resources": {
-                            "requests": { "cpu": "100m", "memory": "128Mi" },
-                            "limits": { "memory": "512Mi" }
-                        }
-                    }]
+                    "automountServiceAccountToken": false,
+                    // Finished before the copy starts, and the only one with the
+                    // superuser's password.
+                    "initContainers": [container("reader", &setup, json!([
+                        password("PGPASSWORD", &format!("{recovered}-superuser"), "password"),
+                        password("READER_PASSWORD", &logins, "reader"),
+                    ]))],
+                    "containers": [container("copy", &script, json!([
+                        password("READER_PASSWORD", &logins, "reader"),
+                        password("WRITER_PASSWORD", &logins, "writer"),
+                    ]))]
                 }
             }
         }
     }))
-    .context("building the copy job")?;
+    .context("building the copy job")
+}
 
+/// Starts the copy from the recovered database into the live one.
+///
+/// A Job rather than work done inside this process. It needs `pg_dump` and `psql`,
+/// which the steward's own image has no business carrying, and it needs to stream a
+/// database between two clusters without that traffic passing through a worker whose
+/// restart would abandon it half-written.
+pub async fn ensure_copy_job(
+    client: &kube::Client,
+    admin_url: &str,
+    namespace: &str,
+    restore: &PendingRestore,
+) -> Result<()> {
+    let name = copy_job_name(restore.id);
+    let api: Api<Job> = Api::namespaced(client.clone(), namespace);
+
+    if api
+        .get_opt(&name)
+        .await
+        .context("reading the copy job")?
+        .is_some()
+    {
+        return Ok(());
+    }
+
+    // These go into scripts as they are.
+    for identifier in [
+        &restore.source_database,
+        &restore.source_role,
+        &restore.target_database,
+        &restore.target_role,
+    ] {
+        if !naming::is_safe_identifier(identifier) {
+            bail!("refusing to restore with the name {identifier:?}");
+        }
+    }
+
+    let writer = naming::restore_writer(restore.id);
+    let logins = naming::restore_passwords(restore.id);
+    let passwords = match cluster::get_secret(client, namespace, &logins).await? {
+        Some(passwords) => passwords,
+        None => {
+            let passwords = BTreeMap::from([
+                ("reader".to_owned(), secrets::password()),
+                ("writer".to_owned(), secrets::password()),
+            ]);
+            cluster::put_secret(client, namespace, &logins, &passwords).await?;
+            passwords
+        }
+    };
+    let admin = checks::connect(admin_url).await?;
+    provision::create_writer(
+        &admin,
+        &writer,
+        passwords
+            .get("writer")
+            .context("the restore's writer has no password")?,
+        &restore.target_role,
+    )
+    .await?;
+
+    let job = copy_job(namespace, restore)?;
     api.patch(&name, &manager(), &Patch::Apply(&job))
         .await
         .context("starting the copy job")?;
@@ -338,6 +421,18 @@ pub async fn copy_progress(
         )),
         None => Ok(Progress::Working),
     }
+}
+
+/// Removes what the copy logged in with. The reader goes with the recovered cluster.
+pub async fn forget_logins(
+    client: &kube::Client,
+    admin_url: &str,
+    namespace: &str,
+    restore_id: Uuid,
+) -> Result<()> {
+    let admin = checks::connect(admin_url).await?;
+    provision::drop_writer(&admin, &naming::restore_writer(restore_id)).await?;
+    cluster::delete_secret(client, namespace, &naming::restore_passwords(restore_id)).await
 }
 
 /// Takes down the copy of the cluster once its data has been taken out.
@@ -401,6 +496,72 @@ mod tests {
         assert!(
             name.chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        );
+    }
+
+    #[test]
+    fn only_the_setup_uses_the_superuser_and_never_in_a_customers_database() {
+        let setup = reader_script("source", "rst_r", "app_x");
+        assert!(setup.contains("-U postgres -d postgres"));
+        assert!(!setup.contains("db_"));
+
+        let copy = copy_script(
+            ("source", "db_x", "rst_r"),
+            ("target", "db_y", "rst_w"),
+            "app_y",
+        );
+        assert!(!copy.contains("postgres"), "{copy}");
+    }
+
+    #[test]
+    fn the_step_that_handles_a_customers_database_has_no_superuser_password() {
+        let restore = PendingRestore {
+            id: Uuid::new_v4(),
+            source_database: "db_x".to_owned(),
+            source_role: "app_x".to_owned(),
+            source_cluster: "tenant-shared".to_owned(),
+            recovery_target: Utc::now(),
+            target_datastore_id: Uuid::new_v4(),
+            target_status: "available".to_owned(),
+            target_cluster: "tenant-shared".to_owned(),
+            target_database: "db_y".to_owned(),
+            target_role: "app_y".to_owned(),
+        };
+        let pod = copy_job("ryokai-data", &restore)
+            .expect("a job")
+            .spec
+            .and_then(|spec| spec.template.spec)
+            .expect("a pod");
+        let secrets = |containers: &[k8s_openapi::api::core::v1::Container]| {
+            containers
+                .iter()
+                .flat_map(|container| container.env.iter().flatten())
+                .map(|variable| {
+                    let source = variable.value_from.as_ref().expect("from a secret");
+                    source
+                        .secret_key_ref
+                        .as_ref()
+                        .expect("a secret")
+                        .name
+                        .clone()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let logins = naming::restore_passwords(restore.id);
+        assert_eq!(secrets(&pod.containers), [logins.clone(), logins.clone()]);
+        // And nothing else could give it one.
+        assert_eq!(pod.automount_service_account_token, Some(false));
+        assert!(pod.volumes.is_none());
+        assert!(pod.containers.iter().all(|c| c.env_from.is_none()));
+
+        // The setup's is the recovered cluster's, never the live one's.
+        assert_eq!(
+            secrets(&pod.init_containers.expect("a setup step")),
+            [
+                format!("{}-superuser", recovery_cluster_name(restore.id)),
+                logins
+            ]
         );
     }
 }

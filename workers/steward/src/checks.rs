@@ -477,8 +477,8 @@ async fn remove(cluster: &Cluster<'_>, check: &FinishedCheck) -> Result<()> {
     .await
 }
 
-/// Connects to the shared cluster. The connection closes when the client is dropped.
-async fn connect(url: &str) -> Result<tokio_postgres::Client> {
+/// Connects to the shared cluster as its administrator. The connection closes when the client is dropped.
+pub(crate) async fn connect(url: &str) -> Result<tokio_postgres::Client> {
     let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
         .await
         .context("connecting to the shared cluster as administrator")?;

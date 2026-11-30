@@ -99,6 +99,25 @@ pub fn check_job(copy: &str) -> String {
     copy.replace('_', "-")
 }
 
+/// The role that reads a recovered database during a restore. It exists only on the
+/// recovered cluster, and goes with it.
+#[must_use]
+pub fn restore_reader(restore_id: Uuid) -> String {
+    format!("rst_{}_r", restore_id.simple())
+}
+
+/// The role that writes a restored database, until the restore ends.
+#[must_use]
+pub fn restore_writer(restore_id: Uuid) -> String {
+    format!("rst_{}_w", restore_id.simple())
+}
+
+/// The Secret, in the data namespace, with the passwords of a restore's two roles.
+#[must_use]
+pub fn restore_passwords(restore_id: Uuid) -> String {
+    format!("restore-logins-{restore_id}")
+}
+
 /// The Secret, in the data namespace, with the passwords of a check's copies.
 #[must_use]
 pub fn check_passwords(deployment_id: Uuid) -> String {

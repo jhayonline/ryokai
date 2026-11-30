@@ -251,6 +251,21 @@ async fn pass(
                 "a restore could not be advanced"
             );
 
+            // However it failed. If this does too, the writer's password still expires.
+            if let Err(error) = restore::forget_logins(
+                kube,
+                &settings.admin_url,
+                &settings.data_namespace,
+                restore.id,
+            )
+            .await
+            {
+                tracing::error!(
+                    restore = %restore.id,
+                    "could not remove a failed restore's logins: {error:#}"
+                );
+            }
+
             store
                 .fail_restore(restore.id, &format!("{error:#}"))
                 .await?;
@@ -349,21 +364,26 @@ async fn advance(
         return Ok(());
     }
 
-    restore::ensure_copy_job(
-        kube,
-        &settings.data_namespace,
-        restore.id,
-        &restore.source_database,
-        &restore.target_cluster,
-        &restore.target_database,
-        &restore.target_role,
-    )
-    .await?;
+    restore::ensure_copy_job(kube, &settings.admin_url, &settings.data_namespace, restore).await?;
 
     match restore::copy_progress(kube, &settings.data_namespace, restore.id).await? {
         restore::Progress::Working => Ok(()),
 
         restore::Progress::Done => {
+            // Not `?`, which would call a restore that worked a failure. Tried again on
+            // the next pass.
+            if let Err(error) = restore::forget_logins(
+                kube,
+                &settings.admin_url,
+                &settings.data_namespace,
+                restore.id,
+            )
+            .await
+            {
+                tracing::error!(restore = %restore.id, "could not remove a restore's logins: {error:#}");
+                return Ok(());
+            }
+
             // The copy is out, so the second copy of every customer's data can go.
             // Leaving one standing after a restore is both a bill and a thing to
             // steal.
