@@ -4446,6 +4446,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryokai-shared"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "itoa",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ryokai-web-ui"
 version = "0.1.0"
 dependencies = [
@@ -4470,6 +4484,7 @@ dependencies = [
  "reqwest",
  "rusty-s3",
  "ryokai-migration",
+ "ryokai-shared",
  "sea-orm",
  "sea-orm-migration",
  "serde",

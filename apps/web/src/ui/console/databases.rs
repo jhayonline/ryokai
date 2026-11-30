@@ -99,6 +99,8 @@ fn Databases(
         databases,
         can_add,
         can_remove,
+        postgres_price,
+        valkey_price,
     } = view;
 
     view! {
@@ -164,6 +166,7 @@ fn Databases(
                                         <span>
                                             <span class="block font-semibold text-ink">"PostgreSQL"</span>
                                             <span class="block text-sm text-ink-soft">"Your app's data"</span>
+                                            <span class="mt-1 block text-sm text-ink">{postgres_price}</span>
                                         </span>
                                     </label>
                                     <label class="choice">
@@ -171,12 +174,16 @@ fn Databases(
                                         <span>
                                             <span class="block font-semibold text-ink">"Valkey"</span>
                                             <span class="block text-sm text-ink-soft">"A Redis-compatible cache"</span>
+                                            <span class="mt-1 block text-sm text-ink">{valkey_price}</span>
                                         </span>
                                     </label>
                                 </div>
                                 <FieldProblem state=add_state field="engine"/>
                             </fieldset>
                         </div>
+                        <p class="mt-4 max-w-prose text-sm text-ink-soft">
+                            "It is charged by the minute from when it is ready until you remove it, even while your app is asleep or paused."
+                        </p>
                         <FormOutcome state=add_state/>
                     </div>
                     <div class="setting__foot">
@@ -341,6 +348,9 @@ fn RecoveryPanel(
                         view! {
                             <p class="text-sm text-ink-soft">{window}</p>
                             {(can_restore && found.earliest_input.is_some()).then(|| view! {
+                                <p class="mt-2 max-w-prose text-sm text-ink-soft">
+                                    {format!("The new database costs {}, on top of this one. Both are charged until you remove them, even while your app is asleep or paused.", found.price)}
+                                </p>
                                 <ActionForm action=restore attr:class="mt-3 flex flex-wrap items-end gap-3">
                                     <input type="hidden" name="workspace" value=workspace.clone()/>
                                     <input type="hidden" name="environment_id" value=environment_id.clone()/>

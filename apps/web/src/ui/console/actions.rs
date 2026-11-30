@@ -2077,6 +2077,9 @@ pub struct DatabasesView {
     pub can_add: bool,
     pub can_remove: bool,
 }
+    /// What a new one of each costs: "₵1.00 a day, about ₵30.00 for 30 days".
+    pub postgres_price: String,
+    pub valkey_price: String,
 
 #[server(prefix = "/_fn", endpoint = "load-databases")]
 pub async fn load_databases(
@@ -2109,6 +2112,8 @@ pub async fn load_databases(
         can_add: access.can(Capability::EnvironmentCreate),
         can_remove: access.can(Capability::EnvironmentDelete),
     }))
+        postgres_price: server::datastore_price("postgres"),
+        valkey_price: server::datastore_price("valkey"),
 }
 
 #[server(prefix = "/_fn", endpoint = "load-workspace-databases")]
@@ -2148,6 +2153,8 @@ pub struct RecoveryView {
     /// `(restored into, to the moment, status)`.
     pub restores: Vec<(String, String, String)>,
 }
+    /// What the new database a restore adds would cost.
+    pub price: String,
 
 #[server(prefix = "/_fn", endpoint = "load-recovery")]
 pub async fn load_recovery(
@@ -2205,6 +2212,7 @@ pub async fn load_recovery(
             })
             .collect(),
     }))
+        price: server::datastore_price("postgres"),
 }
 
 #[server(prefix = "/_fn", endpoint = "restore-database")]
@@ -2544,6 +2552,21 @@ pub(super) mod server {
     }
 
     /// "4.2 MB".
+    /// What a new database or cache costs, from the price list the meter charges by.
+    pub(super) fn datastore_price(engine: &str) -> String {
+        crate::backend::services::prices::datastore_minute(engine).map_or_else(
+            || "Price not available".to_owned(),
+            |minute| {
+                let day = minute * 60 * 24;
+                format!(
+                    "{} a day, about {} for 30 days",
+                    cedis(day),
+                    cedis(day * 30)
+                )
+            },
+        )
+    }
+
     pub(super) fn bytes(count: i64) -> String {
         let count = count.max(0) as f64;
         match count {
@@ -3074,7 +3097,17 @@ pub(super) mod server {
 
 #[cfg(all(test, feature = "ssr"))]
 mod money_words {
-    use super::server::{cedis, quantity};
+    use super::server::{cedis, datastore_price, quantity};
+
+    #[test]
+    fn a_database_price_is_for_a_day_and_for_a_month() {
+        for engine in ["postgres", "valkey"] {
+            assert_eq!(
+                datastore_price(engine),
+                "₵1.00 a day, about ₵30.00 for 30 days"
+            );
+        }
+    }
 
     #[test]
     fn cedis_read_as_a_person_writes_them() {

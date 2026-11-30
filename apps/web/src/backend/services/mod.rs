@@ -15,6 +15,7 @@ pub mod log_streams;
 pub mod memberships;
 pub mod overview;
 pub mod previews;
+pub mod prices;
 pub mod projects;
 pub mod secrets;
 pub mod sessions;
