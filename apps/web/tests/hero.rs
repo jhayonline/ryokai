@@ -174,8 +174,21 @@ fn landing_ssr_exposes_the_reference_interaction_contracts() {
     assert!(html.contains("aria-label=\"Back to top\""));
     assert_eq!(html.matches("data-framework-index").count(), 12);
     assert!(html.contains("data-deployment-showcase"));
-    assert!(html.contains("dashboard.ryokai.gh"));
-    assert!(html.contains("Deployment complete"));
+    // A real build log, in a size for phones and one for everything else.
+    for image in ["build-log.webp", "build-log-phone.webp"] {
+        assert!(
+            html.contains(&format!("/assets/landing/{image}")),
+            "{image}"
+        );
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("public/assets/landing")
+            .join(image);
+        assert_eq!(&std::fs::read(file).unwrap()[8..12], b"WEBP", "{image}");
+    }
+    assert!(html.contains("Revision 3 is serving."));
+    for invented in ["dashboard.ryokai.gh", "Railpack", "1m 08s", "258 lines"] {
+        assert!(!html.contains(invented), "{invented} is still there");
+    }
     assert!(!html.contains("class=\"rx-form\""));
 }
 
