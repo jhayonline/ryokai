@@ -1922,8 +1922,8 @@ html:has(.console) {
   }
 
   .choice:has(input:checked) {
-    border-color: var(--color-cedi);
-    box-shadow: 0 0 0 1px var(--color-cedi);
+    border-color: var(--rx-coffee-bright);
+    box-shadow: 0 0 0 1px var(--rx-coffee-bright);
   }
 
   .choice input {
@@ -2527,15 +2527,6 @@ html:has(.console) {
     font-size: 1.125rem;
     font-weight: 600;
     color: var(--color-ink);
-  /* A button that says what it acts on, whose name can be long. */
-  .console .btn--wrap {
-    height: auto;
-    min-height: 2.5rem;
-    max-width: 100%;
-    padding-block: 0.5rem;
-    white-space: normal;
-  }
-
   }
 
   .overview-hero__summary {
@@ -2781,7 +2772,7 @@ html:has(.console) {
     align-items: center;
     height: 2rem;
     padding: 0 0.85rem;
-    border: 1px solid var(--color-rule);
+    border: 1px solid var(--color-field);
     border-radius: 999px;
     background-color: var(--color-paper-deep);
     font-size: 0.875rem;
@@ -2805,6 +2796,7 @@ html:has(.console) {
   }
 
   .role-pill {
+    border-color: var(--color-rule);
     background: none;
     color: var(--color-ink-soft);
   }
@@ -3540,7 +3532,7 @@ html:has(.console) {
     gap: 0.6rem;
     height: 2.75rem;
     padding-inline: 0.85rem;
-    border: 1px solid var(--color-rule);
+    border: 1px solid var(--color-field);
     border-radius: 0.65rem;
     background: var(--console-frame);
     transition:

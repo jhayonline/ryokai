@@ -300,6 +300,11 @@ async fn deploy_roll_back_and_retake_answer_in_words() {
         .text()
         .to_owned();
     let opens = html.find("name=\"change-version\"").unwrap();
+    // Near the top, a way down to the versions.
+    let shortcut = html.find("href=\"#versions\"").unwrap();
+    assert!(shortcut < html.find("class=\"tabs\"").unwrap());
+    assert!(shortcut < html.find("id=\"versions\"").unwrap());
+    assert!(html.find("id=\"versions\"").unwrap() < opens);
     let confirm = &html[opens..opens + html[opens..].find("</details>").unwrap()];
     for expected in [
         "Roll back to revision 1?",
@@ -504,7 +509,12 @@ async fn an_observer_sees_the_project_but_not_its_controls() {
         .to_owned();
     assert!(html.contains("web-ama.ryokai.test"));
     assert!(html.contains("Visit site"));
-    for control in ["Roll back", "Take a new picture", "deploy-environment"] {
+    for control in [
+        "Roll back",
+        "Change version",
+        "Take a new picture",
+        "deploy-environment",
+    ] {
         assert!(!html.contains(control), "{control} shown to an observer");
     }
 }

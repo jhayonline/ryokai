@@ -183,6 +183,9 @@ fn ProjectView(
     let builds = project.builds.clone();
     let previews = project.previews.clone();
     let slug = project.slug.clone();
+    // Only where the versions are: elsewhere there would be nothing to go to.
+    let can_change_version =
+        tab == ProjectTab::Overview && versions.iter().any(|version| version.change.is_some());
 
     let title = if tab == ProjectTab::Overview {
         format!("{} · Ryokai", project.name)
@@ -192,7 +195,7 @@ fn ProjectView(
 
     view! {
         <Title text=title/>
-        <ProjectHeader workspace=workspace.clone() project deploy retake/>
+        <ProjectHeader workspace=workspace.clone() project deploy retake can_change_version/>
 
         {move || said.get().map(|(fine, text)| view! {
             <p
@@ -211,9 +214,9 @@ fn ProjectView(
                 <div class="grid gap-8 xl:grid-cols-2">
                     // First, because rolling back is the urgent one: on a phone, the
                     // second section is a long way down.
-                    <section class="min-w-0">
+                    <section id="versions" tabindex="-1" aria-labelledby="versions-title" class="min-w-0">
                         <div class="section-head">
-                            <h2>"Revisions"</h2>
+                            <h2 id="versions-title">"Revisions"</h2>
                         </div>
                         // Beside what was pressed: on a phone, the top of the page is
                         // far from here.
@@ -334,6 +337,7 @@ fn ProjectHeader(
     project: ProjectPage,
     deploy: ServerAction<DeployEnvironment>,
     retake: ServerAction<RetakePicture>,
+    can_change_version: bool,
 ) -> impl IntoView {
     let ProjectPage {
         name,
@@ -442,6 +446,9 @@ fn ProjectHeader(
                                 {move || if deploy.pending().get() { "Deploying…" } else { "Deploy" }}
                             </button>
                         </ActionForm>
+                    })}
+                    {can_change_version.then(|| view! {
+                        <a href="#versions" rel="external" class="btn btn--ghost">"Change version"</a>
                     })}
                     <a href=settings_href class="btn btn--ghost">"Settings"</a>
                 </div>
