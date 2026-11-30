@@ -266,21 +266,21 @@ fn Previews(previews: Vec<PreviewLine>) -> impl IntoView {
             <ul class="row-list">
                 {previews.into_iter().map(|preview| view! {
                     <li class="row flex-wrap">
-                        <span class="w-14 shrink-0 font-mono font-semibold text-ink">
+                        <span class="shrink-0 sm:w-14 font-mono font-semibold text-ink">
                             {match preview.pull_request_url {
                                 Some(href) => view! { <a href=href target="_blank" rel="noopener" class="hover:underline">{preview.pull_request.clone()}</a> }.into_any(),
                                 None => view! { <span>{preview.pull_request.clone()}</span> }.into_any(),
                             }}
                         </span>
-                        <span class="w-32 shrink-0"><Status status=preview.status/></span>
-                        <span class="min-w-0 flex-1">
-                            <code class="block truncate font-mono text-sm text-ink">{preview.branch}</code>
+                        <span class="shrink-0 sm:w-32"><Status status=preview.status/></span>
+                        <span class="min-w-0 basis-full sm:flex-1">
+                            <code class="clip block font-mono text-sm text-ink">{preview.branch}</code>
                             {preview.last.map(|(what, when)| view! {
-                                <span class="block truncate text-sm text-ink-faint">{format!("{what} · {when}")}</span>
+                                <span class="clip block text-sm text-ink-faint">{format!("{what} · {when}")}</span>
                             })}
                         </span>
                         {preview.url.map(|url| view! {
-                            <a href=url target="_blank" rel="noopener" class="text-sm underline decoration-rule hover:decoration-ink">"Visit preview"</a>
+                            <a href=url target="_blank" rel="noopener" class="touch-link text-sm underline decoration-rule hover:decoration-ink">"Visit preview"</a>
                         })}
                     </li>
                 }).collect_view()}
@@ -367,8 +367,8 @@ fn ProjectHeader(
 
     view! {
         <div class="plate bg-paper">
-            <div class="p-5 md:p-6">
-                <h1 class="truncate text-2xl font-semibold">{name.clone()}</h1>
+            <div class="p-4 sm:p-5 md:p-6">
+                <h1 class="clip text-2xl font-semibold">{name.clone()}</h1>
                 {match address {
                     Some(address) => view! {
                         <div class="mt-2 flex min-w-0 items-center gap-2">
@@ -382,13 +382,13 @@ fn ProjectHeader(
                                                 href=address.clone()
                                                 target="_blank"
                                                 rel="noopener"
-                                                class="truncate font-mono text-[0.9375rem] text-ink-soft underline decoration-rule hover:text-ink hover:decoration-ink"
+                                                class="touch-link clip font-mono text-[0.9375rem] text-ink-soft underline decoration-rule hover:text-ink hover:decoration-ink"
                                             >
                                                 {shown}
                                             </a>
                                         }.into_any()
                                     } else {
-                                        view! { <span class="truncate font-mono text-[0.9375rem] text-ink-faint">{shown}</span> }.into_any()
+                                        view! { <span class="clip font-mono text-[0.9375rem] text-ink-faint">{shown}</span> }.into_any()
                                     }
                                 }
                             }
@@ -553,14 +553,14 @@ fn RecentBuilds(workspace: String, builds: Vec<BuildLine>) -> impl IntoView {
                 <li class="py-3">
                     <a
                         href=format!("/{workspace}/deployments/{}", build.id)
-                        class="flex flex-wrap items-baseline gap-x-5 gap-y-1 hover:text-cedi"
+                        class="build-row flex flex-wrap items-baseline gap-x-5 gap-y-1 hover:text-cedi"
                     >
                         <Happened happened=build.happened/>
                         {(build.framework != "unknown").then(|| view! {
                             <span class="text-sm text-ink-faint">{build.framework}</span>
                         })}
                         <span class="font-mono text-sm text-ink-faint">{build.source}</span>
-                        <span class="min-w-0 flex-1 truncate text-sm text-ink-soft">{build.message}</span>
+                        <span class="clip clip--two basis-full text-sm text-ink-soft sm:flex-1">{build.message}</span>
                         <span class="text-sm text-ink-faint">{build.when}</span>
                     </a>
                 </li>

@@ -220,8 +220,8 @@ fn RecentRow(workspace: String, row: DeploymentListRow) -> impl IntoView {
             <a href=format!("/{workspace}/deployments/{}", row.id) class="row recent-row">
                 <span class="recent-row__status"><Happened happened=row.happened/></span>
                 <span class="min-w-0 flex-1">
-                    <span class="block truncate font-semibold text-ink">{row.project}</span>
-                    <span class="block truncate text-[0.875rem] text-ink-soft">
+                    <span class="clip block font-semibold text-ink">{row.project}</span>
+                    <span class="clip clip--two text-[0.875rem] text-ink-soft">
                         <code class="font-mono text-[0.8125rem] text-ink-faint">{row.source}</code>
                         {(!row.message.is_empty()).then(|| format!("  {}", row.message))}
                     </span>

@@ -3343,7 +3343,7 @@ html:has(.console) {
   .project-grid {
     display: grid;
     gap: 1.25rem;
-    grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(19rem, 100%), 1fr));
   }
 
   .project-card {
@@ -3576,6 +3576,34 @@ html:has(.console) {
 
   /* --- text and rows that change with the screen ----------------------------- */
 
+  /* On one line where there is room. On a phone there is nowhere else to read the
+   * rest of it, so it wraps. */
+  .clip {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* In a list, two lines of it. The rest is on the page its row opens. */
+  .clip--two {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  @media (min-width: 40rem) {
+    .clip {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .clip--two {
+      display: block;
+    }
+  }
+
   @media (max-width: 47.99rem) {
     /* The page's own heading says where you are. */
     .crumbs {
@@ -3644,6 +3672,10 @@ html:has(.console) {
     .page-header__actions {
       margin-left: 0;
     }
+  }
+
+  .facts__item dd {
+    overflow-wrap: anywhere;
   }
 }
 /*

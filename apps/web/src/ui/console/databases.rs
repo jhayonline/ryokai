@@ -247,13 +247,13 @@ fn DatabaseRow(
     view! {
         <li class="bg-paper px-4 py-3">
             <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <span class="min-w-[10rem]">
+                <span class="clip basis-full sm:min-w-[10rem] sm:basis-auto">
                     <span class="block font-mono text-[0.9375rem] font-semibold">{label}</span>
                     <span class="block text-sm text-ink-faint">{format!("{engine} · added {added}")}</span>
                 </span>
-                <span class="w-28 shrink-0"><Status status=shown_status(&status).to_owned()/></span>
-                <span class="flex min-w-0 flex-1 items-center gap-2">
-                    <code class="truncate font-mono text-sm text-ink-soft">{variable.clone()}</code>
+                <span class="shrink-0 sm:w-28"><Status status=shown_status(&status).to_owned()/></span>
+                <span class="flex min-w-0 basis-full items-center gap-2 sm:flex-1">
+                    <code class="clip font-mono text-sm text-ink-soft">{variable.clone()}</code>
                     <CopyButton text=variable label="Copy the variable name"/>
                 </span>
                 {restorable.then(|| view! {
@@ -292,11 +292,11 @@ fn DatabaseRow(
                 let (workspace, environment_id, id, name) =
                     (workspace.clone(), environment_id.clone(), id.clone(), name.clone());
                 view! {
-                    <ActionForm action=remove attr:class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-fail/30 bg-fail/5 px-4 py-3">
+                    <ActionForm action=remove attr:class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-fail/30 bg-fail/5 px-4 py-3 [overflow-wrap:anywhere]">
                         <input type="hidden" name="workspace" value=workspace/>
                         <input type="hidden" name="environment_id" value=environment_id/>
                         <input type="hidden" name="database_id" value=id/>
-                        <p class="flex-1 text-sm text-ink">
+                        <p class="basis-full text-sm text-ink sm:flex-1">
                             {format!("Remove {name}? Everything in it is deleted, and this cannot be undone.")}
                         </p>
                         <button type="submit" class="border border-fail bg-fail px-4 py-1.5 text-sm text-paper transition-opacity hover:opacity-90" disabled=move || remove.pending().get()>
@@ -363,7 +363,7 @@ fn RecoveryPanel(
                                             min=found.earliest_input.clone()
                                             max=found.now_input.clone()
                                             value=found.now_input.clone()
-                                            class="control mt-2 h-10 font-mono"
+                                            class="control mt-2 h-10 max-w-full font-mono"
                                         />
                                     </label>
                                     <button type="submit" class="btn btn--solid h-10 px-4" disabled=move || restore.pending().get()>
@@ -442,12 +442,12 @@ pub fn DatabasesPage() -> impl IntoView {
                                         view! {
                                             <li class="bg-paper">
                                                 <a href=href class="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 hover:bg-paper-deep">
-                                                    <span class="min-w-[10rem]">
+                                                    <span class="clip basis-full sm:min-w-[10rem] sm:basis-auto">
                                                         <span class="block font-mono text-[0.9375rem] font-semibold text-ink">{row.name.clone()}</span>
                                                         <span class="block text-sm text-ink-faint">{format!("{} · {}", row.engine, project_name)}</span>
                                                     </span>
-                                                    <span class="w-28 shrink-0"><Status status=shown_status(&row.status).to_owned()/></span>
-                                                    <code class="min-w-0 flex-1 truncate font-mono text-sm text-ink-soft">{row.variable.clone()}</code>
+                                                    <span class="shrink-0 sm:w-28"><Status status=shown_status(&row.status).to_owned()/></span>
+                                                    <code class="clip basis-full font-mono text-sm text-ink-soft sm:flex-1">{row.variable.clone()}</code>
                                                     <span class="text-sm text-ink-faint">{format!("added {}", row.added)}</span>
                                                 </a>
                                             </li>

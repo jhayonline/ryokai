@@ -395,7 +395,7 @@ fn CheckValuesSection(
             });
             view! {
                 <li class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-paper px-4 py-3">
-                    <code class="font-mono text-[0.9375rem] font-semibold">{name.clone()}</code>
+                    <code class="clip font-mono text-[0.9375rem] font-semibold">{name.clone()}</code>
                     {remove}
                 </li>
             }
@@ -558,11 +558,11 @@ fn VariableRow(
                 </ActionForm>
             }.into_any()),
             Some(Panel::Remove) => Some(view! {
-                <ActionForm action=remove attr:class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-fail/30 bg-fail/5 px-4 py-3">
+                <ActionForm action=remove attr:class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-fail/30 bg-fail/5 px-4 py-3 [overflow-wrap:anywhere]">
                     <input type="hidden" name="workspace" value=workspace/>
                     <input type="hidden" name="environment_id" value=environment_id/>
                     <input type="hidden" name="name" value=name.clone()/>
-                    <p class="flex-1 text-sm text-ink">
+                    <p class="basis-full text-sm text-ink sm:flex-1">
                         {format!("Remove {name}? Your site keeps it until the next deploy.")}
                     </p>
                     <button type="submit" class="border border-fail bg-fail px-4 py-1.5 text-sm text-paper transition-opacity hover:opacity-90" disabled=move || remove.pending().get()>
@@ -580,11 +580,11 @@ fn VariableRow(
     view! {
         <li class="bg-paper px-4 py-3">
             <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <code class="min-w-[12rem] font-mono text-[0.9375rem] font-semibold">{label}</code>
-                <span class="min-w-0 flex-1 truncate font-mono text-sm text-ink-soft">
+                <code class="clip basis-full font-mono text-[0.9375rem] font-semibold sm:min-w-[12rem] sm:basis-auto">{label}</code>
+                <span class="clip basis-full font-mono text-sm text-ink-soft sm:flex-1">
                     {move || shown.get().map_or_else(|| "••••••••".to_owned(), |value| if value.is_empty() { "(empty)".to_owned() } else { value })}
                 </span>
-                <div class="flex items-center gap-4">
+                <div class="flex flex-wrap items-center gap-x-4">
                     {move || shown.get().map(|value| view! { <CopyButton text=value label="Copy the value"/> })}
                     {can_reveal.then(|| view! {
                         <button type="button" class=link on:click=reveal.clone()>

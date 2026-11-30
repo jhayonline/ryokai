@@ -83,15 +83,15 @@ fn UsageBody(workspace: String, view: UsageView) -> impl IntoView {
                                 let href = (!project.slug.is_empty())
                                     .then(|| format!("/{workspace}/projects/{}", project.slug));
                                 view! {
-                                    <li class="row">
-                                        <span class="min-w-0 flex-1 truncate font-semibold text-ink">
+                                    <li class="row flex-wrap">
+                                        <span class="clip basis-full font-semibold text-ink sm:flex-1">
                                             {match href {
                                                 Some(href) => view! { <a href=href class="hover:underline">{project.name}</a> }.into_any(),
                                                 None => view! { <span>{project.name}</span> }.into_any(),
                                             }}
                                         </span>
                                         <span class="font-mono text-ink">{project.so_far}</span>
-                                        <span class="w-36 shrink-0 text-right text-sm text-ink-faint">
+                                        <span class="ml-auto shrink-0 text-right text-sm text-ink-faint sm:ml-0 sm:w-36">
                                             {format!("on course for {}", project.projected)}
                                         </span>
                                     </li>
@@ -103,8 +103,8 @@ fn UsageBody(workspace: String, view: UsageView) -> impl IntoView {
                         <div class="section-head"><h3>"By resource"</h3></div>
                         <ul class="row-list">
                             {resources.into_iter().map(|line| view! {
-                                <li class="row">
-                                    <span class="w-40 shrink-0 font-semibold text-ink">{line.label}</span>
+                                <li class="row flex-wrap">
+                                    <span class="basis-full font-semibold text-ink sm:w-40 sm:shrink-0 sm:basis-auto">{line.label}</span>
                                     <span class="min-w-0 flex-1 text-ink-soft">{line.quantity}</span>
                                     <span class="font-mono text-ink">{line.amount}</span>
                                 </li>
@@ -787,10 +787,10 @@ fn Member(
                     format!("Remove {who}? They lose access straight away.")
                 };
                 view! {
-                    <ActionForm action=remove attr:class="mx-4 mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-fail/30 bg-fail-wash px-4 py-3">
+                    <ActionForm action=remove attr:class="mx-4 mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-fail/30 bg-fail-wash px-4 py-3 [overflow-wrap:anywhere]">
                         <input type="hidden" name="workspace" value=move || slug.get()/>
                         <input type="hidden" name="member_id" value=remove_id/>
-                        <p class="flex-1 text-sm text-ink">{question}</p>
+                        <p class="basis-full text-sm text-ink sm:flex-1">{question}</p>
                         <button type="submit" class="border border-fail bg-fail px-4 py-1.5 text-sm text-paper-sunk transition-opacity hover:opacity-90">
                             {if you { "Leave this workspace" } else { "Remove" }}
                         </button>
