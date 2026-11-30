@@ -2176,7 +2176,7 @@ html:has(.console) {
     background: var(--color-fail-wash);
   }
 
-  /* The greeting, below the apps. The landing page's halftone and its globe, Accra lit,
+  /* The greeting, above the apps. The landing page's halftone and its globe, Accra lit,
    * and small. */
   .overview-hero {
     position: relative;

@@ -107,15 +107,16 @@ async fn the_page_opens_with_the_apps_and_what_needs_doing() {
 
     let html = app.get_as("/ama-studio", &req).await.text().to_owned();
     assert!(html.contains(", Ama."), "the greeting uses the first name");
-    // Whether the apps are working comes first, then the greeting.
+    // The greeting and its globe come first, then whether the apps are working.
     let place = |text: &str| {
         html.find(text)
             .unwrap_or_else(|| panic!("the page does not say {text:?}"))
     };
+    assert!(place("overview-hero__globe") < place("1 app needs attention"));
+    assert!(place(", Ama.") < place("1 app needs attention"));
     assert!(place("1 app needs attention") < place("1 running, 1 not live"));
     assert!(place("1 running, 1 not live") < place("See what went wrong"));
     assert!(place("See what went wrong") < place("Recent deployments"));
-    assert!(place("Recent deployments") < place(", Ama."));
     // `web` has nothing wrong with it. `api` never went live, and that is what is said.
     assert!(html.contains("Revision 1, checked at "));
     assert!(html.contains("Nothing is live."));

@@ -60,6 +60,14 @@ fn Overview(workspace: String, overview: OverviewView) -> impl IntoView {
     };
 
     view! {
+        <section class="overview-hero mb-8">
+            <div class="relative z-[1] min-w-0 flex-1">
+                <p class="overview-hero__greeting">{greeting}</p>
+                <p class="overview-hero__summary">"Hosted in Accra."</p>
+            </div>
+            <div class="overview-hero__globe" aria-hidden="true"><Globe compact=true/></div>
+        </section>
+
         {if states.apps.is_empty() {
             view! {
                 <div class="board__head">
@@ -102,14 +110,6 @@ fn Overview(workspace: String, overview: OverviewView) -> impl IntoView {
             </section>
             {(!checklist.is_empty()).then(|| view! { <Checklist steps=checklist/> })}
         </div>
-
-        <section class="overview-hero mt-12">
-            <div class="relative z-[1] min-w-0 flex-1">
-                <p class="overview-hero__greeting">{greeting}</p>
-                <p class="overview-hero__summary">"Hosted in Accra."</p>
-            </div>
-            <div class="overview-hero__globe" aria-hidden="true"><Globe compact=true/></div>
-        </section>
     }
 }
 
@@ -269,6 +269,7 @@ fn Checklist(steps: Vec<ChecklistStep>) -> impl IntoView {
 #[component]
 fn OverviewLoading() -> impl IntoView {
     view! {
+        <Skeleton class="mb-8 h-36 w-full rounded-2xl"/>
         <Skeleton class="h-9 w-72 max-w-full"/>
         <Skeleton class="mt-3 h-5 w-48"/>
         <div class="mt-10 flex flex-col gap-2">
