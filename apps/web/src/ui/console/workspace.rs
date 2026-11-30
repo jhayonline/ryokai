@@ -7,7 +7,7 @@ use super::actions::{
 };
 use super::app_state::Refreshed;
 use super::art::Art;
-use super::balance::{BalanceWarning, FailedTopUp};
+use super::balance::{BalanceWarning, CHARGED, FailedTopUp};
 use super::copy_button::CopyButton;
 use super::kit::{EmptyState, LoadProblem, PageHeader, Skeleton, StatTile};
 use super::shell::{ConsoleSection, ConsoleShell, workspace_slug};
@@ -23,25 +23,18 @@ pub fn UsagePage() -> impl IntoView {
             <div class="console__body pt-8">
                 <PageHeader
                     title="Usage"
-                    description="What this workspace's sites use, measured by the minute and shown in cedis. Nothing is charged yet: these are the numbers a balance will be drawn against."
+                    description=format!("What your apps, builds and databases have used this month. {CHARGED}")
                 />
                 <Suspense fallback=|| view! { <Skeleton class="h-72 w-full rounded-2xl"/> }>
                     {move || Suspend::new(async move {
                         let workspace = slug.get_untracked();
-                        match usage.await.ok().flatten() {
-                            None => view! { <p class="text-ink-soft">"Usage is not available."</p> }.into_any(),
-                            Some(view) => view! { <UsageBody workspace view/> }.into_any(),
+                        match usage.await {
+                            Err(_) => view! { <LoadProblem retry=move |()| usage.refetch()/> }.into_any(),
+                            Ok(None) => view! { <p class="text-ink-soft">"Usage is not available."</p> }.into_any(),
+                            Ok(Some(view)) => view! { <UsageBody workspace view/> }.into_any(),
                         }
                     })}
                 </Suspense>
-                <section class="mt-10">
-                    <div class="section-head"><h3>"How it's counted"</h3></div>
-                    <ul class="row-list">
-                        <Measured name="Compute" text="Each minute a server runs: ₵30 a month for the smallest size. Static sites are files, so they have none."/>
-                        <Measured name="Builds" text="Each minute spent building a deploy, at ₵0.03 a minute."/>
-                        <Measured name="Databases" text="Each minute a managed database or cache exists, including while your site sleeps."/>
-                    </ul>
-                </section>
             </div>
         </ConsoleShell>
     }
@@ -56,22 +49,27 @@ fn UsageBody(workspace: String, view: UsageView) -> impl IntoView {
         any,
         resources,
         projects,
-        measured_since,
+        first_used,
+        rates,
     } = view;
 
     view! {
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <StatTile label=format!("So far in {month}") value=so_far/>
+            <StatTile
+                label=format!("So far in {month}")
+                value=so_far
+                note="The last few minutes may not have come out of your balance yet."
+            />
             <StatTile
                 label="On course for"
                 value=projected
-                note="If the rest of the month goes like the last hour, with builds at this month's daily pace."
+                note="An estimate: apps and databases carry on as in the last hour, and builds at this month's average."
                 tone="cedi"
             />
         </div>
-        {measured_since.map(|since| view! {
+        {first_used.map(|day| view! {
             <p class="mt-4 text-sm text-ink-faint">
-                {format!("Measured since {since}, when metering started, so this month's total is partial.")}
+                {format!("The first usage recorded this month was on {day}.")}
             </p>
         })}
 
@@ -120,21 +118,23 @@ fn UsageBody(workspace: String, view: UsageView) -> impl IntoView {
                 <div class="mt-8">
                     <EmptyState
                         title="Nothing used yet this month"
-                        text="Builds, running servers and databases appear here by the minute, with what they come to in cedis."
+                        text="Builds, running apps and databases appear here within a few minutes, with what they cost."
                     />
                 </div>
             }.into_any()
         }}
-    }
-}
 
-#[component]
-fn Measured(name: &'static str, text: &'static str) -> impl IntoView {
-    view! {
-        <li class="row">
-            <span class="w-28 shrink-0 font-semibold text-ink">{name}</span>
-            <span class="text-ink-soft">{text}</span>
-        </li>
+        <section class="mt-10">
+            <div class="section-head"><h3>"What is charged"</h3></div>
+            <dl class="rates">
+                {rates.into_iter().map(|(name, rule)| view! {
+                    <div class="rates__item">
+                        <dt>{name}</dt>
+                        <dd>{rule}</dd>
+                    </div>
+                }).collect_view()}
+            </dl>
+        </section>
     }
 }
 
@@ -163,7 +163,7 @@ pub fn BillingPage() -> impl IntoView {
             <div class="console__body pt-8">
                 <PageHeader
                     title="Billing"
-                    description="A balance in cedis that usage draws from. Top up with Mobile Money or a card; usage is taken from it as it happens."
+                    description=format!("Money you pay in advance, in cedis, with Mobile Money or a card. {CHARGED}")
                 />
                 <Transition fallback=|| view! { <Skeleton class="h-72 w-full rounded-2xl"/> }>
                     {move || Suspend::new(async move {
@@ -234,7 +234,7 @@ fn BillingBody(
                         note=if view.empty {
                             "Apps can't run on an empty balance."
                         } else {
-                            "Usage is taken from this as it happens."
+                            "What you have left to spend."
                         }
                     />
                 }

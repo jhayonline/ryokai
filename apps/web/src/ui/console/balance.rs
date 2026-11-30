@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{actions::load_balance, app_state::Refreshed};
 
+/// When usage is charged. Usage and Billing both say it, so that they cannot differ: the
+/// meter records closed minutes and the treasury settles them, each on a short cycle.
+pub(super) const CHARGED: &str = "Usage is measured by the minute, and part of a minute counts as a whole one. It usually comes out of your balance within a few minutes.";
+
 /// The balance is low, or the apps are paused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BalanceNotice {

@@ -8,7 +8,7 @@ use ryokai_web_ui::{
         billing::{self, Balance, Standing},
         datastores, prices,
     },
-    ui::console::actions::BillingView,
+    ui::console::actions::{BillingView, UsageView},
 };
 use sea_orm::{ConnectionTrait, DbBackend, Statement, prelude::Uuid};
 use serde_json::json;
@@ -223,6 +223,37 @@ async fn billing_keeps_the_newest_top_up_if_it_failed() {
     // A newer one is what matters now.
     top_up("c", "pending", "").await;
     assert!(load().await.failed.is_none());
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn usage_and_billing_say_the_same_about_charging() {
+    let app = TestApp::boot_with_valkey().await;
+    let (ama, mine, _) = sign_up(&app, "ama@example.com", "Ama Studio").await;
+    project(&app, mine).await;
+
+    let charged = "part of a minute counts as a whole one. It usually comes out of your balance within a few minutes.";
+    for path in ["/ama-studio/usage", "/ama-studio/billing"] {
+        let html = app.get_as(path, &ama).await.text().to_owned();
+        assert!(html.contains(charged), "{path}");
+        assert!(!html.contains("Nothing is charged"), "{path}");
+    }
+
+    let usage = app
+        .post_form(
+            "/_fn/load-usage",
+            &[("workspace", "ama-studio")],
+            &ama,
+            false,
+        )
+        .await;
+    let usage: UsageView = serde_json::from_str::<Option<UsageView>>(usage.text())
+        .unwrap()
+        .unwrap();
+    let names: Vec<_> = usage.rates.iter().map(|(name, _)| name.as_str()).collect();
+    // Said even before anything is used, which is when it matters most.
+    assert!(!usage.any);
+    assert_eq!(names, ["Compute", "Builds", "Databases"]);
 }
 
 #[tokio::test]

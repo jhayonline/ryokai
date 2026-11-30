@@ -1768,8 +1768,10 @@ pub struct UsageView {
     pub any: bool,
     pub resources: Vec<UsageLine>,
     pub projects: Vec<ProjectUsageLine>,
-    /// "Nov 24", when metering began partway through the month.
-    pub measured_since: Option<String>,
+    /// "Nov 24", when the first usage this month was not at its start.
+    pub first_used: Option<String>,
+    /// What is charged for, as its name and the rule with its price.
+    pub rates: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1829,9 +1831,8 @@ pub async fn load_usage(workspace: String) -> Result<Option<UsageView>, ServerFn
                 projected: server::cedis(project.projected),
             })
             .collect(),
-        measured_since: month
-            .measured_since
-            .map(|at| at.format("%b %-d").to_string()),
+        first_used: month.first_used.map(|at| at.format("%b %-d").to_string()),
+        rates: server::rates(),
     }))
 }
 
@@ -2565,6 +2566,45 @@ pub(crate) mod server {
                 )
             },
         )
+    /// What is charged for and what it costs, from the price list the meter charges by.
+    /// Anything the meter does not charge for is left out.
+    pub(super) fn rates() -> Vec<(String, String)> {
+        use crate::backend::services::prices;
+
+        const MONTH: i64 = 60 * 24 * 30;
+        let compute = prices::compute_minute().map(|(least, most)| {
+            (
+                "Compute",
+                format!(
+                    "From about {} to {} for 30 days, depending on size. Charged while your apps and previews run, and while a release is checked. Not charged while an app is asleep or paused. Static sites use none.",
+                    cedis(least * MONTH),
+                    cedis(most * MONTH),
+                ),
+            )
+        });
+        let builds = prices::build_minute().map(|minute| {
+            (
+                "Builds",
+                format!("{} a minute, including builds that fail.", cedis(minute)),
+            )
+        });
+        let databases = prices::datastore_minute("postgres").map(|_| {
+            (
+                "Databases",
+                format!(
+                    "PostgreSQL: {}. Valkey: {}. Each is charged from when it is ready until you remove it, even while your app is asleep or paused.",
+                    datastore_price("postgres"),
+                    datastore_price("valkey"),
+                ),
+            )
+        });
+        [compute, builds, databases]
+            .into_iter()
+            .flatten()
+            .map(|(name, rule)| (name.to_owned(), rule))
+            .collect()
+    }
+
     }
 
     /// "4.2 MB".
@@ -3122,7 +3162,32 @@ pub(crate) mod server {
 
 #[cfg(all(test, feature = "ssr"))]
 mod money_words {
-    use super::server::{cedis, datastore_price, quantity};
+    use super::server::{cedis, datastore_price, quantity, rates};
+
+    #[test]
+    fn what_is_charged_for_says_its_price_and_what_is_not_charged() {
+        let rates = rates();
+        let names: Vec<_> = rates.iter().map(|(name, _)| name.as_str()).collect();
+        // Not storage or traffic: they have a price, but the meter does not charge it.
+        assert_eq!(names, ["Compute", "Builds", "Databases"]);
+        assert!(rates[0].1.contains("₵30.00 to ₵480.00"));
+        assert!(rates[0].1.contains("while a release is checked"));
+        assert!(
+            rates[0]
+                .1
+                .contains("Not charged while an app is asleep or paused")
+        );
+        assert!(
+            rates[1]
+                .1
+                .contains("₵0.03 a minute, including builds that fail")
+        );
+        assert!(
+            rates[2]
+                .1
+                .contains("even while your app is asleep or paused")
+        );
+    }
 
     #[test]
     fn a_database_price_is_for_a_day_and_for_a_month() {

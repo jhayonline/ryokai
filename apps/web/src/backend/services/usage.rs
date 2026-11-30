@@ -44,10 +44,9 @@ pub struct MonthUsage {
     pub projected: i64,
     pub resources: Vec<ResourceTotal>,
     pub projects: Vec<ProjectTotal>,
-    /// The first minute metered this month, when that is after the month began: the
-    /// page says the month is incomplete rather than presenting a partial total as
-    /// a whole one.
-    pub measured_since: Option<DateTimeWithTimeZone>,
+    /// The first minute of usage this month, when that is after the month began. It does
+    /// not say why: nothing may have been running before it.
+    pub first_used: Option<DateTimeWithTimeZone>,
 }
 
 /// Resources charged for as long as something exists. Their last hour, carried to
@@ -204,8 +203,7 @@ pub async fn this_month(
 
     let so_far = projects.iter().map(|project| project.so_far).sum();
     let projected = projects.iter().map(|project| project.projected).sum();
-    // Usage counted from partway through the month is said to be partial.
-    let measured_since = first.filter(|at| at.to_utc() > start + chrono::Duration::minutes(1));
+    let first_used = first.filter(|at| at.to_utc() > start + chrono::Duration::minutes(1));
 
     Ok(Ok(MonthUsage {
         month_start: start,
@@ -213,7 +211,7 @@ pub async fn this_month(
         projected,
         resources,
         projects,
-        measured_since,
+        first_used,
     }))
 }
 
