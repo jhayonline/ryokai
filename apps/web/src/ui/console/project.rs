@@ -445,8 +445,8 @@ fn ProjectHeader(
                 </div>
             </div>
 
-            <div class="flex flex-col gap-5 border-t border-rule p-5 sm:flex-row md:p-6">
-                <div class="w-full shrink-0 sm:w-56">
+            <div class="flex gap-4 border-t border-rule p-4 sm:gap-5 sm:p-5 md:p-6">
+                <div class="w-28 shrink-0 sm:w-56">
                     <SitePicture name=name.clone() url=picture_url picture/>
                     {picture_note.map(|note| view! {
                         <p class="mt-2 text-[0.8125rem] text-ink-faint" role="status">{note}</p>

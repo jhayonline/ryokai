@@ -135,13 +135,13 @@ fn DeploymentRow(workspace: String, row: DeploymentListRow) -> impl IntoView {
             <a href=format!("/{workspace}/deployments/{id}") class="deploy-row">
                 <span class="deploy-row__status"><Happened happened/></span>
                 <span class="min-w-0 flex-1">
-                    <span class="block truncate">
+                    <span class="clip block">
                         <span class="font-semibold text-ink">{project}</span>
                         <span class="text-ink-faint">{format!("  {environment}")}</span>
                     </span>
-                    <span class="mt-1 flex min-w-0 items-center gap-2 text-[0.875rem] text-ink-soft">
+                    <span class="mt-1 flex min-w-0 items-baseline gap-2 text-[0.875rem] text-ink-soft">
                         <code class="commit-chip">{source}</code>
-                        <span class="truncate">{message}</span>
+                        <span class="clip clip--two">{message}</span>
                     </span>
                     {failure.map(|reason| view! {
                         <span class="mt-1.5 block text-[0.8125rem] text-fail">{reason}</span>
@@ -231,13 +231,13 @@ fn DeploymentDetail(
                     <a href=project_href.clone() class="detail-head__link">{deployment.project_name.clone()}</a>
                     <span class="text-ink-faint">{format!(" / {}", deployment.environment)}</span>
                 </h1>
-                <p class="mt-2 flex min-w-0 items-center gap-2 text-ink-soft">
+                <p class="mt-2 flex min-w-0 flex-wrap items-center gap-2 text-ink-soft sm:flex-nowrap">
                     {if deployment.commit.is_empty() {
                         view! { <span class="text-ink-faint">"The commit is resolved when the build starts"</span> }.into_any()
                     } else {
                         view! {
                             <code class="commit-chip">{commit_short}</code>
-                            <span class="truncate">{deployment.message.clone()}</span>
+                            <span class="clip">{deployment.message.clone()}</span>
                         }.into_any()
                     }}
                 </p>

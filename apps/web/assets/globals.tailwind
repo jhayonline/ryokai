@@ -3759,6 +3759,70 @@ html:has(.console) {
       margin-left: 0;
     }
 
+    /* Three to a row, so every tab can be seen. */
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0;
+      margin-block: 1.25rem;
+      border-bottom: 0;
+    }
+
+    .tabs__item {
+      display: grid;
+      min-height: 2.75rem;
+      place-items: center;
+      margin: 0;
+      padding: 0.25rem;
+      border-bottom: 2px solid var(--color-rule);
+    }
+
+    .detail-head {
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .detail-head > * {
+      max-width: 100%;
+    }
+
+    .deploy-row__meta {
+      flex: 1 0 100%;
+      flex-direction: row;
+      align-items: baseline;
+      gap: 0.75rem;
+    }
+
+    /* Down the page, with each step's time beside its name. */
+    .stages {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .stage {
+      flex-direction: row;
+      align-items: center;
+      gap: 0.75rem;
+      padding-bottom: 1.1rem;
+    }
+
+    .stage:last-child {
+      padding-bottom: 0;
+    }
+
+    .stage::before {
+      top: 1.6rem;
+      right: auto;
+      bottom: 0.15rem;
+      left: calc(0.7rem - 1px);
+      width: 2px;
+      height: auto;
+    }
+
+    .stage__at {
+      margin-left: auto;
+      font-size: 0.8125rem;
+    }
+
     /* Who it is, then what can be done about them. */
     .member--person {
       flex-wrap: wrap;
