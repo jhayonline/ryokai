@@ -2521,7 +2521,10 @@ pub(super) mod server {
 
     /// Micropesewas as cedis for a person: "₵12.40", "₵0.03", or "under ₵0.01" for
     /// an amount that is real but rounds to nothing.
-    pub(super) fn cedis(micropesewas: i64) -> String {
+    pub(in crate::ui::console) fn cedis(micropesewas: i64) -> String {
+        if micropesewas < 0 {
+            return format!("−{}", cedis(micropesewas.saturating_neg()));
+        }
         // 100 pesewas to the cedi, a million micropesewas to the pesewa.
         let hundredths = (micropesewas + 500_000) / 1_000_000;
         if micropesewas > 0 && hundredths == 0 {
@@ -3092,3 +3095,5 @@ mod money_words {
         assert_eq!(quantity(43_200, "minute"), "30 days");
     }
 }
+        // Below zero, as a balance can be.
+        assert_eq!(cedis(-1_050_000_000), "−₵10.50");
