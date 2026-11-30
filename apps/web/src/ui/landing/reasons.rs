@@ -24,21 +24,21 @@ const TABS: [Tab; 4] = [
         tab: "Cedis",
         step: "Priced where you are",
         claim: ("Every figure ", "is in cedis."),
-        note: "Mobile money, or a card from your own bank.",
+        note: "Pay with mobile money or a bank card.",
     },
     Tab {
         key: "live",
         tab: "Push to live",
         step: "One path, every time",
-        claim: ("Push once, ", "live in a minute."),
+        claim: ("Push once, ", "checked, then live."),
         note: "Each release is an image you can go back to.",
     },
     Tab {
         key: "plain",
         tab: "Straight talk",
         step: "Including the bad part",
-        claim: ("Sleeping apps ", "still pay rent."),
-        note: "Compute stops. The disk does not. Here is what that costs.",
+        claim: ("Quiet apps ", "still pay rent."),
+        note: "Sleep is not switched on yet. Here is what is charged.",
     },
 ];
 
@@ -280,7 +280,7 @@ fn Conversation() -> impl IntoView {
             <div>
                 <p class="rx-msg__name">"A developer"</p>
                 <p class="rx-msg__text">
-                    "It is a Django app with a Postgres database and a worker. What do I have to set up before it will run?"
+                    "It is a Django app with a Postgres database. What do I have to set up before it will run?"
                 </p>
             </div>
         </div>
@@ -290,8 +290,8 @@ fn Conversation() -> impl IntoView {
             <div>
                 <p class="rx-msg__name">"Ryokai"</p>
                 <p class="rx-msg__text">
-                    "Nothing. We found "<mark>"manage.py"</mark>", so this builds with Gunicorn and starts on the port we hand it. The database is one click and the worker is a second process from the same image. "
-                    <mark>"You approve the plan before anything runs."</mark>
+                    "Nothing. We found "<mark>"manage.py"</mark>", so it starts with Gunicorn on the port we give it. Add Postgres on the project page, and your app gets its connection string as a variable. "
+                    <mark>"Connecting your repository starts the first deploy."</mark>
                 </p>
             </div>
         </div>
@@ -299,8 +299,8 @@ fn Conversation() -> impl IntoView {
         <div class="rx-desk__foot">
             <span class="rx-tag">"Django"</span>
             <span class="rx-tag">"Postgres"</span>
-            <span class="rx-tag">"Worker"</span>
-            <span class="rx-desk__verdict">"Plan ready ✓"</span>
+            <span class="rx-tag">"Gunicorn"</span>
+            <span class="rx-desk__verdict">"Detected ✓"</span>
         </div>
     }
 }
@@ -324,12 +324,12 @@ const WALLET_LINES: [WalletLine; 4] = [
         class: "is-num ",
     },
     WalletLine {
-        label: "Storage · 4 GB",
-        amount: "−₵0.19",
+        label: "Builds · 6 minutes",
+        amount: "−₵0.18",
         class: "is-num is-charged",
     },
     WalletLine {
-        label: "Asleep · 14 hours today",
+        label: "Static site · compute",
         amount: "₵0.00",
         class: "is-num is-free",
     },
@@ -345,11 +345,11 @@ fn Wallet() -> impl IntoView {
             </span>
         </div>
 
-        <p class="rx-wallet__balance">"₵81.82"</p>
+        <p class="rx-wallet__balance">"₵81.83"</p>
         <p class="rx-label" style="color:var(--rx-on-dark-dim)">"Balance"</p>
 
         <table class="rx-ledger" style="margin-top:2rem">
-            <caption class="sr-only">"This month, so far"</caption>
+            <caption class="sr-only">"An example month, so far"</caption>
             <tbody>
                 {WALLET_LINES.into_iter().map(|line| view! {
                     <tr><td>{line.label}</td><td class=line.class>{line.amount}</td></tr>
@@ -358,7 +358,7 @@ fn Wallet() -> impl IntoView {
         </table>
 
         <p class="rx-msg__text" style="margin-top:1.6rem;max-width:48ch">
-            "Top up from MTN MoMo, Telecel Cash or AT Money — or with a Visa or Mastercard from the bank where you already keep your money. The worst a bad month can cost you is what you put in it."
+            "Top up with MTN MoMo, Telecel Cash, AT Money or a bank card. When your balance runs out, your apps are paused, but databases are still charged."
         </p>
 
         <div class="rx-desk__foot">
@@ -371,11 +371,11 @@ fn Wallet() -> impl IntoView {
 }
 
 const PIPELINE_STEPS: [(&str, &str); 5] = [
-    ("Push", "To any branch you have connected"),
+    ("Push", "To your branch, or open a pull request"),
     ("Detect", "Framework, build command, start command"),
     ("Build", "One image, tagged and kept"),
-    ("Release", "Swapped in when it answers"),
-    ("Live", "Or rolled back to the one that worked"),
+    ("Release", "Checked, then switched to"),
+    ("Live", "If the check fails, the live version stays"),
 ];
 
 #[component]
@@ -384,7 +384,7 @@ fn Pipeline() -> impl IntoView {
         <div class="rx-desk__bar" style="margin-bottom:1.8rem">
             <strong style="font-weight:600">"ama-studio/checkout"</strong>
             <span class="rx-label" style="margin-left:auto;color:var(--rx-on-dark-dim)">
-                "main · release 0042"
+                "main · example"
             </span>
         </div>
 
@@ -399,7 +399,7 @@ fn Pipeline() -> impl IntoView {
 
         <div class="rx-desk__foot">
             <span class="rx-desk__verdict" style="margin-left:0">
-                "54 seconds, start to finish"
+                "Every step logged ✓"
             </span>
         </div>
     }
@@ -409,20 +409,20 @@ fn Pipeline() -> impl IntoView {
 fn ColdStarts() -> impl IntoView {
     view! {
         <p class="rx-msg__text" style="color:#fff;max-width:46ch">
-            "Compute really does fall to nothing while your application sleeps. The disk and the database do not — they keep costing at the storage rate. That is the whole catch, and it is here rather than in a footnote."
+            "Sleep is not switched on yet, so a running app is charged even when nobody is using it. Databases are charged until you remove them. Static sites have no compute charge, and storage is not charged yet."
         </p>
 
         <p class="rx-msg__text" style="margin-top:1.4rem;max-width:46ch">
-            "The first request after a sleep waits. Here is how long, measured — not benchmarked on a good day."
+            "Once apps can sleep, the first request after a sleep will have to wait."
         </p>
 
         <p class="rx-msg__text" style="margin-top:0.9rem;max-width:46ch">
-            "Not enough wakes measured yet to publish a figure. This fills in from real traffic rather than from a benchmark run on a good day."
+            "Nothing is asleep yet, so there is nothing to measure. Any figure we publish will come from real traffic rather than a benchmark run on a good day."
         </p>
 
         <div class="rx-desk__foot">
-            <span class="rx-tag">"Compute stops"</span>
-            <span class="rx-tag">"Storage charges"</span>
+            <span class="rx-tag">"Compute charges"</span>
+            <span class="rx-tag">"Databases charge"</span>
             <span class="rx-desk__verdict">"Both on this page ✓"</span>
         </div>
     }

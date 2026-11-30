@@ -188,11 +188,11 @@ pub(super) fn Rates() -> impl IntoView {
                         </h2>
 
                         <p class="rx-lede" style="margin-top:1.8rem">
-                            "Compute is quoted per 30-day month and billed by the minute. A minute nobody used is a minute nobody pays for."
+                            "Compute is quoted per 30-day month and billed by the minute, for as long as your app runs. Static sites have no compute charge."
                         </p>
 
                         <p class="rx-rates__catch" style="margin-top:2rem">
-                            "Compute really does fall to nothing while an application sleeps. A sleeping application keeps its disk and its database, and those keep charging at the storage rate. That is the whole catch, and it is on this page rather than in a footnote."
+                            "Sleep is not switched on yet, so a running app is charged even when nobody is using it. When it can sleep, its compute will cost nothing while it is asleep, but its databases will still be charged. Always-warm cannot be bought yet. That is the whole catch, and it is on this page rather than in a footnote."
                         </p>
                     </div>
 
@@ -204,7 +204,7 @@ pub(super) fn Rates() -> impl IntoView {
                                     <th scope="col">"Resource"</th>
                                     <th scope="col">"Size"</th>
                                     <th scope="col" class="is-num">"Price"</th>
-                                    <th scope="col" class="is-num">"While asleep"</th>
+                                    <th scope="col" class="is-num">"Asleep, once on"</th>
                                 </tr>
                             </thead>
                             <tbody>

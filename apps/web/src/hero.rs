@@ -282,7 +282,7 @@ pub fn Hero() -> impl IntoView {
                             </span>
                         </h1>
                         <p class="rx-lede rx-hero__lede">
-                            "Ryokai builds your repository, runs it a few milliseconds from Accra, and stops charging for compute the moment it goes idle."
+                            "Ryokai builds your repository, runs it in Accra, and bills you by the minute in cedis."
                         </p>
                         <div class="rx-hero__actions">
                             <a class="rx-btn" href="/sign-up">"Start deploying" <Arrow/></a>

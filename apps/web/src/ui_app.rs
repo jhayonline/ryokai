@@ -49,7 +49,7 @@ pub fn App() -> AnyView {
         <Title text="Ryokai"/>
         <Meta
             name="description"
-            content="Ryokai builds your repository, runs it close to your users in Accra, and stops charging for compute the moment it goes idle."
+            content="Ryokai builds your repository, runs it close to your users in Accra, and bills you by the minute in cedis."
         />
         <Stylesheet id="ryokai-tailwind" href="/pkg/ryokai-web-ui.css"/>
         <Style id="ryokai-fonts">{crate::style::REFERENCE_FONT_BRIDGE}</Style>

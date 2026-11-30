@@ -234,3 +234,40 @@ fn globe_assets_live_in_the_cargo_leptos_public_tree() {
     assert!(land.len() > 1_000);
     assert!(three.len() > 10_000);
 }
+
+#[test]
+fn the_landing_page_promises_only_what_there_is() {
+    let owner = Owner::new();
+    let html = owner.with(|| view! { <LandingPage/> }.to_html());
+
+    assert!(html.contains("Sleep is not switched on yet"));
+    assert!(html.contains("storage is not charged yet"));
+    for wrong in [
+        "the moment it goes idle",
+        "the minute the last request",
+        "storage rate",
+        "approve",
+        "54 seconds",
+        "p95",
+        "FastAPI App",
+        "mix.exs",
+        "bun.lock",
+        "Thirty days",
+        "One click to stop",
+        "/api/notify",
+        "href=\"/privacy\"",
+        "href=\"https://x.com\"",
+    ] {
+        assert!(!html.contains(wrong), "{wrong}");
+    }
+    assert_eq!(html.matches("data-framework-index").count(), 12);
+
+    // The price form is an ordinary one, and each place it can come back to exists.
+    assert!(html.contains("action=\"/api/price-alerts\" method=\"post\""));
+    for said in ["saved", "invalid", "failed"] {
+        assert!(
+            html.contains(&format!("id=\"price-alerts-{said}\"")),
+            "{said}"
+        );
+    }
+}
