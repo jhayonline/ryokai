@@ -8,7 +8,7 @@ mod support;
 use chrono::Duration;
 use ryokai_forge::store::OpenBuild;
 use ryokai_treasury::{metrics::Metrics, pass};
-use support::{DEPLOYMENT, PESEWA, WALLET, World, id, minute};
+use support::{DEPLOYMENT, ENVIRONMENT, PESEWA, PROJECT, WALLET, WORKSPACE, World, id, minute};
 
 #[tokio::test]
 async fn usage_that_arrives_late_is_charged_once() {
@@ -142,6 +142,76 @@ async fn a_suspension_that_cannot_be_recorded_stops_nothing() {
     pass(&mut treasury, &Metrics::default()).await.unwrap();
     assert_eq!(world.suspended().await, (1, 1));
     assert_eq!(world.notified().await, 2);
+}
+
+#[tokio::test]
+async fn a_release_check_is_free_and_what_is_serving_is_not() {
+    const PROFILE: &str = "00000000-0000-0000-0000-000000000500";
+    const REVISION: &str = "00000000-0000-0000-0000-000000000600";
+    let world = World::new().await;
+    let meter = ryokai_meter::store::Store::connect(&world.url("meter"))
+        .await
+        .unwrap();
+    let (from, through) = (minute(5), minute(1));
+    let (digest, commit) = ("a".repeat(64), "a".repeat(40));
+    world
+        .run(&format!(
+            "INSERT INTO runtime_profiles (id, workspace_id, health_check_path) VALUES ('{PROFILE}', '{WORKSPACE}', '/')"
+        ))
+        .await;
+    world
+        .run(&format!(
+            "INSERT INTO process_specs (workspace_id, runtime_profile_id, process_type, command, size, replica_floor, replica_ceiling)
+             VALUES ('{WORKSPACE}', '{PROFILE}', 'web', '', 'nano', 1, 1)"
+        ))
+        .await;
+    world
+        .run(&format!(
+            "INSERT INTO artifacts (id, workspace_id, project_id, image_ref, image_digest, source_commit)
+             VALUES ('{REVISION}', '{WORKSPACE}', '{PROJECT}', 'r/app@sha256:{digest}', 'sha256:{digest}', '{commit}')"
+        ))
+        .await;
+    world
+        .run(&format!(
+            "INSERT INTO revisions (id, workspace_id, environment_id, artifact_id, runtime_profile_id, version)
+             VALUES ('{REVISION}', '{WORKSPACE}', '{ENVIRONMENT}', '{REVISION}', '{PROFILE}', 1)"
+        ))
+        .await;
+    // Pods of their own each time, because a pod's minute is only ever charged once.
+    for (reserved, resource) in [(false, "process_compute"), (true, "reserved_capacity")] {
+        world
+            .run(&format!("UPDATE process_specs SET reserved = {reserved}"))
+            .await;
+        // Of the same revision, as when what is live is tried on changed data: only
+        // the deployment it checks tells the copy apart.
+        for (pod, checking) in [("serving", "NULL"), ("copy", "gen_random_uuid()")] {
+            world
+                .run(&format!(
+                    "INSERT INTO replicas (workspace_id, environment_id, revision_id, pod_uid, namespace, pod_name, process_type, phase, started_at, last_seen_at, checking_deployment_id)
+                     VALUES ('{WORKSPACE}', '{ENVIRONMENT}', '{REVISION}', '{pod}-{resource}', 'ns', '{pod}', 'web', 'ready', '{}', '{}', {checking})",
+                    from.to_rfc3339(),
+                    through.to_rfc3339()
+                ))
+                .await;
+        }
+        meter.accrue(from, through).await.unwrap();
+        for (pod, minutes) in [("serving", 5), ("copy", 0)] {
+            assert_eq!(
+                world
+                    .number(&format!(
+                        "SELECT count(*) AS n FROM usage_ticks t JOIN replicas r ON r.id = t.subject_id
+                         WHERE r.pod_uid = '{pod}-{resource}' AND t.resource = '{resource}'"
+                    ))
+                    .await,
+                minutes,
+                "{pod}, {resource}"
+            );
+        }
+    }
+    assert_eq!(
+        world.number("SELECT count(*) AS n FROM usage_ticks").await,
+        10
+    );
 }
 
 #[tokio::test]

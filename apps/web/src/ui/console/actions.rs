@@ -2576,7 +2576,7 @@ pub(crate) mod server {
             (
                 "Compute",
                 format!(
-                    "From about {} to {} for 30 days, depending on size. Charged while your apps and previews run, and while a release is checked. Not charged while an app is asleep or paused. Static sites use none.",
+                    "From about {} to {} for 30 days, depending on size. Charged while your apps and previews run. Not charged for the copies that check a release, or while an app is asleep or paused. Static sites use none.",
                     cedis(least * MONTH),
                     cedis(most * MONTH),
                 ),
@@ -3198,12 +3198,12 @@ mod money_words {
         // Not storage or traffic: they have a price, but the meter does not charge it.
         assert_eq!(names, ["Compute", "Builds", "Databases"]);
         assert!(rates[0].1.contains("₵30.00 to ₵480.00"));
-        assert!(rates[0].1.contains("while a release is checked"));
         assert!(
             rates[0]
                 .1
-                .contains("Not charged while an app is asleep or paused")
+                .contains("Not charged for the copies that check a release")
         );
+        assert!(rates[0].1.contains("or while an app is asleep or paused"));
         assert!(
             rates[1]
                 .1

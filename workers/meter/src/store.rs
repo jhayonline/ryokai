@@ -202,6 +202,9 @@ impl Store {
              ) AS m(minute)
              WHERE r.phase <> 'pending'
                AND ps.reserved = $3
+               -- A copy started to check a release is free for now. It gets no
+               -- traffic, and is recorded only so that the release step can see it.
+               AND r.checking_deployment_id IS NULL
                -- A static site is files: no compute charge, as detection tells the
                -- customer when it builds one. It may still be served from a pod, which
                -- is the platform's cost, not theirs.

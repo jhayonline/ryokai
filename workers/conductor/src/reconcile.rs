@@ -498,8 +498,8 @@ impl Reconciler {
                 .cloned()
                 .unwrap_or_else(|| "web".to_owned());
 
-            // A check's pod is recorded, so that it is metered and the release step can
-            // see how it did, but says nothing about the environment itself.
+            // A check's pod is recorded, so that the release step can see how it did,
+            // but says nothing about the environment itself. The meter leaves it out.
             let is_check = process_type == naming::CHECK;
             let process_type = if is_check {
                 "web".to_owned()

@@ -198,7 +198,7 @@ A builder holds a Postgres session lock on the deployment it is building, and Po
 - Each revision keeps the page it was released with, and is checked with that one. Older code may not have a newer page, and could then never be rolled back to.
 - If a deploy fails its check and the customer has replaced the running version's variables, that version's code is checked once with the new ones. Otherwise the replaced ones could stay in use only because the new code was broken.
 - A suspension ends the check. The release has to be started again after a top-up.
-- The copy is metered like any other pod, for up to the time a release has to start. So is the copy that tries what is live.
+- The copy is not charged for now, and neither is the copy that tries what is live. Both are still recorded, because the release step reads how they did, and `meter` leaves out any replica with a `checking_deployment_id`. What is live is charged as usual. A rollback has no build, so repeating failed ones uses capacity for free: add a limit before launch.
 - Workers are not checked. They have no probe to pass, and a second one would take jobs.
 
 **A check never uses the real managed data.** Starting the copy runs the customer's code, which often changes the database. If the release then failed, those changes would stay, and what is live might not work with them.
