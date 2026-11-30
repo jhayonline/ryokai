@@ -4,10 +4,10 @@ use leptos::prelude::*;
 use leptos_meta::Title;
 
 use super::actions::{ChecklistStep, DeploymentListRow, OverviewView, load_overview};
-use super::app_state::{AppState, AppStates, Freshness, StateLines, all_apps};
+use super::app_state::{AppState, AppStates, Freshness, Happened, StateLines, all_apps};
 use super::art::Art;
 use super::kit::{EmptyState, LoadProblem, Skeleton};
-use super::shell::{ConsoleSection, ConsoleShell, Status, workspace_slug};
+use super::shell::{ConsoleSection, ConsoleShell, workspace_slug};
 use crate::hero::Globe;
 
 /// How many apps are listed here. All of them are on the Projects page, and every one
@@ -217,8 +217,8 @@ fn AppRow(workspace: String, app: AppState) -> impl IntoView {
 fn RecentRow(workspace: String, row: DeploymentListRow) -> impl IntoView {
     view! {
         <li>
-            <a href=format!("/{workspace}/deployments/{}", row.id) class="row">
-                <span class="w-24 shrink-0"><Status status=row.status/></span>
+            <a href=format!("/{workspace}/deployments/{}", row.id) class="row recent-row">
+                <span class="recent-row__status"><Happened happened=row.happened/></span>
                 <span class="min-w-0 flex-1">
                     <span class="block truncate font-semibold text-ink">{row.project}</span>
                     <span class="block truncate text-[0.875rem] text-ink-soft">

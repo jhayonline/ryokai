@@ -2822,9 +2822,29 @@ html:has(.console) {
     background: var(--color-paper-deep);
   }
 
-  .deploy-row__status {
-    width: 6.5rem;
-    flex: none;
+  .deploy-row__status,
+  .recent-row__status {
+    flex: 1 0 100%;
+  }
+
+  .deploy-row,
+  .recent-row {
+    flex-wrap: wrap;
+    gap: 0.4rem 1rem;
+  }
+
+  /* Beside what was deployed, once there is room for the longest words. */
+  @media (min-width: 64rem) {
+    .deploy-row,
+    .recent-row {
+      flex-wrap: nowrap;
+    }
+
+    .deploy-row__status,
+    .recent-row__status {
+      flex: none;
+      width: 14.5rem;
+    }
   }
 
   .deploy-row__meta {

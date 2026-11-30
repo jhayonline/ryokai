@@ -41,6 +41,8 @@ pub struct DeploymentRow {
     pub message: String,
     pub framework: String,
     pub failure_reason: Option<String>,
+    /// What it failed at, if it failed since that has been recorded.
+    pub failure_kind: Option<String>,
     pub queued_at: DateTimeWithTimeZone,
     pub finished_at: Option<DateTimeWithTimeZone>,
 }
@@ -56,8 +58,8 @@ pub struct DeploymentDetail {
     pub repository: Option<String>,
     /// The built image's digest, once the build has published one.
     pub image_digest: Option<String>,
-    /// What it failed at, if it failed since that has been recorded.
-    pub failure_kind: Option<String>,
+    /// Whether it is for a pull request's preview.
+    pub is_preview: bool,
     /// Whether it was stopped for breaking what is live, and may be released anyway.
     pub can_release_anyway: bool,
 }
@@ -225,7 +227,8 @@ const ROW_COLUMNS: &str = "d.id, p.slug AS project_slug, p.name AS project_name,
                AND (newer.queued_at, newer.id) > (d.queued_at, d.id))
           THEN 'superseded' ELSE d.status::text END AS status,
      d.trigger::text AS trigger, d.source_branch, d.source_commit, d.source_message,
-     d.framework::text AS framework, d.failure_reason, d.queued_at, d.finished_at";
+     d.framework::text AS framework, d.failure_reason,
+     d.failure_kind::text AS failure_kind, d.queued_at, d.finished_at";
 
 const ROW_FROM: &str = "FROM deployments d
      JOIN environments e ON e.id = d.environment_id
@@ -281,6 +284,7 @@ fn row(result: &sea_orm::QueryResult) -> loco_rs::Result<DeploymentRow> {
         message: result.try_get("", "source_message")?,
         framework: result.try_get("", "framework")?,
         failure_reason: result.try_get("", "failure_reason")?,
+        failure_kind: result.try_get("", "failure_kind")?,
         queued_at: result.try_get("", "queued_at")?,
         finished_at: result.try_get("", "finished_at")?,
     })
@@ -359,7 +363,7 @@ pub async fn detail(
             format!(
                 "SELECT {ROW_COLUMNS}, d.started_at, d.build_started_at, d.build_finished_at,
                         r.version AS revision_version, g.repository_full_name, a.image_digest,
-                        d.failure_kind::text AS failure_kind,
+                        e.kind = 'preview' AS is_preview,
                         ({STILL_BREAKS} AND {NOTHING_SINCE}) AS can_release_anyway
                  {ROW_FROM}
                  LEFT JOIN revisions r ON r.id = d.revision_id
@@ -382,7 +386,7 @@ pub async fn detail(
         revision_version: found.try_get("", "revision_version")?,
         repository: found.try_get("", "repository_full_name")?,
         image_digest: found.try_get("", "image_digest")?,
-        failure_kind: found.try_get("", "failure_kind")?,
+        is_preview: found.try_get("", "is_preview")?,
         can_release_anyway: found.try_get("", "can_release_anyway")?,
     }))
 }

@@ -6,7 +6,7 @@ use super::actions::{
     BuildLine, DeployEnvironment, Picture, PreviewLine, ProjectPage, RetakePicture, RollBackTo,
     load_deployments, load_project, watch_logs,
 };
-use super::app_state::{Freshness, StateLines, one_app};
+use super::app_state::{Freshness, Happened, StateLines, one_app};
 use super::art::Art;
 use super::copy_button::CopyButton;
 use super::databases::DatabasesTab;
@@ -555,7 +555,10 @@ fn RecentBuilds(workspace: String, builds: Vec<BuildLine>) -> impl IntoView {
                         href=format!("/{workspace}/deployments/{}", build.id)
                         class="flex flex-wrap items-baseline gap-x-5 gap-y-1 hover:text-cedi"
                     >
-                        <Status status=build.status framework=build.framework/>
+                        <Happened happened=build.happened/>
+                        {(build.framework != "unknown").then(|| view! {
+                            <span class="text-sm text-ink-faint">{build.framework}</span>
+                        })}
                         <span class="font-mono text-sm text-ink-faint">{build.source}</span>
                         <span class="min-w-0 flex-1 truncate text-sm text-ink-soft">{build.message}</span>
                         <span class="text-sm text-ink-faint">{build.when}</span>

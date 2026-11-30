@@ -678,9 +678,9 @@ pub enum Picture {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildLine {
     pub id: String,
-    pub status: String,
+    pub happened: super::app_state::HappenedLine,
     pub framework: String,
-    /// `push · 4b1df28`, `manual · main`.
+    /// `Pushed · 4b1df28`, `Deployed by hand · main`.
     pub source: String,
     pub message: String,
     pub when: String,
@@ -797,12 +797,19 @@ pub async fn load_project(
             .take(5)
             .map(|row| BuildLine {
                 id: row.id.to_string(),
-                source: if row.commit.is_empty() {
-                    format!("{} · {}", row.trigger, row.branch)
-                } else {
-                    format!("{} · {}", row.trigger, &row.commit[..7])
-                },
-                status: row.status,
+                source: format!(
+                    "{} · {}",
+                    server::started_by(&row.trigger),
+                    if row.commit.is_empty() {
+                        row.branch.clone()
+                    } else {
+                        row.commit.chars().take(7).collect()
+                    }
+                ),
+                happened: super::app_state::words::happened_line(
+                    &row.status,
+                    row.failure_kind.as_deref(),
+                ),
                 framework: row.framework,
                 message: row.message,
                 when: server::when(row.queued_at, now),
@@ -1006,12 +1013,12 @@ pub struct DeploymentListRow {
     pub id: String,
     pub project: String,
     pub environment: String,
-    pub status: String,
-    pub framework: String,
+    pub happened: super::app_state::HappenedLine,
     /// `main · 4b1df28`.
     pub source: String,
     pub message: String,
-    pub trigger: String,
+    /// "Pushed", "Deployed by hand".
+    pub started_by: String,
     pub when: String,
     /// "Today", "Yesterday" or "Fri 20 Nov", for grouping a list by day.
     pub day: String,
@@ -1071,7 +1078,8 @@ pub struct DeploymentView {
     pub project_slug: String,
     pub environment: String,
     pub status: String,
-    pub trigger: String,
+    pub happened: super::app_state::HappenedLine,
+    pub started_by: String,
     pub repository: Option<String>,
     pub branch: String,
     pub commit: String,
@@ -1144,7 +1152,8 @@ pub async fn load_deployment(
         project_slug: row.project_slug.clone(),
         environment: row.environment_name.clone(),
         status: row.status.clone(),
-        trigger: row.trigger.clone(),
+        happened: words::happened_line(&row.status, row.failure_kind.as_deref()),
+        started_by: server::started_by(&row.trigger).to_owned(),
         repository: found.repository.clone(),
         branch: row.branch.clone(),
         commit: row.commit.clone(),
@@ -1152,7 +1161,11 @@ pub async fn load_deployment(
         framework: row.framework.clone(),
         image_digest: found.image_digest.clone(),
         revision: found.revision_version,
-        failure: row.failure_reason.clone(),
+        failure: row
+            .failure_reason
+            .as_deref()
+            .filter(|_| row.status == "failed")
+            .and_then(|reason| words::short_cause(row.failure_kind.as_deref(), reason)),
         can_release_anyway: found.can_release_anyway
             && access.can(crate::backend::auth::rbac::Capability::EnvironmentDeploy),
         in_flight,
@@ -2553,19 +2566,6 @@ pub(crate) mod server {
         format!("₵{grouped}.{part:02}")
     }
 
-    /// What a new database or cache costs, from the price list the meter charges by.
-    pub(super) fn datastore_price(engine: &str) -> String {
-        crate::backend::services::prices::datastore_minute(engine).map_or_else(
-            || "Price not available".to_owned(),
-            |minute| {
-                let day = minute * 60 * 24;
-                format!(
-                    "{} a day, about {} for 30 days",
-                    cedis(day),
-                    cedis(day * 30)
-                )
-            },
-        )
     /// What is charged for and what it costs, from the price list the meter charges by.
     /// Anything the meter does not charge for is left out.
     pub(super) fn rates() -> Vec<(String, String)> {
@@ -2605,6 +2605,19 @@ pub(crate) mod server {
             .collect()
     }
 
+    /// What a new database or cache costs, from the price list the meter charges by.
+    pub(super) fn datastore_price(engine: &str) -> String {
+        crate::backend::services::prices::datastore_minute(engine).map_or_else(
+            || "Price not available".to_owned(),
+            |minute| {
+                let day = minute * 60 * 24;
+                format!(
+                    "{} a day, about {} for 30 days",
+                    cedis(day),
+                    cedis(day * 30)
+                )
+            },
+        )
     }
 
     /// "4.2 MB".
@@ -2798,21 +2811,21 @@ pub(crate) mod server {
         }
     }
 
-    /// The status dot's word for an environment.
     /// A deployment as a list shows it.
     pub(super) fn deployment_line(
         row: crate::backend::services::deployments::DeploymentRow,
         now: chrono::DateTime<chrono::Utc>,
     ) -> super::DeploymentListRow {
+        use crate::ui::console::app_state::words;
+
         super::DeploymentListRow {
             id: row.id.to_string(),
             project: row.project_name,
             environment: row.environment_name,
             source: source(&row.branch, &row.commit),
-            status: row.status,
-            framework: row.framework,
+            happened: words::happened_line(&row.status, row.failure_kind.as_deref()),
             message: row.message,
-            trigger: row.trigger,
+            started_by: started_by(&row.trigger).to_owned(),
             when: when(row.queued_at, now),
             day: day(row.queued_at, now),
             time: row
@@ -2820,7 +2833,20 @@ pub(crate) mod server {
                 .with_timezone(&chrono::Utc)
                 .format("%H:%M")
                 .to_string(),
-            failure: row.failure_reason,
+            failure: row
+                .failure_reason
+                .filter(|_| row.status == "failed")
+                .and_then(|reason| words::short_cause(row.failure_kind.as_deref(), &reason)),
+        }
+    }
+
+    /// What started a deployment. A rollback is not always a person's: Ryokai can return
+    /// to earlier code. Nor does it always go back.
+    pub(super) fn started_by(trigger: &str) -> &'static str {
+        match trigger {
+            "push" => "Pushed",
+            "rollback" => "Version change",
+            _ => "Deployed by hand",
         }
     }
 
@@ -2905,27 +2931,28 @@ pub(crate) mod server {
             return Ok(None);
         }
         let ws = &access.workspace;
+        let failed = words::Failed {
+            id: row.id.to_string(),
+            kind: row.failure_kind.as_deref(),
+            reason: row.failure_reason.as_deref().unwrap_or_default(),
+            is_rollback: row.trigger == "rollback",
+            can_release_anyway: found.can_release_anyway,
+        };
+        if found.is_preview {
+            return Ok(Some(words::preview_outcome(
+                &failed,
+                &row.project_slug,
+                &ws.slug,
+                can(access),
+            )));
+        }
         Ok(
             health::list(&ctx.db, ws.id, user.user_id, Some(&row.project_slug))
                 .await?
                 .unwrap_or_default()
                 .into_iter()
                 .find(|app| app.environment_id == row.environment_id)
-                .map(|app| {
-                    words::outcome(
-                        &words::Failed {
-                            id: row.id.to_string(),
-                            kind: found.failure_kind.as_deref(),
-                            reason: row.failure_reason.as_deref().unwrap_or_default(),
-                            is_rollback: row.trigger == "rollback",
-                            can_release_anyway: found.can_release_anyway,
-                        },
-                        &app,
-                        &ws.slug,
-                        can(access),
-                        now,
-                    )
-                }),
+                .map(|app| words::outcome(&failed, &app, &ws.slug, can(access), now)),
         )
     }
 
@@ -3059,7 +3086,7 @@ pub(crate) mod server {
         // How far it got. A failure's is recorded, never worked out from the times:
         // those cannot tell them apart. One whose is not known is not shown at all.
         let reached = match status {
-            "failed" => match found.failure_kind.as_deref() {
+            "failed" => match found.row.failure_kind.as_deref() {
                 Some("detecting") => 1,
                 Some("building") => 2,
                 Some("publishing") => 3,

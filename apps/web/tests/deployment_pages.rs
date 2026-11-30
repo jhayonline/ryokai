@@ -121,6 +121,93 @@ async fn the_list_shows_real_deployments_and_filters_by_project() {
 
 #[tokio::test]
 #[serial_test::file_serial]
+async fn the_list_says_what_happened_and_only_the_cause() {
+    let app = TestApp::boot_with_valkey().await;
+    let ama = sign_up(&app, "ama@example.com", "Ama Studio").await;
+    seed(&app).await;
+    let recorded = "Revision 3 did not start, so the environment was not switched to it. It is still set to revision 2. Cause: not ready within 300 seconds";
+    app.owner()
+        .execute_unprepared(&format!(
+            "UPDATE deployments SET failure_kind = 'checking', trigger = 'rollback',
+                    failure_reason = '{recorded}' WHERE id = '{FAILED}';
+             UPDATE deployments SET status = 'failed', failure_kind = 'superseded',
+                    failure_reason = 'Superseded by a newer release.' WHERE id = '{QUEUED}'"
+        ))
+        .await
+        .unwrap();
+
+    for path in [
+        "/ama-studio/deployments",
+        "/ama-studio/projects/web/deployments",
+    ] {
+        let html = app.get_as(path, &ama).await.text().to_owned();
+        // Not the data the page was made from, which follows it.
+        let shown = html.split("<script").next().unwrap().to_owned()
+            + html
+                .split("</script>")
+                .skip(1)
+                .map(|part| part.split("<script").next().unwrap_or_default())
+                .collect::<String>()
+                .as_str();
+        for expected in [
+            ">Failed its check<",
+            "The app was not ready within 300 seconds.",
+            ">Went live<",
+            ">Replaced by a newer release<",
+            "Version change",
+            "Pushed",
+        ] {
+            assert!(shown.contains(expected), "{path}: missing {expected:?}");
+        }
+        for jargon in [
+            "environment was not switched",
+            "Superseded",
+            ">failed<",
+            ">live<",
+        ] {
+            assert!(!shown.contains(jargon), "{path}: {jargon:?} is shown");
+        }
+    }
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn a_failed_preview_says_the_live_version_did_not_change() {
+    let app = TestApp::boot_with_valkey().await;
+    let ama = sign_up(&app, "ama@example.com", "Ama Studio").await;
+    seed(&app).await;
+    app.owner()
+        .execute_unprepared(&format!(
+            "INSERT INTO environments (id, project_id, workspace_id, name, kind, branch, root_directory, region)
+                 SELECT '{API_DEPLOY}', project_id, workspace_id, 'pr-7', 'preview', 'fix', '', region
+                 FROM environments WHERE id = '{WEB_ENV}';
+             UPDATE deployments SET environment_id = '{API_DEPLOY}' WHERE id = '{FAILED}'"
+        ))
+        .await
+        .unwrap();
+    let html = app
+        .get_as(&format!("/ama-studio/deployments/{FAILED}"), &ama)
+        .await
+        .text()
+        .to_owned();
+    for expected in [
+        "It did not change your live version.",
+        "Build failed",
+        "The build command exited with status 1.",
+        "push it to the pull request",
+        "Open project",
+        "Nothing was logged.",
+    ] {
+        assert!(html.contains(expected), "missing {expected:?}");
+    }
+    assert!(
+        !html.contains("Deploy latest commit"),
+        "that would deploy production"
+    );
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
 async fn a_live_deployment_shows_every_stage_done_and_its_log() {
     let app = TestApp::boot_with_valkey().await;
     let ama = sign_up(&app, "ama@example.com", "Ama Studio").await;

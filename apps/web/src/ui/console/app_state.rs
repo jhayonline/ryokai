@@ -33,6 +33,14 @@ pub struct LatestLine {
     pub tone: String,
 }
 
+/// What happened to a deployment: "Failed its check", "Went live".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HappenedLine {
+    pub words: String,
+    /// As for [`LiveLine`].
+    pub tone: String,
+}
+
 /// Something to act on, and the one thing to do first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Problem {
@@ -53,6 +61,8 @@ pub struct AppState {
     pub live: LiveLine,
     pub latest: Option<LatestLine>,
     pub problem: Option<Problem>,
+    /// What still costs money although the app is not running, if it is not.
+    pub cost: Option<String>,
     /// Whether visiting it could work: something is live, and is not paused or known not
     /// to be running.
     pub visitable: bool,
@@ -61,8 +71,6 @@ pub struct AppState {
 }
 
 /// Every app in a workspace.
-    /// What still costs money although the app is not running, if it is not.
-    pub cost: Option<String>,
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppStates {
     /// "All working", "2 apps need attention".
@@ -181,6 +189,14 @@ pub(super) fn Freshness<T: Clone + Send + Sync + 'static>(
     }
 }
 
+/// What happened to a deployment. Never whether the app is up.
+#[component]
+pub(super) fn Happened(happened: HappenedLine) -> impl IntoView {
+    view! {
+        <span class=format!("state__words state__words--{}", happened.tone)>{happened.words}</span>
+    }
+}
+
 /// What is live, then what happened to the latest deploy. Never one for the other.
 #[component]
 pub(super) fn StateLines(
@@ -266,7 +282,7 @@ pub(super) fn all_apps(workspace: String, initial: AppStates) -> Refreshed<AppSt
 pub(super) mod words {
     use chrono::{DateTime, Utc};
 
-    use super::{AppState, AppStates, LatestLine, LiveLine, Outcome, Problem};
+    use super::{AppState, AppStates, HappenedLine, LatestLine, LiveLine, Outcome, Problem};
     use crate::{
         backend::services::health::{Deployment, Health, Live},
         ui::console::actions::server::when,
@@ -357,6 +373,47 @@ pub(super) mod words {
             ("failed", Some("superseded")) => ("Replaced by a newer release", "quiet"),
             ("failed", _) => ("Failed", "bad"),
             _ => ("Went live", "quiet"),
+        }
+    }
+
+    pub fn happened_line(status: &str, failure_kind: Option<&str>) -> HappenedLine {
+        let (words, tone) = happened(status, failure_kind);
+        HappenedLine {
+            words: words.to_owned(),
+            tone: tone.to_owned(),
+        }
+    }
+
+    const SUPERSEDED: &str = "Superseded by a newer release.";
+
+    /// Why a deployment failed, in the customer's terms. What is recorded also says where
+    /// the environment is set, which may have changed since, so only the cause is kept.
+    /// Done here, and not where it is recorded, so that older failures read the same.
+    fn cause(reason: &str) -> String {
+        let cause = reason
+            .split_once("Cause: ")
+            .map_or(reason, |(_, cause)| cause)
+            .trim();
+        if cause == "the environment was suspended before this could be checked" {
+            "Your apps were paused before this could be checked.".to_owned()
+        } else if cause.starts_with("not ready within ") {
+            sentence(&format!("the app was {cause}"))
+        } else {
+            sentence(cause)
+        }
+    }
+
+    /// Why a deployment failed, for a list. None if there is nothing to fix.
+    pub fn short_cause(kind: Option<&str>, reason: &str) -> Option<String> {
+        match kind {
+            Some("superseded") => None,
+            _ if reason.is_empty() || reason == SUPERSEDED => None,
+            // What is recorded is about the live version, and not the one that failed.
+            Some("previous") => Some(
+                "The live version did not work on a copy of your data that this one had changed."
+                    .to_owned(),
+            ),
+            _ => Some(cause(reason)),
         }
     }
 
@@ -469,6 +526,13 @@ pub(super) mod words {
                 }
             }),
             problem: problem(health, workspace, can, now),
+            // Both halves together: one without the other misleads.
+            cost: match health.live {
+                Live::Asleep { .. } => Some("While it is asleep, its compute is not charged. Any databases still cost money."),
+                Live::Paused => Some("While it is paused, its compute is not charged. Any databases still cost money."),
+                _ => None,
+            }
+            .map(str::to_owned),
             visitable: !matches!(
                 health.live,
                 Live::Nothing | Live::Paused | Live::NotRunning { .. }
@@ -526,13 +590,6 @@ pub(super) mod words {
             summary,
             counts,
             updated: clock(now, now),
-            // Both halves together: one without the other misleads.
-            cost: match health.live {
-                Live::Asleep { .. } => Some("While it is asleep, its compute is not charged. Any databases still cost money."),
-                Live::Paused => Some("While it is paused, its compute is not charged. Any databases still cost money."),
-                _ => None,
-            }
-            .map(str::to_owned),
             apps,
         }
     }
@@ -579,14 +636,7 @@ pub(super) mod words {
         let versions = || link("See other versions", project.clone());
         let visitors_get = visitors_get(health, now);
 
-        // What is recorded says where the environment is set as well as why. Only the
-        // why is the cause, and what is live is said above from what is known now.
-        let cause = sentence(
-            failed
-                .reason
-                .split_once("Cause: ")
-                .map_or(failed.reason, |(_, cause)| cause),
-        );
+        let cause = cause(failed.reason);
         // This one is about the version that was live, and not the one that failed.
         let cause = if failed.kind == Some("previous") {
             format!(
@@ -605,7 +655,7 @@ pub(super) mod words {
             deploy: None,
         };
 
-        if failed.kind == Some("superseded") || failed.reason == "Superseded by a newer release." {
+        if failed.kind == Some("superseded") || failed.reason == SUPERSEDED {
             return nothing_to_do(format!(
                 "A newer release replaced this one, so there is nothing to fix. {visitors_get}"
             ));
@@ -686,10 +736,125 @@ pub(super) mod words {
         }
     }
 
+    /// A preview's failed deployment. There is no live version to say anything about.
+    pub fn preview_outcome(
+        failed: &Failed<'_>,
+        project: &str,
+        workspace: &str,
+        can: Can,
+    ) -> Outcome {
+        let mut outcome = Outcome {
+            meaning:
+                "This deploy was for a pull request's preview. It did not change your live version."
+                    .to_owned(),
+            what: happened("failed", failed.kind).0.to_owned(),
+            cause: cause(failed.reason),
+            advice: String::new(),
+            links: Vec::new(),
+            deploy: None,
+        };
+        outcome.advice = match failed.kind {
+            Some("superseded") => return outcome,
+            _ if failed.reason == SUPERSEDED => return outcome,
+            Some("suspended") => {
+                if can.see_billing {
+                    outcome
+                        .links
+                        .push(("See billing".to_owned(), format!("/{workspace}/billing")));
+                }
+                "Once your apps are no longer paused, push to the pull request to build its preview again."
+            }
+            Some("copy_refused") => {
+                "Trying again will not help while this is the case. The database has to get smaller, or Ryokai has to change what it can copy."
+            }
+            Some("copying") => {
+                "This may be temporary. Push to the pull request to try again, and tell Ryokai if it keeps happening."
+            }
+            _ => {
+                "Read the log below. If your code needs a change, push it to the pull request, which builds its preview again."
+            }
+        }
+        .to_owned();
+        outcome.links.push((
+            "Open project".to_owned(),
+            format!("/{workspace}/projects/{project}"),
+        ));
+        outcome
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
         use sea_orm::prelude::Uuid;
+
+        #[test]
+        fn a_cause_leaves_out_where_the_environment_was_set() {
+            let recorded = "Revision 3 did not start, so the environment was not switched to it. It is still set to revision 2. Cause: ";
+            let of = |cause: &str| short_cause(Some("checking"), &format!("{recorded}{cause}"));
+            assert_eq!(
+                of("not ready within 300 seconds").as_deref(),
+                Some("The app was not ready within 300 seconds.")
+            );
+            assert_eq!(
+                of("the environment was suspended before this could be checked").as_deref(),
+                Some("Your apps were paused before this could be checked.")
+            );
+            // As it was recorded before there was a kind, and with nothing to take out.
+            assert_eq!(
+                short_cause(None, "The build failed.").as_deref(),
+                Some("The build failed.")
+            );
+        }
+
+        #[test]
+        fn a_list_gives_no_reason_when_there_is_nothing_to_fix() {
+            assert_eq!(short_cause(Some("superseded"), "anything"), None);
+            assert_eq!(short_cause(None, SUPERSEDED), None);
+            assert_eq!(short_cause(None, ""), None);
+            let blocked = short_cause(Some("previous"), "Cause: it was not ready").unwrap();
+            assert!(blocked.starts_with("The live version did not work"));
+        }
+
+        #[test]
+        fn a_previews_failure_never_talks_about_what_is_live() {
+            let outcome = |kind| {
+                preview_outcome(
+                    &Failed {
+                        id: String::new(),
+                        kind,
+                        reason: "Cause: it answered 500",
+                        is_rollback: false,
+                        can_release_anyway: false,
+                    },
+                    "web",
+                    "ama",
+                    EVERYTHING,
+                )
+            };
+            let failed = outcome(Some("building"));
+            assert!(failed.meaning.contains("did not change your live version"));
+            assert_eq!(failed.what, "Build failed");
+            assert_eq!(failed.cause, "It answered 500.");
+            assert!(failed.advice.contains("push it to the pull request"));
+            // Deploying it again would deploy production.
+            assert_eq!(failed.deploy, None);
+            assert!(outcome(Some("superseded")).advice.is_empty());
+            assert_eq!(outcome(Some("suspended")).links[0].0, "See billing");
+        }
+
+        #[test]
+        fn an_app_that_is_not_running_says_what_still_costs_money() {
+            let cost = |live: Live| app(&health(live, None), "ama", EVERYTHING, now()).cost;
+            let asleep = cost(Live::Asleep { version: 2 }).unwrap();
+            assert!(asleep.contains("compute is not charged"));
+            assert!(asleep.contains("databases still cost money"));
+            assert!(
+                cost(Live::Paused)
+                    .unwrap()
+                    .contains("databases still cost money")
+            );
+            assert_eq!(cost(running()), None);
+        }
 
         const EVERYTHING: Can = Can {
             deploy: true,

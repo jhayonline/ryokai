@@ -6,11 +6,11 @@ use super::actions::{
     DeployEnvironment, DeploymentListRow, DeploymentView, ReleaseAnyway, Stage, load_deployment,
     load_deployments, watch_build,
 };
-use super::app_state::{Freshness, Outcome, one_outcome};
+use super::app_state::{Freshness, Happened, Outcome, one_outcome};
 use super::art::Art;
 use super::copy_button::CopyButton;
 use super::kit::{EmptyState, LoadProblem, PageHeader, Skeleton};
-use super::shell::{ConsoleSection, ConsoleShell, Status, workspace_slug};
+use super::shell::{ConsoleSection, ConsoleShell, workspace_slug};
 use super::workspace::{FormOutcome, state_of};
 
 #[component]
@@ -29,14 +29,18 @@ pub fn DeploymentsPage() -> impl IntoView {
             <div class="console__body pt-8">
                 <PageHeader
                     title="Deployments"
-                    description="Every build of every project, newest first. Open one to see its stages and its log."
+                    description="Every deployment of every project, newest first. Open one to see its stages and its log."
                     art=Art::Deploy
                 />
                 <Transition fallback=|| view! { <Skeleton class="h-64 w-full rounded-xl"/> }>
                     {move || Suspend::new(async move {
                         let slug = slug.get_untracked();
                         let chosen = project.get_untracked().unwrap_or_default();
-                        let Some(page) = page.await.ok().flatten() else {
+                        let found = match page.await {
+                            Ok(found) => found,
+                            Err(_) => return view! { <LoadProblem retry=move |()| page.refetch()/> }.into_any(),
+                        };
+                        let Some(page) = found else {
                             return view! { <p class="text-ink-soft">"Deployments are not available."</p> }.into_any();
                         };
                         let older = page.next.map(|next| {
@@ -118,23 +122,18 @@ fn DeploymentRow(workspace: String, row: DeploymentListRow) -> impl IntoView {
         id,
         project,
         environment,
-        status,
+        happened,
         source,
         message,
-        trigger,
+        started_by,
         time,
         failure,
         ..
     } = row;
-    let started_by = if trigger == "push" {
-        "Pushed"
-    } else {
-        "Deployed by hand"
-    };
     view! {
         <li>
             <a href=format!("/{workspace}/deployments/{id}") class="deploy-row">
-                <span class="deploy-row__status"><Status status/></span>
+                <span class="deploy-row__status"><Happened happened/></span>
                 <span class="min-w-0 flex-1">
                     <span class="block truncate">
                         <span class="font-semibold text-ink">{project}</span>
@@ -243,7 +242,7 @@ fn DeploymentDetail(
                     }}
                 </p>
             </div>
-            <Status status=deployment.status.clone()/>
+            <Happened happened=deployment.happened.clone()/>
         </header>
 
         {match deployment.outcome.clone() {
@@ -254,7 +253,7 @@ fn DeploymentDetail(
                     outcome=(outcome, deployment.updated.clone())
                 />
             }.into_any(),
-            // A preview's, which has no live version to say anything about.
+            // The project is gone, so there is nothing to say beyond why.
             None => deployment.failure.clone().map(|reason| view! {
                 <p class="alert alert--fail mt-6" role="alert">{reason}</p>
             }).into_any(),
@@ -278,7 +277,7 @@ fn DeploymentDetail(
                 <Fact term="Repository"><code class="font-mono text-[0.9375rem]">{repository}</code></Fact>
             })}
             <Fact term="Branch"><code class="font-mono text-[0.9375rem]">{deployment.branch.clone()}</code></Fact>
-            <Fact term="Started by">{if deployment.trigger == "push" { "A push" } else { "Deploy, by hand" }}</Fact>
+            <Fact term="How it started">{deployment.started_by.clone()}</Fact>
             {(deployment.framework != "unknown").then(|| view! {
                 <Fact term="Detected">{deployment.framework.clone()}</Fact>
             })}
@@ -411,8 +410,8 @@ fn log_context(deployment: &DeploymentView) -> String {
         lines.push(format!("Detected: {}", deployment.framework));
     }
     lines.push(match &deployment.failure {
-        Some(failure) => format!("Status: {} ({failure})", deployment.status),
-        None => format!("Status: {}", deployment.status),
+        Some(failure) => format!("Status: {} ({failure})", deployment.happened.words),
+        None => format!("Status: {}", deployment.happened.words),
     });
     lines.join("\n") + "\n"
 }
@@ -528,7 +527,7 @@ fn BuildLog(
                     {move || {
                         let shown = lines.get();
                         if shown.is_empty() {
-                            view! { <p class="px-4 py-2 text-sm text-ink-faint">"Nothing has been logged yet."</p> }.into_any()
+                            view! { <p class="px-4 py-2 text-sm text-ink-faint">{if follow { "Nothing has been logged yet." } else { "Nothing was logged." }}</p> }.into_any()
                         } else {
                             view! {
                                 <ol class="terminal__lines">
