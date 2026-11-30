@@ -117,6 +117,12 @@ Rules the console keeps:
   brought back, or that it can be changed. How new a version is comes from when its
   code was built, never from its number (`versions.rs`). One stopped for breaking what
   is live has no button, only a link to why.
+- A list says what happened to a deployment in the same words (`Happened`), never
+  `live`, `superseded` or where the environment was set. Only the cause of a failure is
+  shown, and it is made plain in `app_state.rs`, so that older failures read the same.
+- Usage and Billing explain charging with the same sentence (`CHARGED`). What is charged
+  is listed from the meter's rates, so something it does not charge for is not listed. A
+  sleeping or paused app says both that compute is not charged and that databases are.
 - A form that stays open while its page refreshes is made once, so that nothing typed
   in it is lost.
 - A failed payment offers to pay again only if it was not paid. Prices come from the
@@ -132,9 +138,7 @@ Rules the console keeps:
 - Sentence case everywhere. No tracked-out capitals for navigation, buttons or titles.
 - JetBrains Mono only for what the machine knows: commits, branches, addresses,
   variable names. Never for labels.
-- Things the product will have but does not yet (Domains, Databases) appear in the
-  navigation with a quiet *Soon* tag and are not links.
-- No invented numbers, no plan limits, no upgrade banners until billing exists.
+- No invented numbers, no plan limits, no upgrade banners.
 
 ## Runtime mapping
 
