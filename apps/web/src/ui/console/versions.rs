@@ -1,7 +1,7 @@
 //! An app's versions, and changing to one of them after confirming it.
 //!
-//! The confirmation is a `<details>` and an ordinary form, so neither needs the page's
-//! script. Going back to a version that works cannot wait for a slow connection.
+//! The confirmation is a `<details>` and an ordinary form, so neither waits for the app
+//! to download. Going back to a version that works cannot wait for a slow connection.
 
 use leptos::{html, prelude::*};
 use serde::{Deserialize, Serialize};

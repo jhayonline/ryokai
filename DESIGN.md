@@ -100,6 +100,7 @@ value in a component.
 | `fail` | `#f2766f` | Failed |
 | `work` | `#a3b1d1` | In progress |
 | `charge` | `#e5a652` | Charged while asleep |
+| `field` | `#70707c` | The edge of anything to type in or choose; 3:1 on every surface |
 
 Coffee stays the one accent: the primary button (`--rx-coffee` fill), the current
 navigation item's edge and icon and every focus ring (`--rx-coffee-bright`).
@@ -144,6 +145,16 @@ Rules the console keeps:
 - On a touch screen, buttons, fields, tabs and links that stand alone are at least 44px
   tall, and text in fields is at least 16px so that an iPhone does not zoom in.
 - A project's versions come before its recent builds, because rolling back is urgent.
+  "Change version", beside Deploy, leads to them.
+- Every page has its own title, one main heading and a skip link. `PageHeader` makes
+  the first two. A link within a page is `rel="external"`, so that the browser moves the
+  focus as well.
+- What is chosen is coffee, never `cedi`, which means live. Buttons are always `btn`.
+- Removing something always asks first, in the row it is in.
+- A form field never has the name of a function the app calls on its form, such as
+  `remove`: it would hide it and stop the app (`tests/form_fields.rs`).
+- Getting started counts only what everyone needs, and goes once that is done. Anything
+  else in it is marked optional.
 - A page that cannot be loaded says so. It never looks empty, or as if all is well.
 - Sentence case everywhere. No tracked-out capitals for navigation, buttons or titles.
 - JetBrains Mono only for what the machine knows: commits, branches, addresses,
