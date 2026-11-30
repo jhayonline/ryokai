@@ -299,7 +299,7 @@ fn DatabaseRow(
                         <p class="basis-full text-sm text-ink sm:flex-1">
                             {format!("Remove {name}? Everything in it is deleted, and this cannot be undone.")}
                         </p>
-                        <button type="submit" class="border border-fail bg-fail px-4 py-1.5 text-sm text-paper transition-opacity hover:opacity-90" disabled=move || remove.pending().get()>
+                        <button type="submit" class="btn btn--danger btn--wrap" disabled=move || remove.pending().get()>
                             {move || if remove.pending().get() { "Removing…".to_owned() } else { format!("Remove {name}") }}
                         </button>
                         <button type="button" class="text-sm text-ink-soft hover:text-ink" on:click=move |_| confirming.set(false)>

@@ -606,7 +606,7 @@ fn LiveLogs(workspace: String, environment_id: String) -> impl IntoView {
                     type="button"
                     on:click=start
                     disabled=move || matches!(state.get(), Watching::Connecting | Watching::Live)
-                    class="border border-ink px-4 py-2 text-base transition-colors hover:bg-ink hover:text-paper disabled:opacity-50"
+                    class="btn btn--ghost"
                 >
                     {move || match state.get() {
                         Watching::Idle => "Start watching",
@@ -621,7 +621,12 @@ fn LiveLogs(workspace: String, environment_id: String) -> impl IntoView {
                 }}
             </div>
             {move || (!lines.get().is_empty() || state.get() == Watching::Live).then(|| view! {
-                <pre class="mt-4 max-h-96 overflow-auto rounded-lg bg-ink p-4 font-mono text-[0.8125rem] leading-relaxed text-paper" aria-live="polite">
+                <pre
+                    role="log"
+                    aria-label="Runtime logs"
+                    tabindex="0"
+                    class="mt-4 max-h-96 overflow-auto whitespace-pre-wrap rounded-lg border border-rule bg-paper-sunk p-4 font-mono text-[0.8125rem] leading-relaxed text-ink [overflow-wrap:anywhere]"
+                >
                     {move || {
                         let shown = lines.get();
                         if shown.is_empty() { "Waiting for output…".to_owned() } else { shown.join("\n") }

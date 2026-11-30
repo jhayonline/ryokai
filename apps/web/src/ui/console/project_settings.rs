@@ -586,7 +586,7 @@ fn VariableRow(
                         spellcheck="false"
                     ></textarea>
                     <div class="mt-3 flex items-center gap-3">
-                        <button type="submit" class="border border-ink px-4 py-1.5 text-sm transition-colors hover:bg-ink hover:text-paper" disabled=move || set.pending().get()>
+                        <button type="submit" class="btn btn--solid" disabled=move || set.pending().get()>
                             {move || if set.pending().get() { "Saving…" } else { "Save" }}
                         </button>
                         <button type="button" class="text-sm text-ink-soft hover:text-ink" on:click=move |_| panel.set(None)>
@@ -603,7 +603,7 @@ fn VariableRow(
                     <p class="basis-full text-sm text-ink sm:flex-1">
                         {format!("Remove {name}? Your site keeps it until the next deploy.")}
                     </p>
-                    <button type="submit" class="border border-fail bg-fail px-4 py-1.5 text-sm text-paper transition-opacity hover:opacity-90" disabled=move || remove.pending().get()>
+                    <button type="submit" class="btn btn--danger btn--wrap" disabled=move || remove.pending().get()>
                         {move || if remove.pending().get() { "Removing…".to_owned() } else { format!("Remove {name}") }}
                     </button>
                     <button type="button" class="text-sm text-ink-soft hover:text-ink" on:click=move |_| panel.set(None)>

@@ -791,7 +791,7 @@ fn Member(
                         <input type="hidden" name="workspace" value=move || slug.get()/>
                         <input type="hidden" name="member_id" value=remove_id/>
                         <p class="basis-full text-sm text-ink sm:flex-1">{question}</p>
-                        <button type="submit" class="border border-fail bg-fail px-4 py-1.5 text-sm text-paper-sunk transition-opacity hover:opacity-90">
+                        <button type="submit" class="btn btn--danger btn--wrap">
                             {if you { "Leave this workspace" } else { "Remove" }}
                         </button>
                         <button type="button" class="text-sm text-ink-soft hover:text-ink" on:click=move |_| confirming.set(false)>
