@@ -26,11 +26,83 @@ use crate::backend::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wallet {
-    pub balance_pesewas: i64,
-    pub low_balance_threshold_pesewas: i64,
-    pub suspended_at: Option<DateTimeWithTimeZone>,
+    pub balance: Balance,
     pub entries: Vec<Entry>,
     pub top_ups: Vec<TopUp>,
+}
+
+/// What the balance means for the workspace's apps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Nothing to warn about, which includes a new workspace's empty balance.
+    Fine,
+    /// The treasury has warned that it is running out.
+    Low,
+    /// The treasury has stopped the apps: the balance ran out, or a spending limit was
+    /// reached. If the balance is above zero it is either the second, or a top-up that
+    /// the treasury has not acted on yet.
+    Paused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Balance {
+    pub pesewas: i64,
+    pub standing: Standing,
+}
+
+/// Wallet `w`'s balance and standing. The treasury decides both, so that this agrees
+/// with what it told the customer. It does not clear its warning while nothing has been
+/// spent this month, and a workspace that is not spending is not running out.
+const BALANCE: &str = "w.balance_pesewas,
+     (w.suspended_at IS NOT NULL
+      OR EXISTS (SELECT 1 FROM environments e
+                  WHERE e.workspace_id = w.workspace_id AND e.deleted_at IS NULL
+                    AND e.status = 'suspended')) AS paused,
+     (w.low_balance_notified_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM ledger_entries spent
+                   WHERE spent.wallet_id = w.id AND spent.kind = 'usage_debit'
+                     AND spent.created_at >= date_trunc('month', now()))) AS low";
+
+fn read_balance(row: &sea_orm::QueryResult) -> Result<Balance, sea_orm::DbErr> {
+    let pesewas: i64 = row.try_get("", "balance_pesewas")?;
+    let standing = if row.try_get("", "paused")? {
+        Standing::Paused
+    } else if pesewas > 0 && row.try_get("", "low")? {
+        Standing::Low
+    } else {
+        Standing::Fine
+    };
+    Ok(Balance { pesewas, standing })
+}
+
+/// The workspace's balance, without its statement: every page asks for this. None if
+/// there is no wallet, or the actor may not see it.
+///
+/// # Errors
+///
+/// Returns the database error if a query fails.
+pub async fn balance(
+    db: &DatabaseConnection,
+    workspace_id: Uuid,
+    actor: Uuid,
+) -> loco_rs::Result<Option<Balance>> {
+    let tx = scope::begin(db, Scope::workspace(workspace_id, actor)).await?;
+    let Some(role) = role_in(&tx, workspace_id, actor).await? else {
+        return Ok(None);
+    };
+    if rbac::require(role, Capability::BillingView).is_err() {
+        return Ok(None);
+    }
+    let row = tx
+        .conn()
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!("SELECT {BALANCE} FROM wallets w WHERE w.workspace_id = $1"),
+            [workspace_id.into()],
+        ))
+        .await?;
+    tx.commit().await?;
+    Ok(row.as_ref().map(read_balance).transpose()?)
 }
 
 /// One line of the statement.
@@ -77,8 +149,7 @@ pub async fn wallet(
         .conn()
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "SELECT id, balance_pesewas, low_balance_threshold_pesewas, suspended_at
-               FROM wallets WHERE workspace_id = $1",
+            format!("SELECT w.id, {BALANCE} FROM wallets w WHERE w.workspace_id = $1"),
             [workspace_id.into()],
         ))
         .await?
@@ -137,9 +208,7 @@ pub async fn wallet(
         .collect::<loco_rs::Result<Vec<_>>>()?;
     tx.commit().await?;
     Ok(Ok(Some(Wallet {
-        balance_pesewas: wallet.try_get("", "balance_pesewas")?,
-        low_balance_threshold_pesewas: wallet.try_get("", "low_balance_threshold_pesewas")?,
-        suspended_at: wallet.try_get("", "suspended_at")?,
+        balance: read_balance(&wallet)?,
         entries,
         top_ups,
     })))

@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 
 use super::actions::CreateWorkspace;
+use super::balance::BalanceBanner;
 use crate::ui::auth::actions::{SignOut, Viewer, WorkspaceLink, current_viewer};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,6 +132,21 @@ pub fn ConsoleShell(active: ConsoleSection, children: Children) -> impl IntoView
                                 })
                         })}
                     </Suspense>
+                    // Billing has its own, which changes as payments arrive.
+                    {(active != ConsoleSection::Billing).then(|| view! {
+                        <Suspense>
+                            {move || Suspend::new(async move {
+                                viewer
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|viewer| viewer.workspace)
+                                    .map(|workspace| view! {
+                                        <BalanceBanner workspace=workspace.slug initial=workspace.balance/>
+                                    })
+                            })}
+                        </Suspense>
+                    })}
                     {children()}
                 </main>
             </div>

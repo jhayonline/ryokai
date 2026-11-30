@@ -94,7 +94,7 @@ pub(super) struct Refreshed<T: Clone + Send + Sync + 'static> {
     /// The last attempt failed, so `value` is from before it.
     pub out_of_date: RwSignal<bool>,
     pub loading: RwSignal<bool>,
-    again: Callback<()>,
+    pub again: Callback<()>,
 }
 
 // By hand, because deriving them would need `T` to be `Copy`. Its signals all are.

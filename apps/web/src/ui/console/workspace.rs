@@ -2,12 +2,14 @@ use leptos::prelude::*;
 
 use super::actions::{
     BillingView, ChangeRole, InviteMember, RemoveMember, RenameWorkspace, SettleSandboxTopUp,
-    SignOutEverywhere, StartTopUp, TeamMember, TopUpLine, UsageView, load_billing, load_settings,
-    load_team, load_usage,
+    SignOutEverywhere, StartTopUp, TeamMember, UsageView, load_billing, load_settings, load_team,
+    load_usage,
 };
+use super::app_state::Refreshed;
 use super::art::Art;
+use super::balance::{BalanceWarning, FailedTopUp};
 use super::copy_button::CopyButton;
-use super::kit::{EmptyState, PageHeader, Skeleton, StatTile};
+use super::kit::{EmptyState, LoadProblem, PageHeader, Skeleton, StatTile};
 use super::shell::{ConsoleSection, ConsoleShell, workspace_slug};
 use crate::ui::auth::actions::FormState;
 
@@ -143,38 +145,7 @@ pub fn BillingPage() -> impl IntoView {
     let sandbox_reference = Signal::derive(move || query.read().get("sandbox_reference"));
     let start = ServerAction::<StartTopUp>::new();
     let settle = ServerAction::<SettleSandboxTopUp>::new();
-    let tick = RwSignal::new(0_u32);
-    let billing = Resource::new(
-        move || {
-            (
-                slug.get(),
-                settle.version().get(),
-                start.version().get(),
-                tick.get(),
-            )
-        },
-        |(slug, ..)| load_billing(slug),
-    );
-    // A payment is confirmed by the provider's delivery, not by the browser coming
-    // back, so the page keeps asking while one is still waiting.
-    let waiting = Signal::derive(move || {
-        billing
-            .get()
-            .and_then(Result::ok)
-            .flatten()
-            .is_some_and(|view| view.top_ups.iter().any(|top_up| top_up.pending))
-    });
-    #[cfg(feature = "hydrate")]
-    Effect::new(move |_| {
-        if waiting.get() {
-            set_timeout(
-                move || tick.update(|n| *n += 1),
-                std::time::Duration::from_secs(3),
-            );
-        }
-    });
-    #[cfg(not(feature = "hydrate"))]
-    let _ = waiting;
+    let billing = Resource::new(move || slug.get(), load_billing);
     // Off to the provider's checkout once the top-up is recorded.
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
@@ -197,9 +168,10 @@ pub fn BillingPage() -> impl IntoView {
                 <Transition fallback=|| view! { <Skeleton class="h-72 w-full rounded-2xl"/> }>
                     {move || Suspend::new(async move {
                         let workspace = slug.get_untracked();
-                        match billing.await.ok().flatten() {
-                            None => view! { <p class="text-ink-soft">"Billing is not available."</p> }.into_any(),
-                            Some(view) => view! {
+                        match billing.await {
+                            Err(_) => view! { <LoadProblem retry=move |()| billing.refetch()/> }.into_any(),
+                            Ok(None) => view! { <p class="text-ink-soft">"Billing is not available."</p> }.into_any(),
+                            Ok(Some(view)) => view! {
                                 <BillingBody workspace view start settle sandbox_reference/>
                             }.into_any(),
                         }
@@ -226,34 +198,53 @@ fn BillingBody(
         None => FormState::default(),
     });
     let settle_state = Signal::derive(move || state_of(settle.value().get()));
-    let BillingView {
-        balance,
-        low_balance,
-        suspended,
-        can_top_up,
-        payments_off,
-        sandbox,
-        channels,
-        statement,
-        top_ups,
-    } = view;
-    let waiting_sandbox: Option<TopUpLine> = top_ups.iter().find(|top_up| top_up.pending).cloned();
+    // These do not change while the page is open. Everything else is kept up to date
+    // around the form, which is made once, so that nothing typed in it is lost.
+    let (can_top_up, payments_off, sandbox) = (view.can_top_up, view.payments_off, view.sandbox);
+    let channels = view.channels.clone();
+    let shown = {
+        let workspace = workspace.clone();
+        Refreshed::new(view, move || load_billing(workspace.clone()))
+    };
+    keep_up_to_date(shown, start, settle);
+    let pending = Memo::new(move |_| {
+        shown
+            .value
+            .with(|view| view.top_ups.iter().find(|top_up| top_up.pending).cloned())
+    });
+    let failed = Memo::new(move |_| shown.value.with(|view| view.failed.clone()));
+    let warning = Signal::derive(move || shown.value.with(|view| view.warning.clone()));
+    let retry_workspace = workspace.clone();
 
     view! {
+        <BalanceWarning state=warning linked=false/>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <StatTile
-                label="Balance"
-                value=balance
-                tone=if suspended { "fail" } else if low_balance { "work" } else { "cedi" }
-                note=if suspended {
-                    "Your sites are paused until the balance is topped up. Nothing has been deleted."
-                } else if low_balance {
-                    "Running low. Top up to keep your sites running."
-                } else {
-                    "Usage is taken from this as it happens."
+            {move || shown.value.with(|view| {
+                let notice = view.warning.notice.as_ref();
+                view! {
+                    <StatTile
+                        label="Balance"
+                        value=view.balance.clone()
+                        tone=match notice {
+                            Some(notice) if notice.paused => "fail",
+                            Some(_) => "charge",
+                            None if view.empty => "",
+                            None => "cedi",
+                        }
+                        note=if view.empty {
+                            "Apps can't run on an empty balance."
+                        } else {
+                            "Usage is taken from this as it happens."
+                        }
+                    />
                 }
-            />
+            })}
         </div>
+        {move || shown.out_of_date.get().then(|| view! {
+            <p class="mt-4 text-sm text-charge" role="status">
+                "Could not refresh, so this may be out of date."
+            </p>
+        })}
         {sandbox.then(|| view! {
             <p class="mt-4 rounded-md border border-work/30 bg-work/5 px-4 py-3 text-sm text-ink">
                 "Sandbox: no money moves. Approving a payment below stands in for the prompt on a phone, and sends the same signed confirmation a provider would."
@@ -266,11 +257,10 @@ fn BillingBody(
         {let sandbox_workspace = workspace.clone();
         move || {
             let workspace = sandbox_workspace.clone();
-            let pending = waiting_sandbox.clone();
             sandbox
                 .then_some(())
                 .and(sandbox_reference.get())
-                .and(pending)
+                .and(pending.get())
                 .map(|top_up| {
                     let (approve_workspace, decline_workspace) = (workspace.clone(), workspace.clone());
                     let (approve_reference, decline_reference) = (top_up.reference.clone(), top_up.reference.clone());
@@ -301,6 +291,15 @@ fn BillingBody(
         }}
 
         {(can_top_up && !payments_off).then(|| view! {
+            {move || failed.get().map(|failed| view! {
+                <FailedPayment workspace=retry_workspace.clone() failed start/>
+            })}
+            {move || pending.get().map(|top_up| view! {
+                <p class="mt-6 max-w-prose text-ink-soft" role="status">
+                    {format!("Your {} top-up by {} is waiting for payment. ", top_up.amount, top_up.channel)}
+                    "If you may have paid, wait for it to show here. Paying again could charge you twice."
+                </p>
+            })}
             <ActionForm action=start attr:novalidate=true attr:class="setting mt-6">
                 <input type="hidden" name="workspace" value=workspace.clone()/>
                 <div class="setting__body">
@@ -342,7 +341,7 @@ fn BillingBody(
         <div class="mt-8 grid gap-8 xl:grid-cols-2">
             <section class="min-w-0">
                 <div class="section-head"><h3>"Top-ups"</h3></div>
-                {if top_ups.is_empty() {
+                {move || { let top_ups = shown.value.with(|view| view.top_ups.clone()); if top_ups.is_empty() {
                     view! { <p class="text-sm text-ink-faint">"None yet."</p> }.into_any()
                 } else {
                     view! {
@@ -350,7 +349,7 @@ fn BillingBody(
                             {top_ups.into_iter().map(|top_up| {
                                 let tone = if top_up.pending {
                                     "text-sm text-work"
-                                } else if top_up.status.starts_with("failed") {
+                                } else if top_up.failed {
                                     "text-sm text-fail"
                                 } else {
                                     "text-sm text-cedi"
@@ -366,11 +365,11 @@ fn BillingBody(
                             }).collect_view()}
                         </ul>
                     }.into_any()
-                }}
+                }}}
             </section>
             <section class="min-w-0">
                 <div class="section-head"><h3>"Statement"</h3></div>
-                {if statement.is_empty() {
+                {move || { let statement = shown.value.with(|view| view.statement.clone()); if statement.is_empty() {
                     view! { <p class="text-sm text-ink-faint">"Top-ups and usage appear here as they happen."</p> }.into_any()
                 } else {
                     view! {
@@ -385,8 +384,76 @@ fn BillingBody(
                             }).collect_view()}
                         </ul>
                     }.into_any()
-                }}
+                }}}
             </section>
+        </div>
+    }
+}
+
+/// Asks again after a form is sent, and every few seconds while a payment is waiting. A
+/// payment is confirmed by the provider's delivery, not by the browser coming back.
+fn keep_up_to_date(
+    shown: Refreshed<BillingView>,
+    start: ServerAction<StartTopUp>,
+    settle: ServerAction<SettleSandboxTopUp>,
+) {
+    Effect::new(move |before: Option<usize>| {
+        let sent = start.version().get() + settle.version().get();
+        if before.is_some_and(|before| before != sent) {
+            shown.again.run(());
+        }
+        sent
+    });
+    // One wait at a time. Coming back to the tab asks at once, so nothing is asked
+    // while it is hidden.
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        let waiting = shown
+            .value
+            .with(|view| view.top_ups.iter().any(|top_up| top_up.pending));
+        if !waiting || shown.loading.get() {
+            return;
+        }
+        let timer = set_interval_with_handle(
+            move || {
+                if !document().hidden() {
+                    shown.again.run(());
+                }
+            },
+            std::time::Duration::from_secs(3),
+        );
+        on_cleanup(move || {
+            if let Ok(timer) = timer {
+                timer.clear();
+            }
+        });
+    });
+}
+
+/// The newest top-up, if it failed, and a way to pay again when that is safe.
+#[component]
+fn FailedPayment(
+    workspace: String,
+    failed: FailedTopUp,
+    start: ServerAction<StartTopUp>,
+) -> impl IntoView {
+    view! {
+        <div class="alert alert--fail mt-6" role="alert">
+            <p class="font-semibold">{failed.title}</p>
+            <p class="mt-1 max-w-prose text-ink">{failed.text}</p>
+            {failed.again.map(|(amount, channel)| {
+                let label = format!("Try ₵{amount} again");
+                view! {
+                    <ActionForm action=start attr:class="mt-4">
+                        <input type="hidden" name="workspace" value=workspace/>
+                        <input type="hidden" name="amount" value=amount/>
+                        <input type="hidden" name="channel" value=channel/>
+                        <button type="submit" class="btn btn--ghost h-11 px-4" disabled=move || start.pending().get()>
+                            {move || if start.pending().get() { "Starting…".to_owned() } else { label.clone() }}
+                        </button>
+                    </ActionForm>
+                }
+            })}
         </div>
     }
 }

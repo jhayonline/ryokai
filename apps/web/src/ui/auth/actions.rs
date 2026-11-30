@@ -184,6 +184,8 @@ pub struct ViewedWorkspace {
     /// Dotted capability names (`audit.read`), so the console can hide what this
     /// role cannot do. The server checks again on every request regardless.
     pub capabilities: Vec<String>,
+    /// With the viewer, so that the warning costs no request of its own.
+    pub balance: crate::ui::console::balance::BalanceState,
 }
 
 impl ViewedWorkspace {
@@ -213,9 +215,9 @@ pub async fn current_viewer(workspace: Option<String>) -> Result<Option<Viewer>,
         return Ok(None);
     };
     let workspace = match workspace {
-        Some(slug) => workspaces::access(&ctx.db, user.user_id, &slug)
-            .await?
-            .map(|access| ViewedWorkspace {
+        Some(slug) => match workspaces::access(&ctx.db, user.user_id, &slug).await? {
+            Some(access) => Some(ViewedWorkspace {
+                balance: crate::ui::console::actions::server::balance(&ctx, &user, &access).await?,
                 capabilities: access
                     .capabilities
                     .iter()
@@ -225,6 +227,8 @@ pub async fn current_viewer(workspace: Option<String>) -> Result<Option<Viewer>,
                 slug: access.workspace.slug,
                 name: access.workspace.name,
             }),
+            None => None,
+        },
         None => None,
     };
     let workspaces = workspaces::list_for(&ctx.db, user.user_id)

@@ -2166,6 +2166,50 @@ html:has(.console) {
     margin-top: 0.75rem;
   }
 
+  /* The balance is low, or it has stopped the apps. At the top of every page. */
+  .balance {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1.5rem;
+    margin: 1.25rem 2rem 0;
+    padding: 0.85rem 1rem;
+    border: 1px solid color-mix(in oklab, var(--color-charge) 45%, transparent);
+    border-radius: 0.65rem;
+    background: var(--color-charge-wash);
+    font-size: 0.9375rem;
+    color: var(--color-ink);
+  }
+
+  .balance--paused {
+    border-color: color-mix(in oklab, var(--color-fail) 45%, transparent);
+    background: var(--color-fail-wash);
+  }
+
+  .console__body .balance {
+    margin: 0 0 1.5rem;
+  }
+
+  .balance__words {
+    flex: 1 1 18rem;
+    max-width: 70ch;
+  }
+
+  .balance__title {
+    font-weight: 600;
+    color: var(--color-charge);
+  }
+
+  .balance--paused .balance__title {
+    color: var(--color-fail);
+  }
+
+  .balance__action {
+    flex: none;
+    min-height: 2.75rem;
+  }
+
   /* An app's versions. Each opens its confirmation below itself. */
   .versions {
     margin-top: 1rem;

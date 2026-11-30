@@ -1452,14 +1452,26 @@ pub async fn reveal_variable(
     .ok())
 }
 
+/// What to warn about the balance, again. The first time, it comes with the viewer.
+#[server(prefix = "/_fn", endpoint = "load-balance")]
+pub async fn load_balance(
+    workspace: String,
+) -> Result<Option<super::balance::BalanceState>, ServerFnError> {
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(None);
+    };
+    Ok(Some(server::balance(&ctx, &user, &access).await?))
+}
+
 /// The Billing page.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BillingView {
     /// "₵12.40".
     pub balance: String,
-    pub low_balance: bool,
-    /// Compute was stopped for a zero balance.
-    pub suspended: bool,
+    pub warning: super::balance::BalanceState,
+    /// Nothing to spend, so nothing can run.
+    pub empty: bool,
     /// Only owners top up.
     pub can_top_up: bool,
     /// No provider is configured at all.
@@ -1471,6 +1483,8 @@ pub struct BillingView {
     /// `(when, what, amount with its sign, balance after)`.
     pub statement: Vec<(String, String, String, String)>,
     pub top_ups: Vec<TopUpLine>,
+    /// The newest top-up, if it failed.
+    pub failed: Option<super::balance::FailedTopUp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1479,13 +1493,15 @@ pub struct TopUpLine {
     pub when: String,
     pub amount: String,
     pub channel: String,
-    /// "waiting for payment", "added", "failed: …".
+    /// "waiting for payment", "added", "failed".
     pub status: String,
     pub pending: bool,
+    pub failed: bool,
 }
 
 #[server(prefix = "/_fn", endpoint = "load-billing")]
 pub async fn load_billing(workspace: String) -> Result<Option<BillingView>, ServerFnError> {
+    use super::balance::words;
     use crate::backend::{
         auth::rbac::Capability,
         integrations::payments::{CHANNELS, Provider},
@@ -1517,9 +1533,13 @@ pub async fn load_billing(workspace: String) -> Result<Option<BillingView>, Serv
         }
     };
     Ok(Some(BillingView {
-        balance: server::cedis(wallet.balance_pesewas * 1_000_000),
-        low_balance: wallet.balance_pesewas <= wallet.low_balance_threshold_pesewas,
-        suspended: wallet.suspended_at.is_some(),
+        balance: words::pesewas(wallet.balance.pesewas),
+        warning: words::state(
+            wallet.balance,
+            &access.workspace.slug,
+            access.can(Capability::BillingManage) && provider.is_some(),
+        ),
+        empty: wallet.balance.pesewas <= 0,
         can_top_up: access.can(Capability::BillingManage),
         payments_off: provider.is_none(),
         sandbox: provider.as_ref().is_some_and(Provider::is_sandbox),
@@ -1567,19 +1587,24 @@ pub async fn load_billing(workspace: String) -> Result<Option<BillingView>, Serv
                 status: match top_up.status.as_str() {
                     "pending" => "waiting for payment".to_owned(),
                     "succeeded" => "added".to_owned(),
-                    "failed" => format!(
-                        "failed{}",
-                        top_up
-                            .failure_reason
-                            .as_deref()
-                            .map(|reason| format!(": {reason}"))
-                            .unwrap_or_default()
-                    ),
+                    "failed" => words::failed_status(top_up.failure_reason.as_deref()).to_owned(),
                     other => other.to_owned(),
                 },
                 pending: top_up.status == "pending",
+                failed: top_up.status == "failed",
             })
             .collect(),
+        failed: wallet
+            .top_ups
+            .first()
+            .filter(|newest| newest.status == "failed")
+            .map(|newest| {
+                words::failed(
+                    newest.amount_pesewas,
+                    (&channel_label(&newest.channel), &newest.channel),
+                    newest.failure_reason.as_deref(),
+                )
+            }),
     }))
 }
 
@@ -2052,10 +2077,10 @@ pub struct DatabasesView {
     pub databases: Vec<DatabaseLine>,
     pub can_add: bool,
     pub can_remove: bool,
-}
     /// What a new one of each costs: "₵1.00 a day, about ₵30.00 for 30 days".
     pub postgres_price: String,
     pub valkey_price: String,
+}
 
 #[server(prefix = "/_fn", endpoint = "load-databases")]
 pub async fn load_databases(
@@ -2089,6 +2114,7 @@ pub async fn load_databases(
         can_remove: access.can(Capability::EnvironmentDelete),
         postgres_price: server::datastore_price("postgres"),
         valkey_price: server::datastore_price("valkey"),
+    }))
 }
 
 #[server(prefix = "/_fn", endpoint = "load-workspace-databases")]
@@ -2127,9 +2153,9 @@ pub struct RecoveryView {
     pub backups: Vec<(String, String)>,
     /// `(restored into, to the moment, status)`.
     pub restores: Vec<(String, String, String)>,
-}
     /// What the new database a restore adds would cost.
     pub price: String,
+}
 
 #[server(prefix = "/_fn", endpoint = "load-recovery")]
 pub async fn load_recovery(
@@ -2186,8 +2212,8 @@ pub async fn load_recovery(
                 )
             })
             .collect(),
-    }))
         price: server::datastore_price("postgres"),
+    }))
 }
 
 #[server(prefix = "/_fn", endpoint = "restore-database")]
@@ -2463,7 +2489,7 @@ pub async fn load_outcome(
 }
 
 #[cfg(feature = "ssr")]
-pub(super) mod server {
+pub(crate) mod server {
     use leptos::prelude::*;
     use sea_orm::prelude::Uuid;
 
@@ -2526,7 +2552,6 @@ pub(super) mod server {
         format!("₵{grouped}.{part:02}")
     }
 
-    /// "4.2 MB".
     /// What a new database or cache costs, from the price list the meter charges by.
     pub(super) fn datastore_price(engine: &str) -> String {
         crate::backend::services::prices::datastore_minute(engine).map_or_else(
@@ -2542,6 +2567,7 @@ pub(super) mod server {
         )
     }
 
+    /// "4.2 MB".
     pub(super) fn bytes(count: i64) -> String {
         let count = count.max(0) as f64;
         match count {
@@ -2863,6 +2889,27 @@ pub(super) mod server {
         )
     }
 
+    /// What to warn the viewer about their balance.
+    pub(crate) async fn balance(
+        ctx: &loco_rs::app::AppContext,
+        user: &CurrentUser,
+        access: &WorkspaceAccess,
+    ) -> Result<crate::ui::console::balance::BalanceState, ServerFnError> {
+        use crate::{
+            backend::{
+                auth::rbac::Capability, integrations::payments::Provider, services::billing,
+            },
+            ui::console::balance::words,
+        };
+
+        let workspace = &access.workspace;
+        let can_top_up = access.can(Capability::BillingManage) && Provider::from_env().is_some();
+        Ok(billing::balance(&ctx.db, workspace.id, user.user_id)
+            .await?
+            .map(|balance| words::state(balance, &workspace.slug, can_top_up))
+            .unwrap_or_default())
+    }
+
     pub(super) async fn app_states(
         workspace: &str,
     ) -> Result<Option<crate::ui::console::app_state::AppStates>, ServerFnError> {
@@ -3065,6 +3112,9 @@ pub(super) mod server {
             Refused::OutOfDate => FormState::form_problem(
                 "Something has changed since this was stopped, so it can no longer be released. Deploy again instead.",
             ),
+            Refused::MovedOn => FormState::form_problem(
+                "Nothing was changed. Your app's current version has changed since you opened this page. Check the versions below, then choose again.",
+            ),
             Refused::Github(problem) => FormState::form_problem(github_message(problem)),
         }
     }
@@ -3093,6 +3143,8 @@ mod money_words {
         // A nano process for a 30-day month.
         assert_eq!(cedis(69_444 * 43_200), "₵30.00");
         assert_eq!(cedis(123_456_700_000_000), "₵1,234,567.00");
+        // Below zero, as a balance can be.
+        assert_eq!(cedis(-1_050_000_000), "−₵10.50");
     }
 
     #[test]
@@ -3103,5 +3155,3 @@ mod money_words {
         assert_eq!(quantity(43_200, "minute"), "30 days");
     }
 }
-        // Below zero, as a balance can be.
-        assert_eq!(cedis(-1_050_000_000), "−₵10.50");

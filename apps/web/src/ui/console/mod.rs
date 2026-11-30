@@ -2,6 +2,7 @@ pub mod actions;
 mod app_state;
 mod art;
 mod audit;
+pub(crate) mod balance;
 mod copy_button;
 mod databases;
 mod deployments;
@@ -15,8 +16,8 @@ mod project;
 mod project_settings;
 mod projects;
 mod shell;
-mod workspace;
 mod versions;
+mod workspace;
 
 pub use audit::AuditPage;
 pub use databases::DatabasesPage;
