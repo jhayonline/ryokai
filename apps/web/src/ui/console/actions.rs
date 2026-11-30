@@ -1394,14 +1394,14 @@ pub async fn remove_variable(
     )
 }
 
-/// Sets a value that only release checks use, or with `remove`, removes it.
+/// Sets a value that only release checks use, or with `removing`, removes it.
 #[server(prefix = "/_fn", endpoint = "change-check-value")]
 pub async fn change_check_value(
     workspace: String,
     environment_id: String,
     name: String,
     value: String,
-    remove: bool,
+    removing: bool,
 ) -> Result<FormState, ServerFnError> {
     use crate::backend::flows;
 
@@ -1413,7 +1413,7 @@ pub async fn change_check_value(
         return Ok(server::gone());
     };
     let name = name.trim();
-    let value = (!remove).then_some(value.as_str());
+    let value = (!removing).then_some(value.as_str());
     Ok(
         match flows::change_check_value(
             &ctx,
@@ -1426,7 +1426,7 @@ pub async fn change_check_value(
         )
         .await?
         {
-            Ok(()) if remove => FormState::notice(format!(
+            Ok(()) if removing => FormState::notice(format!(
                 "Removed. Release checks use the normal value of {name}, if it has one."
             )),
             Ok(()) => FormState::notice(format!("Saved. Release checks use this value of {name}.")),

@@ -2487,6 +2487,15 @@ html:has(.console) {
     font-size: 1.125rem;
     font-weight: 600;
     color: var(--color-ink);
+  /* A button that says what it acts on, whose name can be long. */
+  .console .btn--wrap {
+    height: auto;
+    min-height: 2.5rem;
+    max-width: 100%;
+    padding-block: 0.5rem;
+    white-space: normal;
+  }
+
   }
 
   .overview-hero__summary {

@@ -372,32 +372,14 @@ fn CheckValuesSection(
     let rows = names
         .into_iter()
         .map(|name| {
-            let (workspace, environment_id) = (workspace.clone(), environment_id.clone());
-            let field = name.clone();
-            let remove = can_write.then(move || {
-                view! {
-                    <ActionForm action=change>
-                        <input type="hidden" name="workspace" value=workspace/>
-                        <input type="hidden" name="environment_id" value=environment_id/>
-                        <input type="hidden" name="name" value=field.clone()/>
-                        <input type="hidden" name="value" value=""/>
-                        <input type="hidden" name="remove" value="true"/>
-                        <button
-                            type="submit"
-                            class="text-sm text-fail underline decoration-rule hover:decoration-fail"
-                            aria-label=format!("Remove the check value of {field}")
-                            disabled=move || change.pending().get()
-                        >
-                            "Remove"
-                        </button>
-                    </ActionForm>
-                }
-            });
             view! {
-                <li class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-paper px-4 py-3">
-                    <code class="clip font-mono text-[0.9375rem] font-semibold">{name.clone()}</code>
-                    {remove}
-                </li>
+                <CheckValueRow
+                    workspace=workspace.clone()
+                    environment_id=environment_id.clone()
+                    name
+                    can_write
+                    change
+                />
             }
         })
         .collect_view();
@@ -419,7 +401,7 @@ fn CheckValuesSection(
                     <ActionForm action=change attr:novalidate=true attr:class="mt-5">
                         <input type="hidden" name="workspace" value=workspace.clone()/>
                         <input type="hidden" name="environment_id" value=environment_id.clone()/>
-                        <input type="hidden" name="remove" value="false"/>
+                        <input type="hidden" name="removing" value="false"/>
                         <div class="grid gap-5 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
                             <label class="block">
                                 <span class="field-label">"Name"</span>
@@ -447,6 +429,62 @@ fn CheckValuesSection(
                 }}
             </div>
         </section>
+    }
+}
+
+/// One check value. Its value cannot be shown again, so removing it asks first.
+#[component]
+fn CheckValueRow(
+    workspace: String,
+    environment_id: String,
+    name: String,
+    can_write: bool,
+    change: ServerAction<ChangeCheckValue>,
+) -> impl IntoView {
+    let confirming = RwSignal::new(false);
+    let label = name.clone();
+    let remove_label = format!("Remove the check value of {name}");
+
+    view! {
+        <li class="bg-paper px-4 py-3">
+            <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                <code class="clip font-mono text-[0.9375rem] font-semibold">{label}</code>
+                {can_write.then(|| view! {
+                    <button
+                        type="button"
+                        class="text-sm text-fail underline decoration-rule hover:decoration-fail"
+                        aria-label=remove_label
+                        aria-expanded=move || confirming.get().to_string()
+                        on:click=move |_| confirming.update(|open| *open = !*open)
+                    >
+                        "Remove"
+                    </button>
+                })}
+            </div>
+            {move || confirming.get().then(|| {
+                let (workspace, environment_id, name) =
+                    (workspace.clone(), environment_id.clone(), name.clone());
+                let question = format!(
+                    "Remove the check value of {name}? Checks will use the real value, if there is one. This value cannot be shown again."
+                );
+                view! {
+                    <ActionForm action=change attr:class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-fail/30 bg-fail/5 px-4 py-3 [overflow-wrap:anywhere]">
+                        <input type="hidden" name="workspace" value=workspace/>
+                        <input type="hidden" name="environment_id" value=environment_id/>
+                        <input type="hidden" name="name" value=name.clone()/>
+                        <input type="hidden" name="value" value=""/>
+                        <input type="hidden" name="removing" value="true"/>
+                        <p class="basis-full text-sm text-ink sm:flex-1">{question}</p>
+                        <button type="submit" class="btn btn--danger btn--wrap" disabled=move || change.pending().get()>
+                            {move || if change.pending().get() { "Removing…".to_owned() } else { format!("Remove {name}") }}
+                        </button>
+                        <button type="button" class="text-sm text-ink-soft hover:text-ink" on:click=move |_| confirming.set(false)>
+                            "Cancel"
+                        </button>
+                    </ActionForm>
+                }
+            })}
+        </li>
     }
 }
 
