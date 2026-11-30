@@ -112,8 +112,8 @@ Rules the console keeps:
 - A low or paused balance is said at the top of every page. It says to top up only to
   someone who can, and only when that would help. The words are made in `balance.rs`,
   and whether to warn is the treasury's decision.
-- Changing which version is live is always confirmed, in a `<details>` that works
-  without the page's script. It shows both versions and says first that data is not
+- Changing which version is live is always confirmed, in a `<details>`, which opens
+  while the app is still downloading. It shows both versions and says first that data is not
   brought back, or that it can be changed. How new a version is comes from when its
   code was built, never from its number (`versions.rs`). One stopped for breaking what
   is live has no button, only a link to why.
@@ -134,6 +134,16 @@ Rules the console keeps:
 - A failed deployment says what it means for the app, then what went wrong, then what to
   do. It offers only what can help, and never a rollback when what is live was not
   affected.
+- Below 64rem the sidebar becomes a menu in the top bar. The bar's menus are `<details>`
+  that share a name, so they open while the app is still downloading and only one stays
+  open. A menu always fits the screen, and scrolls inside itself if it is long.
+- No page scrolls sideways, down to 320px. Only output that cannot wrap may scroll
+  inside its own box. Below 40rem rows stack, deploy steps run down the page, and tabs
+  sit three to a row. Nothing needed for a fix is hidden: a name wraps (`clip`), and a
+  commit message in a list shows two lines (`clip--two`).
+- On a touch screen, buttons, fields, tabs and links that stand alone are at least 44px
+  tall, and text in fields is at least 16px so that an iPhone does not zoom in.
+- A project's versions come before its recent builds, because rolling back is urgent.
 - A page that cannot be loaded says so. It never looks empty, or as if all is well.
 - Sentence case everywhere. No tracked-out capitals for navigation, buttons or titles.
 - JetBrains Mono only for what the machine knows: commits, branches, addresses,
