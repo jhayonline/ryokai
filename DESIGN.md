@@ -106,8 +106,9 @@ navigation item's edge and icon and every focus ring (`--rx-coffee-bright`).
 
 Rules the console keeps:
 
-- The overview opens with whether the apps are working, then what needs attention, then
-  one row per app. The greeting and the globe come last.
+- The overview opens with the greeting and the small globe, in one short box. Whether
+  the apps are working comes straight after it, then what needs attention, then one row
+  per app. Nothing else goes above the status.
 - What is live and what happened to the latest deploy are always shown apart, so a
   failed deploy never makes a working app look broken. The words are made in one place,
   `app_state.rs`. Colour only ever repeats them: `cedi` running, `fail` not running or
