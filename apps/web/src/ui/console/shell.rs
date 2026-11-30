@@ -122,7 +122,7 @@ pub fn ConsoleShell(active: ConsoleSection, children: Children) -> impl IntoView
                                 .filter(|viewer| !viewer.email_verified)
                                 .map(|viewer| view! {
                                     <p
-                                        class="rounded-t-2xl border-b border-rule bg-charge-wash px-8 py-2.5 text-[0.875rem] text-charge"
+                                        class="break-words border-b border-rule bg-charge-wash px-4 py-2.5 text-[0.875rem] text-charge sm:px-8 lg:rounded-t-2xl"
                                         role="status"
                                     >
                                         "Confirm your email address: we sent a link to "
@@ -156,10 +156,7 @@ pub fn ConsoleShell(active: ConsoleSection, children: Children) -> impl IntoView
 
 #[component]
 fn ConsoleSide(active: ConsoleSection, viewer: Option<Viewer>) -> impl IntoView {
-    let show_audit = viewer
-        .as_ref()
-        .and_then(|viewer| viewer.workspace.as_ref())
-        .is_some_and(|workspace| workspace.can("audit.read"));
+    let show_audit = can_read_audit(viewer.as_ref());
 
     view! {
         <aside class="console__side">
@@ -169,6 +166,93 @@ fn ConsoleSide(active: ConsoleSection, viewer: Option<Viewer>) -> impl IntoView 
             <WorkspaceNav active=active show_audit=show_audit/>
         </aside>
     }
+}
+
+fn can_read_audit(viewer: Option<&Viewer>) -> bool {
+    viewer
+        .and_then(|viewer| viewer.workspace.as_ref())
+        .is_some_and(|workspace| workspace.can("audit.read"))
+}
+
+/// The top bar's menus share this name, so the browser keeps only one open.
+const TOP_MENU: &str = "top-menu";
+
+/// The sidebar's links, on a screen too narrow for the sidebar.
+///
+/// A `<details>` element, like the bar's other menus, so it opens while the app is
+/// still downloading, which takes a while on slow data.
+#[component]
+fn PagesMenu(active: ConsoleSection, show_audit: bool) -> impl IntoView {
+    view! {
+        <details class="top-menu pages-menu" name=TOP_MENU>
+            <summary class="pages-menu__button">
+                <svg viewBox="0 0 16 16" aria-hidden="true" class="size-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                    <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>
+                </svg>
+                <span class="sr-only">"Menu"</span>
+            </summary>
+            <div class="top-menu__panel pages-menu__panel">
+                <WorkspaceNav active show_audit/>
+                <a href="/" class="rail-brand" aria-label="Ryokai home">
+                    "Ryo"<b>"kai"</b>
+                </a>
+            </div>
+        </details>
+    }
+}
+
+/// Closes the bar's open menu on Escape, and on a press outside it or on one of its
+/// links. Until the app has loaded, a menu still closes from its own button.
+fn close_top_menus() {
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        use leptos::leptos_dom::helpers::window_event_listener;
+        use wasm_bindgen::JsCast as _;
+
+        fn open_menu() -> Option<web_sys::Element> {
+            document()
+                .query_selector("details.top-menu[open]")
+                .ok()
+                .flatten()
+        }
+
+        let pressed = window_event_listener(leptos::ev::click, |event| {
+            let (Some(menu), Some(target)) = (
+                open_menu(),
+                event
+                    .target()
+                    .and_then(|target| target.dyn_into::<web_sys::Element>().ok()),
+            ) else {
+                return;
+            };
+            let inside = target.closest("details.top-menu").ok().flatten();
+            let on_link = target.closest("a").ok().flatten().is_some();
+            if inside.as_ref() != Some(&menu) || on_link {
+                let _ = menu.remove_attribute("open");
+            }
+        });
+        let escaped = window_event_listener(leptos::ev::keydown, |event| {
+            if event.key() != "Escape" {
+                return;
+            }
+            let Some(menu) = open_menu() else {
+                return;
+            };
+            let button = menu
+                .query_selector("summary")
+                .ok()
+                .flatten()
+                .and_then(|button| button.dyn_into::<web_sys::HtmlElement>().ok());
+            let _ = menu.remove_attribute("open");
+            if let Some(button) = button {
+                let _ = button.focus();
+            }
+        });
+        on_cleanup(move || {
+            pressed.remove();
+            escaped.remove();
+        });
+    });
 }
 
 /// The signed-in person: a round initial that opens their email, their settings and
@@ -182,12 +266,12 @@ fn AccountMenu(email: String, settings: String, sign_out: ServerAction<SignOut>)
         .unwrap_or_default();
 
     view! {
-        <details class="account relative">
-            <summary class="cursor-pointer list-none" title=email.clone()>
+        <details class="account top-menu" name=TOP_MENU>
+            <summary class="account__button" title=email.clone()>
                 <span class="account__glyph" aria-hidden="true">{initial}</span>
                 <span class="sr-only">"Your account"</span>
             </summary>
-            <div class="account__menu">
+            <div class="account__menu top-menu__panel">
                 <p class="truncate px-2.5 pb-2 pt-1.5 text-[0.875rem] text-ink-faint">{email}</p>
                 <a href=settings class="account__item">"Settings"</a>
                 <ActionForm action=sign_out>
@@ -212,6 +296,8 @@ fn ConsoleTop(
     viewer: Option<Viewer>,
     sign_out: ServerAction<SignOut>,
 ) -> impl IntoView {
+    close_top_menus();
+    let show_audit = can_read_audit(viewer.as_ref());
     let email = viewer
         .as_ref()
         .map(|viewer| viewer.email.clone())
@@ -230,16 +316,17 @@ fn ConsoleTop(
 
     view! {
         <header class="console__top">
+            <PagesMenu active show_audit/>
             <WorkspaceSwitcher name role current joined/>
             <nav class="crumbs" aria-label="You are here">
                 <span class="crumbs__sep" aria-hidden="true">"/"</span>
                 <a href=section_href aria-current="page" class="truncate">{active.label()}</a>
             </nav>
-            <a href=new_project class="btn btn--solid ml-auto h-9 px-3.5">
+            <a href=new_project class="btn btn--solid console__new">
                 <svg viewBox="0 0 16 16" aria-hidden="true" class="size-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
                     <path d="M8 3v10M3 8h10"/>
                 </svg>
-                "New project"
+                <span class="sr-only sm:not-sr-only">"New project"</span>
             </a>
             <AccountMenu email settings sign_out/>
         </header>
@@ -249,8 +336,8 @@ fn ConsoleTop(
 /// The workspace's name and the viewer's role; opens a menu of every workspace they
 /// belong to, and a form to start another.
 ///
-/// A `<details>` element rather than a scripted menu, so it opens before the page's
-/// script has loaded, and without it.
+/// A `<details>` element rather than a scripted menu, so it opens while the app is
+/// still downloading.
 #[component]
 fn WorkspaceSwitcher(
     name: String,
@@ -273,7 +360,7 @@ fn WorkspaceSwitcher(
         .unwrap_or_default();
 
     view! {
-        <details class="relative">
+        <details class="top-menu workspace-menu" name=TOP_MENU>
             <summary class="switcher cursor-pointer list-none">
                 <span class="switcher__glyph" aria-hidden="true">{glyph}</span>
                 <span class="min-w-0 text-left">
@@ -282,12 +369,12 @@ fn WorkspaceSwitcher(
                     </span>
                     <span class="block text-[0.75rem] leading-tight text-ink-faint">{role}</span>
                 </span>
-                <svg viewBox="0 0 16 16" aria-hidden="true" class="ml-1 size-3.5 text-ink-faint" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <svg viewBox="0 0 16 16" aria-hidden="true" class="ml-1 size-3.5 shrink-0 text-ink-faint" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                     <path d="m5 6.5 3-3 3 3M5 9.5l3 3 3-3"/>
                 </svg>
                 <span class="sr-only">"Switch workspace"</span>
             </summary>
-            <div class="switcher__menu">
+            <div class="switcher__menu top-menu__panel">
                 <nav aria-label="Your workspaces">
                     {joined
                         .into_iter()
@@ -317,9 +404,9 @@ fn WorkspaceSwitcher(
                             id="new-workspace-name"
                             name="name"
                             placeholder="Name"
-                            class="control h-8 min-w-0 flex-1 text-[0.875rem]"
+                            class="control min-w-0 flex-1"
                         />
-                        <button type="submit" class="btn btn--solid h-8 px-3 text-[0.875rem]">
+                        <button type="submit" class="btn btn--solid h-9 px-3">
                             "Create"
                         </button>
                     </div>

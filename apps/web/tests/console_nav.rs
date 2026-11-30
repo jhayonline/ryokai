@@ -104,6 +104,66 @@ async fn an_engineer_has_no_audit_link_and_is_told_why_on_a_direct_visit() {
     assert!(!log.contains("workspace.created"));
 }
 
+/// The opening tag of the first element with this class, and what follows it.
+fn from_class<'a>(page: &'a str, class: &str) -> &'a str {
+    let at = page
+        .find(&format!("class=\"{class}"))
+        .unwrap_or_else(|| panic!("no {class}: {page}"));
+    &page[page[..at].rfind('<').unwrap()..]
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
+async fn the_top_bar_menu_has_every_page_and_only_one_menu_stays_open() {
+    let app = TestApp::boot_with_valkey().await;
+    let ama = Person::sign_up(&app, "ama@example.com", "Ama Studio").await;
+    let page = ama.page(&app, &format!("/{}/team", ama.slug)).await;
+
+    for menu in [
+        "top-menu pages-menu",
+        "top-menu workspace-menu",
+        "account top-menu",
+    ] {
+        let tag = from_class(&page, menu).split('>').next().unwrap();
+        assert!(tag.starts_with("<details"), "{tag}");
+        assert!(tag.contains("name=\"top-menu\""), "{tag}");
+    }
+
+    let menu = from_class(&page, "top-menu pages-menu")
+        .split("</details>")
+        .next()
+        .unwrap();
+    assert!(
+        menu.contains("Menu</span>"),
+        "the button has a name: {menu}"
+    );
+    let team = format!("href=\"/{}/team\"", ama.slug);
+    for path in [
+        "",
+        "/projects",
+        "/deployments",
+        "/domains",
+        "/databases",
+        "/usage",
+        "/billing",
+        "/team",
+        "/audit",
+        "/settings",
+    ] {
+        assert!(
+            menu.contains(&format!("href=\"/{}{path}\"", ama.slug)),
+            "{path}: {menu}"
+        );
+    }
+    let current = menu
+        .split("<a ")
+        .find(|link| link.contains(&team))
+        .and_then(|link| link.split('>').next())
+        .unwrap();
+    assert!(current.contains("aria-current=\"page\""), "{current}");
+    assert_eq!(menu.matches("aria-current=\"page\"").count(), 1, "{menu}");
+}
+
 #[tokio::test]
 #[serial_test::file_serial]
 async fn the_switcher_lists_workspaces_and_starts_new_ones() {

@@ -598,8 +598,7 @@
    * trying to read.
    */
   /* minmax(0, 1fr) rather than 1fr: a grid column's default minimum is its content,
-   * so the horizontally scrolling navigation rail stretched the whole column past the
-   * viewport and took the page's right edge with it. */
+   * so one wide child would stretch the whole page past the screen. */
   .console {
     display: grid;
     min-height: 100vh;
@@ -630,24 +629,6 @@
       border-bottom: 0;
       border-right: 1px solid var(--color-rule);
     }
-  }
-
-  /* Below the sidebar breakpoint it folds into a header and a rail. Stacked, the five
-   * navigation items pushed the first project three hundred pixels down a phone
-   * screen, which is most of the screen spent on where you are rather than on what
-   * you came for. */
-  @media (max-width: 63.99rem) {
-    .console__side {
-      flex-direction: row;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.5rem 0.75rem;
-    }
-
-    .console__side .brand-mark {
-      padding: 0;
-    }
-
   }
 
   .console__main {
@@ -776,28 +757,6 @@
     color: var(--color-ink);
     font-weight: 600;
     box-shadow: inset 0 0 0 1px var(--color-rule);
-  }
-
-  /* Written after the rules above rather than beside the rest of the mobile block,
-   * because at equal specificity the later declaration wins — placed earlier, this
-   * was overridden by the column layout and did nothing at all. */
-  @media (max-width: 63.99rem) {
-    .side-nav {
-      flex-direction: row;
-      width: 100%;
-      gap: 0.25rem;
-      overflow-x: auto;
-      scrollbar-width: none;
-      padding-bottom: 0.125rem;
-    }
-
-    .side-nav::-webkit-scrollbar {
-      display: none;
-    }
-
-    .side-nav__item {
-      white-space: nowrap;
-    }
   }
 
   /* --- a row in a list of things ------------------------------------------- */
@@ -1296,6 +1255,13 @@ html:has(.console) {
     gap: 1.5rem;
   }
 
+  /* Too narrow for the sidebar: its links are in the top bar's menu instead. */
+  @media (max-width: 63.99rem) {
+    .console__side {
+      display: none;
+    }
+  }
+
   .rail-brand {
     display: inline-flex;
     align-items: center;
@@ -1399,6 +1365,22 @@ html:has(.console) {
     transition: box-shadow 140ms ease;
   }
 
+  .account__button {
+    display: grid;
+    width: 2.75rem;
+    height: 2.75rem;
+    place-items: center;
+    border-radius: 999px;
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .account__button::-webkit-details-marker,
+  .pages-menu__button::-webkit-details-marker,
+  .switcher::-webkit-details-marker {
+    display: none;
+  }
+
   .account summary:hover .account__glyph,
   .account[open] .account__glyph {
     box-shadow: 0 0 0 2px var(--color-rule);
@@ -1454,6 +1436,85 @@ html:has(.console) {
     gap: 0.75rem;
     min-height: 3.75rem;
     padding-inline: 0.5rem;
+  }
+
+  .console__new {
+    flex: none;
+    margin-left: auto;
+    padding-inline: 0.875rem;
+  }
+
+  /* A menu that opens from the top bar. It never runs off the screen: a long one
+   * scrolls inside itself. */
+  .top-menu {
+    position: relative;
+    flex: none;
+  }
+
+  .top-menu__panel {
+    max-height: calc(100vh - 5rem);
+    max-height: calc(100dvh - 5rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .workspace-menu {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .workspace-menu .top-menu__panel {
+    width: 20rem;
+  }
+
+  .pages-menu__button {
+    display: grid;
+    width: 2.75rem;
+    height: 2.75rem;
+    place-items: center;
+    border-radius: 0.6rem;
+    cursor: pointer;
+    list-style: none;
+    color: var(--color-ink);
+  }
+
+  .pages-menu__button:hover,
+  .pages-menu[open] .pages-menu__button {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .pages-menu__panel {
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    left: 0;
+    z-index: 30;
+    width: 20rem;
+    padding: 0.5rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 0.75rem;
+    background: var(--color-paper);
+    box-shadow: 0 18px 40px -16px rgb(0 0 0 / 0.7);
+  }
+
+  .pages-menu__panel .side-nav__item {
+    min-height: 2.75rem;
+  }
+
+  .pages-menu__panel .side-nav__group + .side-nav__group {
+    margin-top: 0.4rem;
+    padding-top: 0.4rem;
+    border-top: 1px solid var(--color-rule);
+  }
+
+  .pages-menu__panel .rail-brand {
+    min-height: 2.75rem;
+    margin-top: 0.5rem;
+  }
+
+  @media (min-width: 64rem) {
+    .pages-menu {
+      display: none;
+    }
   }
 
   .crumbs {
@@ -3511,6 +3572,78 @@ html:has(.console) {
 
   .console-empty .btn {
     margin-top: 1.5rem;
+  }
+
+  /* --- text and rows that change with the screen ----------------------------- */
+
+  @media (max-width: 47.99rem) {
+    /* The page's own heading says where you are. */
+    .crumbs {
+      display: none;
+    }
+  }
+
+  @media (max-width: 39.99rem) {
+    .console__top {
+      position: relative;
+      gap: 0.25rem;
+      min-height: 3.5rem;
+    }
+
+    /* Each menu is as wide as the screen, whichever button opened it. */
+    .top-menu {
+      position: static;
+    }
+
+    .console__top .top-menu .top-menu__panel {
+      right: 0.5rem;
+      left: 0.5rem;
+      width: auto;
+      min-width: 0;
+    }
+
+    .console__new {
+      width: 2.75rem;
+      padding: 0;
+    }
+
+    .console__body {
+      padding: 0.5rem 1rem 3rem;
+    }
+
+    .console__bar {
+      padding-inline: 1rem;
+    }
+
+    .balance {
+      margin: 1rem 1rem 0;
+    }
+
+    .panel,
+    .setting__body {
+      padding: 1.25rem 1rem;
+    }
+
+    .setting__foot {
+      padding-inline: 1rem;
+    }
+
+    .page-header {
+      flex-wrap: wrap;
+      gap: 1rem;
+    }
+
+    .page-header__art {
+      width: 4rem;
+    }
+
+    .page-header > :not(.page-header__art, .page-header__actions) {
+      flex: 1 1 10rem;
+    }
+
+    .page-header__actions {
+      margin-left: 0;
+    }
   }
 }
 /*
