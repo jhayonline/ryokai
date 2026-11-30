@@ -579,36 +579,35 @@ impl Store {
 
     /// Lets a check start.
     pub async fn check_ready(&self, deployment_id: Uuid) -> Result<()> {
-        self.update_check("ready_at = now()", deployment_id, None)
+        self.client
+            .execute(
+                "UPDATE release_check_data SET ready_at = now()
+                 WHERE deployment_id = $1 AND ready_at IS NULL AND failure_reason IS NULL
+                   AND removed_at IS NULL",
+                &[&deployment_id],
+            )
             .await
+            .context("recording that a check's data is ready")?;
+        Ok(())
     }
 
-    /// Records why a check cannot have its data, which fails the release.
-    pub async fn check_failed(&self, deployment_id: Uuid, reason: &str) -> Result<()> {
-        self.update_check("failure_reason = $2", deployment_id, Some(reason))
-            .await
-    }
-
-    async fn update_check(
+    /// Records why a check cannot have its data, which fails the release, and whether
+    /// trying again could ever help.
+    pub async fn check_failed(
         &self,
-        change: &str,
         deployment_id: Uuid,
-        reason: Option<&str>,
+        reason: &str,
+        refused: bool,
     ) -> Result<()> {
-        let sql = format!(
-            "UPDATE release_check_data SET {change}
-             WHERE deployment_id = $1 AND ready_at IS NULL AND failure_reason IS NULL
-               AND removed_at IS NULL"
-        );
-        match reason {
-            Some(reason) => {
-                self.client
-                    .execute(sql.as_str(), &[&deployment_id, &reason])
-                    .await
-            }
-            None => self.client.execute(sql.as_str(), &[&deployment_id]).await,
-        }
-        .context("recording how making a check's data went")?;
+        self.client
+            .execute(
+                "UPDATE release_check_data SET failure_reason = $2, refused = $3
+                 WHERE deployment_id = $1 AND ready_at IS NULL AND failure_reason IS NULL
+                   AND removed_at IS NULL",
+                &[&deployment_id, &reason, &refused],
+            )
+            .await
+            .context("recording why a check's data could not be made")?;
         Ok(())
     }
 

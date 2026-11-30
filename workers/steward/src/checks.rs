@@ -68,8 +68,12 @@ impl std::fmt::Debug for Cluster<'_> {
 enum Progress {
     Working,
     Ready,
-    /// It cannot be made. Why, for the customer.
-    Failed(String),
+    /// It cannot be made. Why, for the customer, and whether that can never change by
+    /// trying again.
+    Failed {
+        reason: String,
+        refused: bool,
+    },
 }
 
 /// Deletes the data of checks that are over, then makes it for those waiting.
@@ -116,8 +120,10 @@ pub async fn pass(
                 store.check_ready(check.deployment_id).await?;
                 tracing::info!(deployment = %check.deployment_id, "a check's data is ready");
             }
-            Ok(Progress::Failed(reason)) => {
-                store.check_failed(check.deployment_id, &reason).await?;
+            Ok(Progress::Failed { reason, refused }) => {
+                store
+                    .check_failed(check.deployment_id, &reason, refused)
+                    .await?;
                 tracing::warn!(
                     deployment = %check.deployment_id,
                     reason,
@@ -256,13 +262,19 @@ async fn copy_databases(
         let name = naming::check_job(copy);
         let Some(job) = jobs.get_opt(&name).await.context("reading a copy's Job")? else {
             if source.cluster_name != cluster.shared_cluster {
-                return Ok(Progress::Failed(format!(
-                    "the database \"{}\" is on a server of its own, which Ryokai cannot copy yet",
-                    source.name
-                )));
+                return Ok(Progress::Failed {
+                    reason: format!(
+                        "the database \"{}\" is on a server of its own, which Ryokai cannot copy yet",
+                        source.name
+                    ),
+                    refused: true,
+                });
             }
             if let Some(reason) = too_large(admin, databases, limits).await? {
-                return Ok(Progress::Failed(reason));
+                return Ok(Progress::Failed {
+                    reason,
+                    refused: true,
+                });
             }
 
             let reader = naming::check_reader(copy);
@@ -291,10 +303,13 @@ async fn copy_databases(
             Some(Ok(())) => provision::drop_reader(admin, &naming::check_reader(copy)).await?,
             Some(Err(why)) => {
                 tracing::warn!(job = %name, why, "a copy's Job failed");
-                return Ok(Progress::Failed(format!(
-                    "Ryokai could not copy the database \"{}\" for it ({why})",
-                    source.name
-                )));
+                return Ok(Progress::Failed {
+                    reason: format!(
+                        "Ryokai could not copy the database \"{}\" for it ({why})",
+                        source.name
+                    ),
+                    refused: false,
+                });
             }
         }
     }
