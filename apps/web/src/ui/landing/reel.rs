@@ -30,51 +30,51 @@ const STAGES: [Stage; 3] = [
             },
             Fact {
                 term: "Build",
-                detail: "54 seconds",
+                detail: "Every line logged",
             },
             Fact {
                 term: "Output",
-                detail: "release 0042",
+                detail: "A saved image",
             },
         ],
     },
     Stage {
         stage: "Run",
-        trace: "accra-1 · 3 replicas",
-        title: "Live in Accra, and measured",
-        tags: ["Streaming logs", "Five numbers"],
+        trace: "accra-1",
+        title: "Live in Accra",
+        tags: ["Live logs", "Checked first"],
         facts: [
             Fact {
                 term: "Region",
                 detail: "accra-1",
             },
             Fact {
-                term: "Latency",
-                detail: "p95 47ms",
+                term: "Switches",
+                detail: "Once it answers",
             },
             Fact {
-                term: "Logs kept",
-                detail: "30 days",
+                term: "App logs",
+                detail: "Live",
             },
         ],
     },
     Stage {
         stage: "Sleep",
-        trace: "no requests for 14h",
-        title: "Idle, and not billed for it",
-        tags: ["Scale to zero", "Storage still charges"],
+        trace: "not switched on yet",
+        title: "Sleep is not switched on yet",
+        tags: ["Not on yet", "Databases still charge"],
         facts: [
             Fact {
-                term: "Compute",
-                detail: "₵0.00",
-            },
-            Fact {
-                term: "Storage",
+                term: "Running apps",
                 detail: "Charged",
             },
             Fact {
-                term: "Wake",
-                detail: "Measured",
+                term: "Databases",
+                detail: "Charged",
+            },
+            Fact {
+                term: "Static sites",
+                detail: "No compute charge",
             },
         ],
     },
@@ -82,16 +82,16 @@ const STAGES: [Stage; 3] = [
 
 const FRAMEWORK_NAMES: [&str; 12] = [
     "Next.js",
-    "Bun",
+    "Vite",
     "Django",
     "Rails",
     "Go",
     "Laravel",
-    "FastAPI",
+    "HTML",
     "SvelteKit",
     "Astro",
     "Nuxt",
-    "Phoenix",
+    "Dockerfile",
     "Node",
 ];
 
