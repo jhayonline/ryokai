@@ -98,6 +98,8 @@ pub fn ConsoleShell(active: ConsoleSection, children: Children) -> impl IntoView
 
     view! {
         <div class="console">
+            // `external` leaves it to the browser, which moves the focus as well.
+            <a href="#main" rel="external" class="skip-link">"Skip to content"</a>
             <Suspense>
                 {move || Suspend::new(async move {
                     let viewer = viewer.await.ok().flatten();
@@ -112,7 +114,7 @@ pub fn ConsoleShell(active: ConsoleSection, children: Children) -> impl IntoView
                         view! { <ConsoleTop active viewer sign_out/> }
                     })}
                 </Suspense>
-                <main class="console__panel">
+                <main id="main" tabindex="-1" class="console__panel">
                     <Suspense>
                         {move || Suspend::new(async move {
                             viewer

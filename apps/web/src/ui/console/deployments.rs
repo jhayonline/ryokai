@@ -106,7 +106,7 @@ pub(super) fn DayGroups(workspace: String, rows: Vec<DeploymentListRow>) -> impl
             let workspace = workspace.clone();
             view! {
                 <section class="day-group">
-                    <h3 class="day-group__title">{day}</h3>
+                    <h2 class="day-group__title">{day}</h2>
                     <ul class="row-list">
                         {rows.into_iter().map(|row| view! { <DeploymentRow workspace=workspace.clone() row/> }).collect_view()}
                     </ul>

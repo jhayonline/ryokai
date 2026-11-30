@@ -237,7 +237,7 @@ fn ProjectView(
             ProjectTab::Deployments => view! { <ProjectDeployments workspace slug/> }.into_any(),
             ProjectTab::Logs => view! {
                 <section class="panel">
-                    <h3 class="text-[1.0625rem] font-semibold">"Runtime logs"</h3>
+                    <h2 class="text-[1.0625rem] font-semibold">"Runtime logs"</h2>
                     <p class="mt-1 max-w-[62ch] text-ink-soft">
                         "A live tail of every instance serving the current revision."
                     </p>
@@ -264,7 +264,7 @@ fn Previews(previews: Vec<PreviewLine>) -> impl IntoView {
     }
     view! {
         <section class="mb-10 min-w-0">
-            <div class="section-head"><h3>"Previews"</h3></div>
+            <div class="section-head"><h2>"Previews"</h2></div>
             <ul class="row-list">
                 {previews.into_iter().map(|preview| view! {
                     <li class="row flex-wrap">

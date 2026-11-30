@@ -1,10 +1,11 @@
 //! Pieces every console page is built from, so the pages agree with each other.
 
 use leptos::prelude::*;
+use leptos_meta::Title;
 
 use super::art::{Art, Illustration};
 
-/// A section's opening: a title, a sentence about it, an optional drawing, and the
+/// A section's opening, and the name of its browser tab: a title, a sentence about it, an optional drawing, and the
 /// actions that belong to the whole section.
 #[component]
 pub fn PageHeader(
@@ -14,10 +15,11 @@ pub fn PageHeader(
     #[prop(optional)] actions: Option<Children>,
 ) -> impl IntoView {
     view! {
+        <Title text=format!("{title} · Ryokai")/>
         <header class="page-header">
             {art.map(|art| view! { <Illustration art class="page-header__art"/> })}
             <div class="min-w-0 flex-1">
-                <h2 class="page-header__title">{title}</h2>
+                <h1 class="page-header__title">{title}</h1>
                 {description.map(|text| view! { <p class="page-header__text">{text}</p> })}
             </div>
             {actions.map(|content| view! { <div class="page-header__actions">{content()}</div> })}
@@ -74,7 +76,12 @@ pub fn EmptyState(
             <div class="empty__art">
                 <Illustration art=art.unwrap_or(Art::Empty) class="h-full w-full"/>
             </div>
-            <h3 class="empty__title">{title}</h3>
+            // Compact ones sit inside a section, which has a heading of its own.
+            {if compact {
+                view! { <h3 class="empty__title">{title}</h3> }.into_any()
+            } else {
+                view! { <h2 class="empty__title">{title}</h2> }.into_any()
+            }}
             <p class="empty__text">{text}</p>
             {action_href.zip(action_label).map(|(href, label)| view! {
                 <a href=href class="btn btn--solid mt-5">{label}</a>

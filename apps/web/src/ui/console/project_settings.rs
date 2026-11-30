@@ -131,7 +131,7 @@ fn BuildSection(
         return view! {
             <section class="setting">
                 <div class="setting__body">
-                    <h3 class="setting__title">"Build and deploy"</h3>
+                    <h2 class="setting__title">"Build and deploy"</h2>
                     <p class="setting__text">"Where Ryokai reads this project's code from, and what it builds."</p>
                     <div class="mt-4">{repository}</div>
                     <dl class="mt-5 grid gap-4 sm:grid-cols-2">
@@ -151,7 +151,7 @@ fn BuildSection(
             <input type="hidden" name="workspace" value=workspace/>
             <input type="hidden" name="environment_id" value=settings.environment_id.clone()/>
             <div class="setting__body">
-                <h3 class="setting__title">"Build and deploy"</h3>
+                <h2 class="setting__title">"Build and deploy"</h2>
                 <p class="setting__text">"Where Ryokai reads this project's code from, and what it builds."</p>
                 <div class="mt-4">{repository}</div>
                 <div class="mt-5 grid gap-5 sm:grid-cols-2">
@@ -271,7 +271,7 @@ fn VariablesSection(
         <section class="setting">
             <div class="setting__body">
             <div class="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 class="setting__title">"Environment variables"</h3>
+                <h2 class="setting__title">"Environment variables"</h2>
                 {updated.map(|when| view! { <span class="text-sm text-ink-faint">{format!("Changed {when}")}</span> })}
             </div>
             <p class="setting__text">
@@ -333,7 +333,7 @@ fn VariablesSection(
                 <input type="hidden" name="workspace" value=workspace.clone()/>
                 <input type="hidden" name="environment_id" value=environment_id.clone()/>
                 <div class="setting__body">
-                    <h3 class="setting__title">"Add a variable"</h3>
+                    <h2 class="setting__title">"Add a variable"</h2>
                     <div class="mt-4 grid gap-5 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
                         <label class="block">
                             <span class="field-label">"Name"</span>
@@ -387,7 +387,7 @@ fn CheckValuesSection(
     view! {
         <section class="setting">
             <div class="setting__body">
-                <h3 class="setting__title">"Values for release checks"</h3>
+                <h2 class="setting__title">"Values for release checks"</h2>
                 <p class="setting__text">
                     "Before your site switches to a new version, Ryokai starts a private copy of it, which runs your start-up code. Databases Ryokai hosts are copied for this and its caches start empty, so nothing there changes if the check fails."
                 </p>

@@ -77,7 +77,7 @@ fn UsageBody(workspace: String, view: UsageView) -> impl IntoView {
             view! {
                 <div class="mt-8 grid gap-8 xl:grid-cols-2">
                     <section class="min-w-0">
-                        <div class="section-head"><h3>"By project"</h3></div>
+                        <div class="section-head"><h2>"By project"</h2></div>
                         <ul class="row-list">
                             {projects.into_iter().map(|project| {
                                 let href = (!project.slug.is_empty())
@@ -100,7 +100,7 @@ fn UsageBody(workspace: String, view: UsageView) -> impl IntoView {
                         </ul>
                     </section>
                     <section class="min-w-0">
-                        <div class="section-head"><h3>"By resource"</h3></div>
+                        <div class="section-head"><h2>"By resource"</h2></div>
                         <ul class="row-list">
                             {resources.into_iter().map(|line| view! {
                                 <li class="row flex-wrap">
@@ -125,7 +125,7 @@ fn UsageBody(workspace: String, view: UsageView) -> impl IntoView {
         }}
 
         <section class="mt-10">
-            <div class="section-head"><h3>"What is charged"</h3></div>
+            <div class="section-head"><h2>"What is charged"</h2></div>
             <dl class="rates">
                 {rates.into_iter().map(|(name, rule)| view! {
                     <div class="rates__item">
@@ -267,7 +267,7 @@ fn BillingBody(
                     view! {
                     <section class="setting mt-6">
                         <div class="setting__body">
-                            <h3 class="setting__title">{format!("Approve {} by {}?", top_up.amount, top_up.channel)}</h3>
+                            <h2 class="setting__title">{format!("Approve {} by {}?", top_up.amount, top_up.channel)}</h2>
                             <p class="setting__text">"This is where a phone would ask for a PIN."</p>
                             <div class="mt-4 flex gap-3">
                                 <ActionForm action=settle>
@@ -303,7 +303,7 @@ fn BillingBody(
             <ActionForm action=start attr:novalidate=true attr:class="setting mt-6">
                 <input type="hidden" name="workspace" value=workspace.clone()/>
                 <div class="setting__body">
-                    <h3 class="setting__title">"Top up"</h3>
+                    <h2 class="setting__title">"Top up"</h2>
                     <div class="mt-4 grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
                         <label class="block">
                             <span class="field-label">"Amount in cedis"</span>
@@ -340,7 +340,7 @@ fn BillingBody(
 
         <div class="mt-8 grid gap-8 xl:grid-cols-2">
             <section class="min-w-0">
-                <div class="section-head"><h3>"Top-ups"</h3></div>
+                <div class="section-head"><h2>"Top-ups"</h2></div>
                 {move || { let top_ups = shown.value.with(|view| view.top_ups.clone()); if top_ups.is_empty() {
                     view! { <p class="text-sm text-ink-faint">"None yet."</p> }.into_any()
                 } else {
@@ -368,7 +368,7 @@ fn BillingBody(
                 }}}
             </section>
             <section class="min-w-0">
-                <div class="section-head"><h3>"Statement"</h3></div>
+                <div class="section-head"><h2>"Statement"</h2></div>
                 {move || { let statement = shown.value.with(|view| view.statement.clone()); if statement.is_empty() {
                     view! { <p class="text-sm text-ink-faint">"Top-ups and usage appear here as they happen."</p> }.into_any()
                 } else {
@@ -558,7 +558,7 @@ pub fn TeamPage() -> impl IntoView {
                             view! {
                                 <section class="mt-8">
                                     <div class="section-head">
-                                        <h3 class="flex items-center gap-2">"Invitations" <span class="count">{count}</span></h3>
+                                        <h2 class="flex items-center gap-2">"Invitations" <span class="count">{count}</span></h2>
                                     </div>
                                     <ul class="row-list">
                                         {invited.into_iter().map(|member| view! {
@@ -574,7 +574,7 @@ pub fn TeamPage() -> impl IntoView {
                                 <div class="min-w-0">
                                     <section>
                                         <div class="section-head">
-                                            <h3 class="flex items-center gap-2">"Members" <span class="count">{count}</span></h3>
+                                            <h2 class="flex items-center gap-2">"Members" <span class="count">{count}</span></h2>
                                         </div>
                                         <FormOutcome state=row_state/>
                                         <ul class="row-list">
@@ -615,7 +615,7 @@ fn InviteForm(
     view! {
         <ActionForm action=invite attr:novalidate=true attr:class="side-card">
             <input type="hidden" name="workspace" value=move || slug.get()/>
-            <h3 class="side-card__title">"Invite someone"</h3>
+            <h2 class="side-card__title">"Invite someone"</h2>
             <label class="mt-4 block">
                 <span class="field-label">"Email"</span>
                 <input id="invite-email" name="email" type="email" placeholder="ama@example.com" class="control mt-2 h-10 w-full"/>
@@ -663,7 +663,7 @@ fn Roles(mine: String) -> impl IntoView {
     ];
     view! {
         <section class="side-card">
-            <h3 class="side-card__title">"Roles"</h3>
+            <h2 class="side-card__title">"Roles"</h2>
             <ul class="mt-3 flex flex-col">
                 {ROLES.into_iter().map(|(role, text)| {
                     let yours = role == mine;
@@ -835,7 +835,7 @@ pub fn SettingsPage() -> impl IntoView {
                                         <ActionForm action=rename attr:novalidate=true attr:class="setting">
                                             <input type="hidden" name="workspace" value=slug/>
                                             <div class="setting__body">
-                                                <h3 class="setting__title">"Workspace name"</h3>
+                                                <h2 class="setting__title">"Workspace name"</h2>
                                                 <p class="setting__text">"What your team sees in the sidebar and in invitations."</p>
                                                 <input id="workspace-name" name="name" value=name aria-label="Workspace name" class="control mt-4 h-11 w-full max-w-md"/>
                                                 <FieldProblem state field="name"/>
@@ -851,7 +851,7 @@ pub fn SettingsPage() -> impl IntoView {
                                     view! {
                                         <section class="setting">
                                             <div class="setting__body">
-                                                <h3 class="setting__title">"Workspace name"</h3>
+                                                <h2 class="setting__title">"Workspace name"</h2>
                                                 <p class="mt-3 text-[1.0625rem] text-ink">{settings.name.clone()}</p>
                                             </div>
                                             <div class="setting__foot">"Renaming the workspace needs the maintainer role."</div>
@@ -861,7 +861,7 @@ pub fn SettingsPage() -> impl IntoView {
 
                                 <section class="setting">
                                     <div class="setting__body">
-                                        <h3 class="setting__title">"Workspace address"</h3>
+                                        <h2 class="setting__title">"Workspace address"</h2>
                                         <p class="setting__text">"Part of every site's address in this workspace."</p>
                                         <div class="mt-4 flex items-center gap-2">
                                             <code class="source-chip font-mono">{address.clone()}</code>
@@ -873,7 +873,7 @@ pub fn SettingsPage() -> impl IntoView {
 
                                 <ActionForm action=everywhere attr:class="setting">
                                     <div class="setting__body">
-                                        <h3 class="setting__title">"Your account"</h3>
+                                        <h2 class="setting__title">"Your account"</h2>
                                         <dl class="mt-4 grid gap-4 sm:grid-cols-2">
                                             <div><dt class="field-label">"Email"</dt><dd class="mt-1 text-ink-soft">{settings.email.clone()}</dd></div>
                                             <div><dt class="field-label">"Your role here"</dt><dd class="mt-1"><span class="badge">{settings.role.clone()}</span></dd></div>

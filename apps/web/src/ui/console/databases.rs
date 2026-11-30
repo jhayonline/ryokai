@@ -107,7 +107,7 @@ fn Databases(
         <div class="settings-stack">
             <section class="setting">
                 <div class="setting__body">
-                    <h3 class="setting__title">"Databases"</h3>
+                    <h2 class="setting__title">"Databases"</h2>
                     <p class="setting__text">
                         "Managed PostgreSQL and Valkey, backed up continuously. Your site reads each one's connection string from its own variable, and nothing else can reach it."
                     </p>
@@ -150,7 +150,7 @@ fn Databases(
                     <input type="hidden" name="workspace" value=workspace.clone()/>
                     <input type="hidden" name="environment_id" value=environment_id.clone()/>
                     <div class="setting__body">
-                        <h3 class="setting__title">"Add a database"</h3>
+                        <h2 class="setting__title">"Add a database"</h2>
                         <div class="mt-4 grid gap-5 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
                             <label class="block">
                                 <span class="field-label">"Name"</span>
@@ -374,7 +374,7 @@ fn RecoveryPanel(
                                 <FormOutcome state/>
                             })}
                             {(!found.restores.is_empty()).then(|| view! {
-                                <h4 class="mt-4 text-sm font-semibold text-ink">"Restores"</h4>
+                                <h3 class="mt-4 text-sm font-semibold text-ink">"Restores"</h3>
                                 <ul class="mt-1 text-sm text-ink-soft">
                                     {found.restores.iter().map(|(into, to, status)| view! {
                                         <li>{format!("Into {into}, as it was at {to}: {status}")}</li>
@@ -382,7 +382,7 @@ fn RecoveryPanel(
                                 </ul>
                             })}
                             {(!found.backups.is_empty()).then(|| view! {
-                                <h4 class="mt-4 text-sm font-semibold text-ink">"Backups"</h4>
+                                <h3 class="mt-4 text-sm font-semibold text-ink">"Backups"</h3>
                                 <ul class="mt-1 text-sm text-ink-soft">
                                     {found.backups.iter().take(7).map(|(when, size)| view! {
                                         <li>{format!("{when} · {size}")}</li>

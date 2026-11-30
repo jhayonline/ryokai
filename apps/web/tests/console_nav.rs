@@ -166,6 +166,41 @@ async fn the_top_bar_menu_has_every_page_and_only_one_menu_stays_open() {
 
 #[tokio::test]
 #[serial_test::file_serial]
+async fn every_page_has_its_own_title_one_main_heading_and_a_skip_link() {
+    let app = TestApp::boot_with_valkey().await;
+    let ama = Person::sign_up(&app, "ama@example.com", "Ama Studio").await;
+
+    for (path, title) in [
+        ("", "Overview"),
+        ("/projects", "Projects"),
+        ("/deployments", "Deployments"),
+        ("/domains", "Domains"),
+        ("/databases", "Databases"),
+        ("/usage", "Usage"),
+        ("/billing", "Billing"),
+        ("/team", "Team"),
+        ("/audit", "Audit log"),
+        ("/settings", "Settings"),
+        ("/new", "New project"),
+    ] {
+        let page = ama.page(&app, &format!("/{}{path}", ama.slug)).await;
+        assert!(
+            page.contains(&format!("<title>{title} · Ryokai</title>")),
+            "{title}: {page}"
+        );
+        assert_eq!(page.matches("<h1").count(), 1, "{title}: {page}");
+
+        // The first thing to reach with a keyboard, and what it leads to.
+        let skip = from_class(&page, "skip-link").split('>').next().unwrap();
+        assert!(skip.contains("href=\"#main\""), "{skip}");
+        let console = &page[page.find("class=\"console\"").unwrap()..];
+        assert!(console.find("skip-link") < console.find("<summary"));
+        assert_eq!(page.matches("id=\"main\"").count(), 1, "{title}");
+    }
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
 async fn the_switcher_lists_workspaces_and_starts_new_ones() {
     let app = TestApp::boot_with_valkey().await;
     let ama = Person::sign_up(&app, "ama@example.com", "Ama Studio").await;

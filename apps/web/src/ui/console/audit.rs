@@ -106,7 +106,7 @@ fn AuditFeed(entries: Vec<AuditLine>) -> impl IntoView {
         .map(|(day, entries)| {
             view! {
                 <section class="day-group">
-                    <h3 class="day-group__title">{day}</h3>
+                    <h2 class="day-group__title">{day}</h2>
                     <ul class="row-list">
                         {entries.into_iter().map(|entry| view! { <AuditEntry entry/> }).collect_view()}
                     </ul>

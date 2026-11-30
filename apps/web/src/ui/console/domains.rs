@@ -104,7 +104,7 @@ fn Domains(
         <div class="settings-stack">
             <section class="setting">
                 <div class="setting__body">
-                    <h3 class="setting__title">"Domains"</h3>
+                    <h2 class="setting__title">"Domains"</h2>
                     <p class="setting__text">
                         "Serve this project on a domain you own. Add it here, create the records shown at your registrar, and it is live with HTTPS once they are found, usually within minutes."
                     </p>
@@ -150,7 +150,7 @@ fn Domains(
                     <input type="hidden" name="workspace" value=workspace.clone()/>
                     <input type="hidden" name="environment_id" value=environment_id.clone()/>
                     <div class="setting__body">
-                        <h3 class="setting__title">"Add a domain"</h3>
+                        <h2 class="setting__title">"Add a domain"</h2>
                         <label class="mt-4 block max-w-xl">
                             <span class="field-label">"Domain"</span>
                             <input name="hostname" placeholder="www.yourshop.com.gh" class="control mt-2 h-11 w-full font-mono" autocomplete="off" spellcheck="false" inputmode="url"/>

@@ -3,6 +3,7 @@
 //! browser's back button walks back through them.
 
 use leptos::prelude::*;
+use leptos_meta::Title;
 use leptos_router::hooks::use_query_map;
 
 use super::actions::{ConnectRepository, GithubState, RepositoryLine, load_new_project};
@@ -19,6 +20,7 @@ pub fn NewProjectPage() -> impl IntoView {
     let repo = Signal::derive(move || query.read().get("repo"));
 
     view! {
+        <Title text="New project · Ryokai"/>
         <ConsoleShell active=ConsoleSection::Projects>
             <div class="console__body pt-10">
                 <div class="mx-auto max-w-3xl">
@@ -44,7 +46,7 @@ fn Steps(at: usize, #[prop(into)] title: String) -> impl IntoView {
                 }).collect_view()}
             </div>
             <p class="flow-steps__label">{format!("Step {at} of 3")}</p>
-            <h2 class="flow-title">{title}</h2>
+            <h1 class="flow-title">{title}</h1>
         </div>
     }
 }
@@ -52,13 +54,13 @@ fn Steps(at: usize, #[prop(into)] title: String) -> impl IntoView {
 #[component]
 fn StartStep() -> impl IntoView {
     view! {
-        <h2 class="flow-hero">"Let's put your project online"</h2>
+        <h1 class="flow-hero">"Let's put your project online"</h1>
         <p class="mt-3 max-w-[56ch] text-[1.0625rem] text-ink-soft">
             "Bring it in from Git and every push to its branch deploys itself, with its own address."
         </p>
 
         <section class="mt-12">
-            <h3 class="flow-section">"Import a Git repository"</h3>
+            <h2 class="flow-section">"Import a Git repository"</h2>
             <div class="provider-row">
                 <a href="?source=github" class="provider">
                     <GithubMark/>
@@ -78,7 +80,7 @@ fn StartStep() -> impl IntoView {
         </section>
 
         <section class="mt-12">
-            <h3 class="flow-section">"Upload your project files"</h3>
+            <h2 class="flow-section">"Upload your project files"</h2>
             <div class="dropzone" aria-disabled="true">
                 <div class="min-w-0 flex-1">
                     <p class="text-[1.0625rem] text-ink">"Drop a project folder or a zip file to deploy it."</p>
