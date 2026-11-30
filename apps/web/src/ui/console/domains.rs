@@ -200,9 +200,9 @@ fn DomainCard(
     view! {
         <li class="rounded-xl border border-rule bg-paper px-4 py-4">
             <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <span class="min-w-0 flex-1">
+                <span class="clip basis-full sm:flex-1">
                     {if verified {
-                        view! { <a href=href target="_blank" rel="noopener" class="font-mono text-[0.9375rem] font-semibold text-ink hover:underline">{hostname.clone()}</a> }.into_any()
+                        view! { <a href=href target="_blank" rel="noopener" class="touch-link font-mono text-[0.9375rem] font-semibold text-ink hover:underline">{hostname.clone()}</a> }.into_any()
                     } else {
                         view! { <span class="font-mono text-[0.9375rem] font-semibold text-ink">{hostname.clone()}</span> }.into_any()
                     }}
@@ -237,26 +237,30 @@ fn DomainCard(
             {(!verified).then(|| view! {
                 <div class="mt-4">
                     <p class="text-sm text-ink-soft">"Add these at your registrar. The TXT record proves the domain is yours; the other points it here."</p>
-                    <div class="mt-3 overflow-x-auto">
-                        <table class="w-full min-w-[34rem] text-left text-sm">
-                            <thead class="text-ink-faint">
-                                <tr>
-                                    <th class="py-1.5 pr-4 font-normal">"Type"</th>
-                                    <th class="py-1.5 pr-4 font-normal">"Name"</th>
-                                    <th class="py-1.5 font-normal">"Value"</th>
+                    <div class="mt-3">
+                        // The roles keep it a table for a screen reader on a phone, where
+                        // each record is stacked so nothing is off to the side.
+                        <table role="table" class="records">
+                            <thead role="rowgroup">
+                                <tr role="row">
+                                    <th role="columnheader">"Type"</th>
+                                    <th role="columnheader">"Name"</th>
+                                    <th role="columnheader">"Value"</th>
                                 </tr>
                             </thead>
-                            <tbody>
+                            <tbody role="rowgroup">
                                 {records.into_iter().map(|(kind, name, value)| view! {
-                                    <tr class="border-t border-rule align-middle">
-                                        <td class="py-2 pr-4 font-semibold text-ink">{kind}</td>
-                                        <td class="py-2 pr-4">
+                                    <tr role="row">
+                                        <td role="cell" class="font-semibold text-ink">{kind}</td>
+                                        <td role="cell">
+                                            <span class="records__label" aria-hidden="true">"Name"</span>
                                             <span class="flex items-center gap-2">
-                                                <code class="font-mono text-ink">{name.clone()}</code>
+                                                <code class="break-all font-mono text-ink">{name.clone()}</code>
                                                 <CopyButton text=name label="Copy the record name"/>
                                             </span>
                                         </td>
-                                        <td class="py-2">
+                                        <td role="cell">
+                                            <span class="records__label" aria-hidden="true">"Value"</span>
                                             <span class="flex items-center gap-2">
                                                 <code class="break-all font-mono text-ink">{value.clone()}</code>
                                                 <CopyButton text=value label="Copy the record value"/>
@@ -275,11 +279,11 @@ fn DomainCard(
                 let (workspace, environment_id, id, name) =
                     (workspace.clone(), environment_id.clone(), id.clone(), name.clone());
                 view! {
-                    <ActionForm action=remove attr:class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-fail/30 bg-fail/5 px-4 py-3">
+                    <ActionForm action=remove attr:class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-fail/30 bg-fail/5 px-4 py-3 [overflow-wrap:anywhere]">
                         <input type="hidden" name="workspace" value=workspace/>
                         <input type="hidden" name="environment_id" value=environment_id/>
                         <input type="hidden" name="domain_id" value=id/>
-                        <p class="flex-1 text-sm text-ink">{format!("Remove {name}? It stops being served.")}</p>
+                        <p class="basis-full text-sm text-ink sm:flex-1">{format!("Remove {name}? It stops being served.")}</p>
                         <button type="submit" class="border border-fail bg-fail px-4 py-1.5 text-sm text-paper transition-opacity hover:opacity-90" disabled=move || remove.pending().get()>
                             {move || if remove.pending().get() { "Removing…".to_owned() } else { format!("Remove {name}") }}
                         </button>
@@ -338,7 +342,7 @@ pub fn DomainsPage() -> impl IntoView {
                                         view! {
                                             <li class="bg-paper">
                                                 <a href=href class="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 hover:bg-paper-deep">
-                                                    <span class="min-w-0 flex-1">
+                                                    <span class="clip basis-full sm:flex-1">
                                                         <span class="block font-mono text-[0.9375rem] font-semibold text-ink">{row.hostname.clone()}</span>
                                                         <span class="block text-sm text-ink-faint">{project_name}</span>
                                                     </span>
