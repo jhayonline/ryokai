@@ -597,3 +597,32 @@ async fn the_log_continues_where_the_last_builder_left_it() {
         }
     );
 }
+
+#[tokio::test]
+async fn a_failed_build_says_what_it_was_doing() {
+    for doing in ["detecting", "building", "publishing"] {
+        for abandoned in [false, true] {
+            let world = World::new().await;
+            let store = forge(&world).await;
+            claimed(&world, &store).await;
+            world
+                .run(&format!("UPDATE deployments SET status = '{doing}'"))
+                .await;
+            assert!(if abandoned {
+                store.fail_abandoned(id(DEPLOYMENT)).await.unwrap()
+            } else {
+                store.fail(id(DEPLOYMENT), "It broke").await.unwrap()
+            });
+            assert_eq!(
+                count(
+                    &world,
+                    "deployments",
+                    &format!("status = 'failed' AND failure_kind = '{doing}'")
+                )
+                .await,
+                1,
+                "{doing}, abandoned: {abandoned}"
+            );
+        }
+    }
+}

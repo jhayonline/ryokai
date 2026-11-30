@@ -69,8 +69,48 @@ pub enum CheckData {
     Ready,
     /// The steward is still making it, or has yet to start.
     Waiting,
-    /// It cannot be made. Why, for the customer.
-    Failed(String),
+    /// It could not be made. Why, for the customer, and whether trying again could
+    /// never help.
+    Failed { reason: String, refused: bool },
+}
+
+/// What a deployment failed at, as the database names it. It decides what the customer
+/// is told to do next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureKind {
+    Copying,
+    CopyRefused,
+    Checking,
+    Previous,
+    Starting,
+    Suspended,
+    Superseded,
+}
+
+impl FailureKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Copying => "copying",
+            Self::CopyRefused => "copy_refused",
+            Self::Checking => "checking",
+            Self::Previous => "previous",
+            Self::Starting => "starting",
+            Self::Suspended => "suspended",
+            Self::Superseded => "superseded",
+        }
+    }
+}
+
+impl From<CheckFailure> for FailureKind {
+    fn from(failure: CheckFailure) -> Self {
+        match failure {
+            CheckFailure::DidNotStart => Self::Checking,
+            CheckFailure::NeverRan { refused: true } => Self::CopyRefused,
+            CheckFailure::NeverRan { refused: false } => Self::Copying,
+            CheckFailure::Suspended => Self::Suspended,
+            CheckFailure::BreaksPrevious(_) => Self::Previous,
+        }
+    }
 }
 
 /// Why a check failed, which decides what is said and done about it.
@@ -79,7 +119,10 @@ pub enum CheckFailure {
     /// The release did not start, or did not answer its page.
     DidNotStart,
     /// Its data could not be made, so it was never started. Nor could any other be.
-    NeverRan,
+    /// `refused` if trying again could never help.
+    NeverRan { refused: bool },
+    /// The environment was suspended, so it could not be checked.
+    Suspended,
     /// It passed, but what is live, this version, did not work on the data it changed.
     BreaksPrevious(i32),
 }
@@ -380,6 +423,7 @@ impl Store {
                               WHERE v.environment_id = e.id))
                     ) AS previous_needed,
                     made.failure_reason AS data_failure,
+                    coalesce(made.refused, false) AS data_refused,
                     made.ready_at IS NULL AND EXISTS (
                         SELECT 1 FROM datastores d
                          WHERE d.environment_id = e.id AND {CONNECTED_DATASTORE}
@@ -432,7 +476,10 @@ impl Store {
                     Previous::NotNeeded
                 },
                 data: if let Some(reason) = row.get("data_failure") {
-                    CheckData::Failed(reason)
+                    CheckData::Failed {
+                        reason,
+                        refused: row.get("data_refused"),
+                    }
                 } else if row.get("data_waiting") {
                     CheckData::Waiting
                 } else {
@@ -555,15 +602,21 @@ impl Store {
     /// Fails a deployment and leaves the environment alone, because where it points is
     /// somebody's decision: whatever replaced this deployment, or, for a rollback that
     /// did not start, the customer who chose it.
-    pub async fn fail_in_place(&self, deployment_id: Uuid, reason: &str) -> Result<()> {
+    pub async fn fail_in_place(
+        &self,
+        deployment_id: Uuid,
+        kind: FailureKind,
+        reason: &str,
+    ) -> Result<()> {
         let reason = truncate(reason, 400);
         self.client
             .execute(
                 "UPDATE deployments
                  SET status = 'failed', failure_reason = $2,
+                     failure_kind = $3::text::deployment_failure_kind,
                      finished_at = coalesce(finished_at, now()), updated_at = now()
                  WHERE id = $1 AND status = 'releasing'",
-                &[&deployment_id, &reason],
+                &[&deployment_id, &reason, &kind.as_str()],
             )
             .await
             .context("failing a deployment in place")?;
@@ -669,7 +722,7 @@ impl Store {
 
         let mut next = None;
         let mut then = String::new();
-        if failure != CheckFailure::NeverRan
+        if !matches!(failure, CheckFailure::NeverRan { .. })
             && !work.is_rollback
             && !environment.suspended
             && let Some(running) =
@@ -697,7 +750,9 @@ impl Store {
         // The cause last, because a long one is cut short.
         let what = match failure {
             CheckFailure::DidNotStart => "did not start".to_owned(),
-            CheckFailure::NeverRan => "could not be checked".to_owned(),
+            CheckFailure::NeverRan { .. } | CheckFailure::Suspended => {
+                "could not be checked".to_owned()
+            }
             CheckFailure::BreaksPrevious(live) => {
                 format!("started, but revision {live} did not work on the data it changed")
             }
@@ -718,7 +773,7 @@ impl Store {
                 .await
                 .context("recording that a release breaks what is live")?;
         }
-        fail(&transaction, work.deployment_id, &reason).await?;
+        fail(&transaction, work.deployment_id, failure.into(), &reason).await?;
 
         transaction
             .commit()
@@ -805,7 +860,13 @@ impl Store {
             ),
             400,
         );
-        fail(&transaction, work.deployment_id, &reason).await?;
+        fail(
+            &transaction,
+            work.deployment_id,
+            FailureKind::Starting,
+            &reason,
+        )
+        .await?;
 
         transaction
             .commit()
@@ -967,9 +1028,9 @@ async fn record_return(
             // is a static site, which is free, and this may be its only deployment.
             "INSERT INTO deployments
                  (workspace_id, environment_id, trigger, status, source_branch,
-                  source_message, framework, artifact_id, runtime_profile_id,
-                  revision_id, started_at)
-             SELECT r.workspace_id, r.environment_id, 'rollback', 'releasing', $2, $3,
+                  source_message, automatic, framework, artifact_id,
+                  runtime_profile_id, revision_id, started_at)
+             SELECT r.workspace_id, r.environment_id, 'rollback', 'releasing', $2, $3, true,
                     coalesce((SELECT built.framework FROM deployments built
                                WHERE built.artifact_id = r.artifact_id
                                  AND built.framework <> 'unknown'
@@ -1102,14 +1163,20 @@ async fn switch_to(
     Ok(())
 }
 
-async fn fail(transaction: &Transaction<'_>, deployment_id: Uuid, reason: &str) -> Result<()> {
+async fn fail(
+    transaction: &Transaction<'_>,
+    deployment_id: Uuid,
+    kind: FailureKind,
+    reason: &str,
+) -> Result<()> {
     transaction
         .execute(
             "UPDATE deployments
              SET status = 'failed', failure_reason = $2,
+                 failure_kind = $3::text::deployment_failure_kind,
                  finished_at = coalesce(finished_at, now()), updated_at = now()
              WHERE id = $1",
-            &[&deployment_id, &reason],
+            &[&deployment_id, &reason, &kind.as_str()],
         )
         .await
         .context("failing the deployment")?;
