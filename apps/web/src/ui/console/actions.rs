@@ -2366,6 +2366,8 @@ pub struct OverviewView {
 pub struct ChecklistStep {
     pub label: String,
     pub done: bool,
+    /// Not everyone needs it, so it does not count and does not keep the list open.
+    pub optional: bool,
     pub href: String,
 }
 
@@ -2419,32 +2421,40 @@ pub async fn load_overview(workspace: String) -> Result<Option<OverviewView>, Se
         (
             "Connect GitHub",
             summary.github_connected,
+            false,
             format!("/{slug}/new?source=github"),
         ),
         (
             "Put a project online",
             summary.has_gone_live,
+            false,
             format!("/{slug}/new"),
         ),
         (
             "Add an environment variable",
             summary.has_variable,
+            true,
             format!("/{slug}/projects"),
         ),
         (
             "Invite a teammate",
             summary.has_teammate,
+            true,
             format!("/{slug}/team"),
         ),
     ];
-    let checklist = if steps.iter().all(|(_, done, _)| *done) {
+    let checklist = if steps
+        .iter()
+        .all(|(_, done, optional, _)| *done || *optional)
+    {
         Vec::new()
     } else {
         steps
             .into_iter()
-            .map(|(label, done, href)| ChecklistStep {
+            .map(|(label, done, optional, href)| ChecklistStep {
                 label: label.to_owned(),
                 done,
+                optional,
                 href,
             })
             .collect()

@@ -124,9 +124,11 @@ async fn the_page_opens_with_the_apps_and_what_needs_doing() {
     assert!(html.contains("<title>Overview · Ryokai</title>"));
     assert_eq!(html.matches("<h1").count(), 1);
     // The checklist: going live is done; the rest are still to do.
-    assert!(html.contains("Getting started") && html.contains("1 of 4 done"));
+    assert!(html.contains("Getting started") && html.contains("1 of 2 done"));
     assert!(html.contains("Put a project online") && html.contains("(done)"));
     assert!(html.contains("Connect GitHub") && html.contains("(to do)"));
+    // Working alone with no variables is fine, so those two are marked and not counted.
+    assert_eq!(html.matches(">Optional</span>").count(), 2);
     // Recent deployments and the project cards come from the same data.
     assert!(html.contains("Recent deployments"));
     assert_eq!(
@@ -142,11 +144,30 @@ async fn the_page_opens_with_the_apps_and_what_needs_doing() {
 
 #[tokio::test]
 #[serial_test::file_serial]
+async fn the_checklist_goes_once_everything_that_is_needed_is_done() {
+    let app = TestApp::boot_with_valkey().await;
+    let (req, mine, _) = sign_up(&app, "Ama Mensah", "ama@example.com", "Ama Studio").await;
+    seed(&app, mine).await;
+    app.owner()
+        .execute_unprepared(&format!(
+            "INSERT INTO github_installations (workspace_id, installation_id, account_login, account_type)
+             VALUES ('{mine}', '300', 'ama', 'User')"
+        ))
+        .await
+        .unwrap();
+
+    let html = app.get_as("/ama-studio", &req).await.text().to_owned();
+    assert!(html.contains("1 app needs attention"));
+    assert!(!html.contains("Getting started") && !html.contains("Invite a teammate"));
+}
+
+#[tokio::test]
+#[serial_test::file_serial]
 async fn a_new_workspace_says_nothing_is_online_and_the_checklist_starts_empty() {
     let app = TestApp::boot_with_valkey().await;
     let (req, _, _) = sign_up(&app, "Kojo", "kojo@example.com", "Kojo Labs").await;
     let html = app.get_as("/kojo-labs", &req).await.text().to_owned();
     assert!(html.contains("Nothing is online yet") && !html.contains("All working"));
-    assert!(html.contains("0 of 4 done"));
+    assert!(html.contains("0 of 2 done"));
     assert!(html.contains("No deployments yet") && html.contains("No projects yet"));
 }

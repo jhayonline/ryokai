@@ -235,8 +235,9 @@ fn RecentRow(workspace: String, row: DeploymentListRow) -> impl IntoView {
 /// The steps from a new workspace to a working one, ticked from what has happened.
 #[component]
 fn Checklist(steps: Vec<ChecklistStep>) -> impl IntoView {
-    let done = steps.iter().filter(|step| step.done).count();
-    let total = steps.len();
+    let needed = || steps.iter().filter(|step| !step.optional);
+    let done = needed().filter(|step| step.done).count();
+    let total = needed().count();
     view! {
         <section class="checklist">
             <h2 class="text-[1.0625rem] font-semibold">"Getting started"</h2>
@@ -256,6 +257,9 @@ fn Checklist(steps: Vec<ChecklistStep>) -> impl IntoView {
                                     })}
                                 </span>
                                 <span>{step.label}</span>
+                                {step.optional.then(|| view! {
+                                    <span class="ml-auto text-[0.8125rem] text-ink-faint">"Optional"</span>
+                                })}
                                 <span class="sr-only">{if step.done { "(done)" } else { "(to do)" }}</span>
                             </a>
                         </li>
