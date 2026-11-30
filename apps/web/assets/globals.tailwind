@@ -3884,6 +3884,67 @@ html:has(.console) {
     overflow-wrap: anywhere;
   }
 }
+
+/* Fingers need bigger targets than a mouse does, whatever the size of the screen. Not
+ * in a layer, so that a height set on one button does not win. */
+@media (pointer: coarse) {
+  .console :is(.btn, .control, .chip, .role-select, button:not(.sr-only)) {
+    min-height: 2.75rem;
+  }
+
+  .console :is(.chip, .flow-back, .section-head__link) {
+    display: inline-flex;
+    min-height: 2.75rem;
+    align-items: center;
+  }
+
+  .console .side-nav__item,
+  .console .switcher,
+  .console .switcher__option,
+  .console .account__item {
+    min-height: 2.75rem;
+  }
+
+  .console :is(.checklist__step, .search__input) {
+    min-height: 2.75rem;
+  }
+
+  /* Links that stand alone, not ones inside a sentence. A status link keeps its own
+   * layout, which is what draws its dot. */
+  .console .state__link {
+    padding-block: 0.65rem;
+    margin-block: -0.3rem;
+  }
+
+  .console :is(.attention__title a, .detail-head__link, .facts__item a, .touch-link) {
+    display: inline-flex;
+    min-height: 2.75rem;
+    align-items: center;
+  }
+
+  .console .tabs__item {
+    min-height: 2.75rem;
+  }
+
+  .console .build-row {
+    min-height: 2.75rem;
+    align-content: center;
+  }
+
+  .console .crumbs a {
+    padding-block: 0.65rem;
+  }
+
+  .console a.account__item {
+    display: flex;
+    align-items: center;
+  }
+
+  /* Any smaller, and an iPhone zooms the page in when one is tapped. */
+  .console :is(input, select, textarea) {
+    font-size: 1rem;
+  }
+}
 /*
  * Ryokai, public face.
  *
