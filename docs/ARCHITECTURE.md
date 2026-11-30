@@ -234,6 +234,8 @@ Keeping the old pods up takes two more things while a release is undecided, or h
 
 Both matter only between the switch and the new version serving. Before the switch, the check leaves what is running alone.
 
+A rollback made in the console carries the revision the person was shown as the current one. If the environment has been set to another since, the web tier refuses it and changes nothing.
+
 Only the treasury lifts a suspension. The controller, the warden, the release step and the web tier each leave a `suspended` status alone, and the controller records a status only if the environment still points at the revision it looked at. A rollback's time to start is counted from the rollback, not from when its revision was made.
 
 Each environment builds one deployment at a time, and a push that arrives meanwhile is queued behind it; only a deployment still queued can stand in for a new push, because it has not read the branch yet.

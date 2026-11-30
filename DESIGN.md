@@ -108,7 +108,19 @@ Rules the console keeps:
 
 - The overview opens with the greeting and the small globe, in one short box. Whether
   the apps are working comes straight after it, then what needs attention, then one row
-  per app. Nothing else goes above the status.
+  per app. Nothing else goes above the status except the balance warning.
+- A low or paused balance is said at the top of every page. It says to top up only to
+  someone who can, and only when that would help. The words are made in `balance.rs`,
+  and whether to warn is the treasury's decision.
+- Changing which version is live is always confirmed, in a `<details>` that works
+  without the page's script. It shows both versions and says first that data is not
+  brought back, or that it can be changed. How new a version is comes from when its
+  code was built, never from its number (`versions.rs`). One stopped for breaking what
+  is live has no button, only a link to why.
+- A form that stays open while its page refreshes is made once, so that nothing typed
+  in it is lost.
+- A failed payment offers to pay again only if it was not paid. Prices come from the
+  meter's price list (`services/prices.rs`), never from a number written in the page.
 - What is live and what happened to the latest deploy are always shown apart, so a
   failed deploy never makes a working app look broken. The words are made in one place,
   `app_state.rs`. Colour only ever repeats them: `cedi` running, `fail` not running or
