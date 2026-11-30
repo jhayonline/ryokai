@@ -53,6 +53,7 @@ mod m0050_isolated_release_checks;
 mod m0051_test_previous_version;
 mod m0052_deployment_failure_kind;
 mod m0053_price_alerts;
+mod m0054_avatars;
 mod migration_support;
 pub mod postgres;
 
@@ -117,6 +118,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0051_test_previous_version::Migration),
             Box::new(m0052_deployment_failure_kind::Migration),
             Box::new(m0053_price_alerts::Migration),
+            Box::new(m0054_avatars::Migration),
         ]
     }
 }

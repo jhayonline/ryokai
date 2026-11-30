@@ -7,6 +7,7 @@ use super::actions::{
 };
 use super::app_state::Refreshed;
 use super::art::Art;
+use super::avatar::{Avatar, PictureSetting};
 use super::balance::{BalanceWarning, CHARGED, FailedTopUp};
 use super::copy_button::CopyButton;
 use super::kit::{EmptyState, LoadProblem, PageHeader, Skeleton, StatTile};
@@ -711,6 +712,7 @@ fn Member(
         id,
         name,
         email,
+        avatar,
         role,
         pending,
         you,
@@ -753,12 +755,6 @@ fn Member(
         }
     });
 
-    let initial = name
-        .chars()
-        .next()
-        .or_else(|| email.chars().next())
-        .map(|first| first.to_uppercase().collect::<String>())
-        .unwrap_or_default();
     let who = if name.is_empty() {
         email.clone()
     } else {
@@ -767,7 +763,7 @@ fn Member(
     view! {
         <li class="bg-paper">
             <div class="member member--person">
-                <span class="member__glyph" aria-hidden="true">{initial}</span>
+                <Avatar class="member__glyph" name=who.clone() picture=Signal::stored(avatar)/>
                 <span class="member__who">
                     <span class="flex flex-wrap items-center gap-x-2 sm:flex-nowrap">
                         <span class="clip font-semibold text-ink">{name}</span>
@@ -859,6 +855,14 @@ pub fn SettingsPage() -> impl IntoView {
                                     }.into_any()
                                 }}
 
+                                <PictureSetting
+                                    logo=true
+                                    workspace=address.clone()
+                                    name=settings.name.clone()
+                                    picture=settings.logo.clone()
+                                    can_change=settings.can_rename
+                                />
+
                                 <section class="setting">
                                     <div class="setting__body">
                                         <h2 class="setting__title">"Workspace address"</h2>
@@ -870,6 +874,14 @@ pub fn SettingsPage() -> impl IntoView {
                                     </div>
                                     <div class="setting__foot">"Fixed, so renaming the workspace never breaks a site's address or a DNS record pointed at it."</div>
                                 </section>
+
+                                <PictureSetting
+                                    logo=false
+                                    workspace=settings.slug.clone()
+                                    name=settings.person.clone()
+                                    picture=settings.avatar.clone()
+                                    can_change=true
+                                />
 
                                 <ActionForm action=everywhere attr:class="setting">
                                     <div class="setting__body">

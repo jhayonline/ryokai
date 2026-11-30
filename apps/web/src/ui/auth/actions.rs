@@ -171,6 +171,8 @@ pub struct Viewer {
     pub name: String,
     pub email: String,
     pub email_verified: bool,
+    /// Where their picture is, if they have one.
+    pub avatar: Option<String>,
     pub workspace: Option<ViewedWorkspace>,
     /// Every workspace this person has joined, oldest first, for the switcher.
     pub workspaces: Vec<WorkspaceLink>,
@@ -180,6 +182,8 @@ pub struct Viewer {
 pub struct ViewedWorkspace {
     pub slug: String,
     pub name: String,
+    /// Where its logo is, if it has one.
+    pub logo: Option<String>,
     pub role: String,
     /// Dotted capability names (`audit.read`), so the console can hide what this
     /// role cannot do. The server checks again on every request regardless.
@@ -199,6 +203,7 @@ impl ViewedWorkspace {
 pub struct WorkspaceLink {
     pub slug: String,
     pub name: String,
+    pub logo: Option<String>,
 }
 
 /// Who is looking, for the console shell. `None` when nobody is signed in.
@@ -207,13 +212,18 @@ pub struct WorkspaceLink {
 /// to it; the page guard has already redirected the second case away.
 #[server(prefix = "/_fn", endpoint = "current-viewer")]
 pub async fn current_viewer(workspace: Option<String>) -> Result<Option<Viewer>, ServerFnError> {
-    use crate::backend::{auth::extract::CurrentUser, services::workspaces};
+    use crate::backend::{
+        auth::extract::CurrentUser,
+        services::{avatars, workspaces},
+    };
+    use crate::ui::console::avatar::address;
 
     let (ctx, _) = server::context()?;
     let parts = expect_context::<axum::http::request::Parts>();
     let Some(user) = CurrentUser::resolve(&ctx, &parts.headers).await? else {
         return Ok(None);
     };
+    let seen = avatars::seen(&ctx.db, user.user_id).await?;
     let workspace = match workspace {
         Some(slug) => match workspaces::access(&ctx.db, user.user_id, &slug).await? {
             Some(access) => Some(ViewedWorkspace {
@@ -224,6 +234,10 @@ pub async fn current_viewer(workspace: Option<String>) -> Result<Option<Viewer>,
                     .map(|capability| capability.as_str().to_owned())
                     .collect(),
                 role: access.workspace.role.as_str().to_owned(),
+                logo: seen
+                    .logos
+                    .get(&access.workspace.id)
+                    .map(|version| address::logo(&access.workspace.slug, version)),
                 slug: access.workspace.slug,
                 name: access.workspace.name,
             }),
@@ -235,11 +249,21 @@ pub async fn current_viewer(workspace: Option<String>) -> Result<Option<Viewer>,
         .await?
         .into_iter()
         .map(|joined| WorkspaceLink {
+            logo: seen
+                .logos
+                .get(&joined.id)
+                .map(|version| address::logo(&joined.slug, version)),
             slug: joined.slug,
             name: joined.name,
         })
         .collect();
+    // Read through a workspace, as everyone else's is.
+    let avatar = workspace
+        .as_ref()
+        .zip(seen.mine)
+        .map(|(workspace, version)| address::person(&workspace.slug, &user.user_id, &version));
     Ok(Some(Viewer {
+        avatar,
         name: user.name,
         email: user.email,
         email_verified: user.email_verified,

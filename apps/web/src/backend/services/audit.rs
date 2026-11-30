@@ -23,6 +23,7 @@ use crate::backend::{
 pub enum AuditAction {
     WorkspaceCreated,
     WorkspaceUpdated,
+    WorkspaceLogoChanged,
     MemberInvited,
     MemberRoleChanged,
     MemberRemoved,
@@ -47,9 +48,10 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::WorkspaceCreated,
         Self::WorkspaceUpdated,
+        Self::WorkspaceLogoChanged,
         Self::MemberInvited,
         Self::MemberRoleChanged,
         Self::MemberRemoved,
@@ -78,6 +80,7 @@ impl AuditAction {
         match self {
             Self::WorkspaceCreated => "workspace.created",
             Self::WorkspaceUpdated => "workspace.updated",
+            Self::WorkspaceLogoChanged => "workspace.logo_changed",
             Self::MemberInvited => "member.invited",
             Self::MemberRoleChanged => "member.role_changed",
             Self::MemberRemoved => "member.removed",

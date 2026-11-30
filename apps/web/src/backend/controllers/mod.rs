@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod avatars;
 pub mod deployments;
 pub mod error;
 pub mod github;

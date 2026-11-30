@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
 
 use super::actions::CreateWorkspace;
+use super::avatar::{Avatar, Changed};
 use super::balance::BalanceBanner;
 use crate::ui::auth::actions::{SignOut, Viewer, WorkspaceLink, current_viewer};
 
@@ -92,6 +93,9 @@ enum Glyph {
 #[component]
 pub fn ConsoleShell(active: ConsoleSection, children: Children) -> impl IntoView {
     let slug = workspace_slug();
+    // A picture changed in the settings is changed in the bar as well.
+    let changed = Changed::default();
+    provide_context(changed);
     // Blocking, so the identity is in the first HTML rather than swapped in later.
     let viewer = Resource::new_blocking(move || slug.get(), |slug| current_viewer(Some(slug)));
     let sign_out = ServerAction::<SignOut>::new();
@@ -260,17 +264,19 @@ fn close_top_menus() {
 /// The signed-in person: a round initial that opens their email, their settings and
 /// the way out.
 #[component]
-fn AccountMenu(email: String, settings: String, sign_out: ServerAction<SignOut>) -> impl IntoView {
-    let initial = email
-        .chars()
-        .next()
-        .map(|first| first.to_uppercase().collect::<String>())
-        .unwrap_or_default();
+fn AccountMenu(
+    person: String,
+    email: String,
+    avatar: Option<String>,
+    settings: String,
+    sign_out: ServerAction<SignOut>,
+) -> impl IntoView {
+    let picture = Changed::latest(|changed| changed.person, avatar);
 
     view! {
         <details class="account top-menu" name=TOP_MENU>
             <summary class="account__button" title=email.clone()>
-                <span class="account__glyph" aria-hidden="true">{initial}</span>
+                <Avatar class="account__glyph" name=person picture/>
                 <span class="sr-only">"Your account"</span>
             </summary>
             <div class="account__menu top-menu__panel">
@@ -304,13 +310,25 @@ fn ConsoleTop(
         .as_ref()
         .map(|viewer| viewer.email.clone())
         .unwrap_or_default();
+    let person = viewer
+        .as_ref()
+        .map(|viewer| viewer.name.clone())
+        .unwrap_or_default();
+    let avatar = viewer.as_ref().and_then(|viewer| viewer.avatar.clone());
     let joined = viewer
         .as_ref()
         .map(|viewer| viewer.workspaces.clone())
         .unwrap_or_default();
-    let (name, role, current) = viewer
+    let (name, role, current, logo) = viewer
         .and_then(|viewer| viewer.workspace)
-        .map(|workspace| (workspace.name, workspace.role, workspace.slug))
+        .map(|workspace| {
+            (
+                workspace.name,
+                workspace.role,
+                workspace.slug,
+                workspace.logo,
+            )
+        })
         .unwrap_or_default();
     let section_href = format!("/{current}{}", active.path());
     let new_project = format!("/{current}/new");
@@ -319,7 +337,7 @@ fn ConsoleTop(
     view! {
         <header class="console__top">
             <PagesMenu active show_audit/>
-            <WorkspaceSwitcher name role current joined/>
+            <WorkspaceSwitcher name role current logo joined/>
             <nav class="crumbs" aria-label="You are here">
                 <span class="crumbs__sep" aria-hidden="true">"/"</span>
                 <a href=section_href aria-current="page" class="truncate">{active.label()}</a>
@@ -330,7 +348,7 @@ fn ConsoleTop(
                 </svg>
                 <span class="sr-only sm:not-sr-only">"New project"</span>
             </a>
-            <AccountMenu email settings sign_out/>
+            <AccountMenu person email avatar settings sign_out/>
         </header>
     }
 }
@@ -345,6 +363,7 @@ fn WorkspaceSwitcher(
     name: String,
     role: String,
     current: String,
+    logo: Option<String>,
     joined: Vec<WorkspaceLink>,
 ) -> impl IntoView {
     let create = ServerAction::<CreateWorkspace>::new();
@@ -355,16 +374,13 @@ fn WorkspaceSwitcher(
             .and_then(Result::ok)
             .and_then(|state| state.problem("name").or_else(|| state.problem("")))
     };
-    let glyph = name
-        .chars()
-        .next()
-        .map(|first| first.to_uppercase().collect::<String>())
-        .unwrap_or_default();
+    let picture = Changed::latest(|changed| changed.logo, logo);
+    let shown = name.clone();
 
     view! {
         <details class="top-menu workspace-menu" name=TOP_MENU>
             <summary class="switcher cursor-pointer list-none">
-                <span class="switcher__glyph" aria-hidden="true">{glyph}</span>
+                <Avatar class="switcher__glyph" name=shown picture/>
                 <span class="min-w-0 text-left">
                     <span class="block max-w-[14rem] truncate text-[0.9375rem] font-semibold leading-tight text-ink">
                         {name}
@@ -382,12 +398,19 @@ fn WorkspaceSwitcher(
                         .into_iter()
                         .map(|workspace| {
                             let here = workspace.slug == current;
+                            let shown = workspace.name.clone();
+                            let logo = if here {
+                                picture
+                            } else {
+                                Signal::stored(workspace.logo)
+                            };
                             view! {
                                 <a
                                     href=format!("/{}", workspace.slug)
                                     class="switcher__option"
                                     aria-current=here.then_some("page")
                                 >
+                                    <Avatar class="switcher__glyph" name=shown picture=logo/>
                                     <span class="min-w-0 flex-1 truncate">{workspace.name}</span>
                                     {here.then(|| view! {
                                         <span class="text-[0.75rem] text-ink-faint">"current"</span>

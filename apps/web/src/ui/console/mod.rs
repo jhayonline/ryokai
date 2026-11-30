@@ -2,6 +2,7 @@ pub mod actions;
 mod app_state;
 mod art;
 mod audit;
+pub(crate) mod avatar;
 pub(crate) mod balance;
 mod copy_button;
 mod databases;

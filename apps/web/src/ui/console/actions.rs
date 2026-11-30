@@ -18,7 +18,11 @@ pub struct SettingsView {
     pub name: String,
     pub slug: String,
     pub role: String,
+    /// The person's, for the letter shown when they have no picture.
+    pub person: String,
     pub email: String,
+    pub avatar: Option<String>,
+    pub logo: Option<String>,
     pub can_rename: bool,
 }
 
@@ -37,6 +41,7 @@ pub struct TeamMember {
     pub id: String,
     pub name: String,
     pub email: String,
+    pub avatar: Option<String>,
     pub role: String,
     pub pending: bool,
     pub you: bool,
@@ -47,12 +52,24 @@ pub struct TeamMember {
 
 #[server(prefix = "/_fn", endpoint = "load-settings")]
 pub async fn load_settings(workspace: String) -> Result<Option<SettingsView>, ServerFnError> {
-    use crate::backend::auth::rbac::Capability;
+    use super::avatar::address;
+    use crate::backend::{auth::rbac::Capability, services::avatars};
 
+    let (ctx, _) = crate::ui::auth::actions::server::context()?;
     let Some((user, access)) = server::viewer_in(&workspace).await? else {
         return Ok(None);
     };
+    let seen = avatars::seen(&ctx.db, user.user_id).await?;
+    let slug = &access.workspace.slug;
     Ok(Some(SettingsView {
+        avatar: seen
+            .mine
+            .map(|version| address::person(slug, &user.user_id, &version)),
+        logo: seen
+            .logos
+            .get(&access.workspace.id)
+            .map(|version| address::logo(slug, version)),
+        person: user.name,
         name: access.workspace.name.clone(),
         slug: access.workspace.slug.clone(),
         role: access.workspace.role.as_str().to_owned(),
@@ -64,7 +81,9 @@ pub async fn load_settings(workspace: String) -> Result<Option<SettingsView>, Se
 #[server(prefix = "/_fn", endpoint = "load-team")]
 pub async fn load_team(workspace: String) -> Result<Option<TeamView>, ServerFnError> {
     use crate::backend::{
-        auth::rbac::Capability, models::enums::MemberRole, services::memberships,
+        auth::rbac::Capability,
+        models::enums::MemberRole,
+        services::{avatars, memberships},
     };
 
     let (ctx, _) = crate::ui::auth::actions::server::context()?;
@@ -74,6 +93,7 @@ pub async fn load_team(workspace: String) -> Result<Option<TeamView>, ServerFnEr
     let Ok(members) = memberships::list(&ctx.db, access.workspace.id, user.user_id).await? else {
         return Ok(None);
     };
+    let pictures = avatars::people(&ctx.db, access.workspace.id, user.user_id).await?;
 
     let mine = access.workspace.role;
     let up_to_mine = || {
@@ -93,6 +113,13 @@ pub async fn load_team(workspace: String) -> Result<Option<TeamView>, ServerFnEr
                 let you = member.user_id == user.user_id;
                 TeamMember {
                     id: member.id.to_string(),
+                    avatar: pictures.get(&member.user_id).map(|version| {
+                        super::avatar::address::person(
+                            &access.workspace.slug,
+                            &member.user_id,
+                            version,
+                        )
+                    }),
                     name: member.name,
                     email: member.email,
                     role: member.role.as_str().to_owned(),
@@ -126,6 +153,75 @@ pub async fn rename_workspace(workspace: String, name: String) -> Result<FormSta
             Err(refusal) => server::refused(refusal),
         },
     )
+}
+
+/// A picture that was changed: what to say, and where the new one is. `None` in both
+/// places means that it was removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PictureChanged {
+    pub problem: Option<String>,
+    pub address: Option<String>,
+}
+
+/// Changes the viewer's own picture, or the workspace's logo. `image` is a PNG in
+/// base64, or empty to remove the one there is.
+#[server(prefix = "/_fn", endpoint = "change-picture")]
+pub async fn change_picture(
+    workspace: String,
+    logo: bool,
+    image: String,
+) -> Result<PictureChanged, ServerFnError> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    use super::avatar::address;
+    use crate::backend::{flows, services::avatars};
+
+    let problem = |text: String| PictureChanged {
+        problem: Some(text),
+        address: None,
+    };
+    let refusal = |state: FormState| {
+        problem(
+            state
+                .problem("")
+                .unwrap_or_else(|| "That picture could not be changed.".to_owned()),
+        )
+    };
+    let (ctx, request) = crate::ui::auth::actions::server::context()?;
+    let Some((user, access)) = server::viewer_in(&workspace).await? else {
+        return Ok(refusal(server::gone()));
+    };
+    let image = if image.is_empty() {
+        None
+    } else {
+        let clean = STANDARD
+            .decode(&image)
+            .ok()
+            .and_then(|bytes| avatars::clean(&bytes));
+        if clean.is_none() {
+            return Ok(problem(
+                "That picture could not be used. Try a different one.".to_owned(),
+            ));
+        }
+        clean
+    };
+    let slug = &access.workspace.slug;
+    let changed = if logo {
+        flows::set_logo(&ctx, access.workspace.id, &user, image, request)
+            .await?
+            .map(|version| version.map(|version| address::logo(slug, &version)))
+    } else {
+        flows::set_avatar(&ctx, &user, image)
+            .await?
+            .map(|version| version.map(|version| address::person(slug, &user.user_id, &version)))
+    };
+    Ok(match changed {
+        Ok(address) => PictureChanged {
+            problem: None,
+            address,
+        },
+        Err(refused) => refusal(server::refused(refused)),
+    })
 }
 
 #[server(prefix = "/_fn", endpoint = "invite-member")]

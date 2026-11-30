@@ -3,6 +3,7 @@
 
 pub mod accounts;
 pub mod audit;
+pub mod avatars;
 pub mod billing;
 pub mod check_values;
 pub mod datastores;

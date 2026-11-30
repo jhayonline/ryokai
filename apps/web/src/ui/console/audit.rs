@@ -55,6 +55,7 @@ fn phrase(action: &str) -> String {
     match action {
         "workspace.created" => "created the workspace",
         "workspace.updated" => "renamed the workspace",
+        "workspace.logo_changed" => "changed the workspace logo",
         "member.invited" => "invited someone",
         "member.role_changed" => "changed a role",
         "member.removed" => "removed a member",

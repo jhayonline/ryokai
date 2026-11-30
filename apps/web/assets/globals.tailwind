@@ -3615,6 +3615,65 @@ html:has(.console) {
     margin-top: 1.5rem;
   }
 
+  /* A picture fills the shape its letter would be in. */
+  :is(.account__glyph, .switcher__glyph, .member__glyph, .picture__now) {
+    overflow: hidden;
+  }
+
+  .avatar__image {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  /* A logo can be any colour, or see-through, so it gets a plain ground. */
+  .switcher__glyph:has(img),
+  .picture__now--logo:has(img) {
+    background: #fff;
+  }
+
+  .picture {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem 1.25rem;
+    margin-top: 1rem;
+  }
+
+  .picture__now {
+    display: grid;
+    width: 5rem;
+    height: 5rem;
+    flex: none;
+    place-items: center;
+    border-radius: 999px;
+    background: var(--rx-coffee-deep);
+    font-size: 1.75rem;
+    font-weight: 700;
+    color: var(--rx-coffee-bright);
+  }
+
+  .picture__now--logo {
+    border-radius: 1rem;
+    background: var(--rx-coffee);
+    color: #fff;
+  }
+
+  .picture__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+
+  .console .picture__choose:focus-within {
+    outline: 2px solid var(--console-accent-ink);
+    outline-offset: 2px;
+  }
+
+  .picture__choose:has(input:disabled) {
+    opacity: 0.6;
+  }
+
   /* --- text and rows that change with the screen ----------------------------- */
 
   /* On one line where there is room. On a phone there is nowhere else to read the

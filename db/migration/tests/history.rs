@@ -8,9 +8,9 @@ fn migration_history_keeps_all_versions_in_order() {
         .map(|migration| migration.name().to_string())
         .collect::<Vec<_>>();
 
-    assert_eq!(names.len(), 53);
+    assert_eq!(names.len(), 54);
     assert_eq!(names.first().map(String::as_str), Some("m0001_foundations"));
-    assert_eq!(names.last().map(String::as_str), Some("m0053_price_alerts"));
+    assert_eq!(names.last().map(String::as_str), Some("m0054_avatars"));
     assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
 }
 

@@ -12,8 +12,8 @@ use crate::backend::{
     mailers::team::{self as team_mail, TeamMail, TeamMailKind},
     models::enums::MemberRole,
     services::{
-        Refused, RequestContext, check_values, deployments, environments, github as github_service,
-        memberships, projects, secrets, workspaces,
+        Refused, RequestContext, avatars, check_values, deployments, environments,
+        github as github_service, memberships, projects, secrets, workspaces,
     },
 };
 
@@ -137,6 +137,42 @@ pub async fn rename_workspace(
     }
     Ok(refused(
         workspaces::rename(&ctx.db, workspace_id, actor.user_id, name, Some(request)).await?,
+    ))
+}
+
+/// Changes the actor's own picture, or with `None`, removes it.
+///
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+pub async fn set_avatar(
+    ctx: &AppContext,
+    actor: &CurrentUser,
+    image: Option<Vec<u8>>,
+) -> loco_rs::Result<Result<Option<Uuid>, WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    Ok(Ok(avatars::set_person(&ctx.db, actor.user_id, image).await?))
+}
+
+/// Changes a workspace's logo, or with `None`, removes it.
+///
+/// # Errors
+///
+/// Returns an error for infrastructure failures only.
+pub async fn set_logo(
+    ctx: &AppContext,
+    workspace_id: Uuid,
+    actor: &CurrentUser,
+    image: Option<Vec<u8>>,
+    request: RequestContext,
+) -> loco_rs::Result<Result<Option<Uuid>, WorkspaceRefusal>> {
+    if let Err(refusal) = mutation_allowed(ctx, actor.user_id).await {
+        return Ok(Err(refusal));
+    }
+    Ok(refused(
+        avatars::set_logo(&ctx.db, workspace_id, actor.user_id, image, Some(request)).await?,
     ))
 }
 

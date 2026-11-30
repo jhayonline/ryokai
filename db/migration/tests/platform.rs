@@ -130,6 +130,7 @@ fn migration_registry_is_exactly_0001_through_0043() {
         "m0051_test_previous_version",
         "m0052_deployment_failure_kind",
         "m0053_price_alerts",
+        "m0054_avatars",
     ];
 
     assert_eq!(actual, expected);
